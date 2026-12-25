@@ -296,6 +296,18 @@ class Mqtt5RegressionTest extends TestCase
         $client->connect();
     }
 
+    public function testNegativeConnackAuthenticationMethodMismatchIsRejected(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackReasonCode = ReasonCode::NOT_AUTHORIZED->value;
+        $peer->connackProperties = ['authenticationMethod' => 'SCRAM-SHA-1'];
+        $client = $this->createClient($peer);
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $client->connect();
+    }
+
     public function testAcceptedQos2DeliveryCompletesAfterLocalUnsubscribe(): void
     {
         $peer                 = new ScriptedPeer();

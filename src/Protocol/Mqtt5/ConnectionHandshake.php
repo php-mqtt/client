@@ -187,6 +187,12 @@ final class ConnectionHandshake
      */
     private function acceptConnAck(ConnAckPacket $packet): void
     {
+        if ($packet->properties->authenticationMethod !== $this->options->authenticationMethod) {
+            throw new ProtocolViolationException(
+                'The CONNACK authentication method must match the authentication method requested in CONNECT'
+            );
+        }
+
         if ($packet->reasonCode->isError()) {
             $this->state   = ConnectionHandshakeState::FAILED;
             $this->connAck = $packet;
@@ -207,12 +213,6 @@ final class ConnectionHandshake
         if ($packet->properties->assignedClientIdentifier === null && $this->clientId === '') {
             throw new ProtocolViolationException(
                 'The broker accepted a connection with an empty client identifier but did not assign a client identifier'
-            );
-        }
-
-        if ($packet->properties->authenticationMethod !== $this->options->authenticationMethod) {
-            throw new ProtocolViolationException(
-                'The CONNACK authentication method must match the authentication method requested in CONNECT'
             );
         }
 
