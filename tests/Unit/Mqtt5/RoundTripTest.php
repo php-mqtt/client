@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
+use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\PayloadFormatIndicator;
 use PhpMqtt\Client\Protocol\Mqtt5\AuthPacket;
 use PhpMqtt\Client\Protocol\Mqtt5\ConnAckPacket;
@@ -99,18 +100,13 @@ class RoundTripTest extends TestCase
         ));
     }
 
-    public function testConnectPasswordWithoutUserNameRoundTrips(): void
+    public function testConnectPasswordWithoutUserNameIsRejected(): void
     {
         $packet = new ConnectPacket('client', false, 0, new ConnectProperties(), null, null, "\x00secret");
 
-        $wire    = $this->codec->encode($packet);
-        $decoded = $this->codec->decode($wire);
+        $this->expectException(ProtocolViolationException::class);
 
-        $this->assertEquals($packet, $decoded);
-        $this->assertNull($decoded->username);
-        $this->assertSame("\x00secret", $decoded->password);
-        $this->assertSame(0x40, ord($wire[9]) & 0x40);
-        $this->assertSame(0, ord($wire[9]) & 0x80);
+        $this->codec->encode($packet);
     }
 
     public function testConnAckRoundTrips(): void

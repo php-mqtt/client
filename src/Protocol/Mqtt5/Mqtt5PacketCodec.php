@@ -277,6 +277,10 @@ final class Mqtt5PacketCodec implements PacketCodec
             Wire::validateUtf8String($packet->username, 'user name');
         }
 
+        if ($packet->password !== null && $packet->username === null) {
+            throw new ProtocolViolationException('A CONNECT packet with a password must also include a user name');
+        }
+
         $flags = 0;
 
         if ($packet->username !== null) {
@@ -449,10 +453,15 @@ final class Mqtt5PacketCodec implements PacketCodec
 
         $usernameFlag = ($flags & 0x80) !== 0;
         $passwordFlag = ($flags & 0x40) !== 0;
-        $willRetain   = ($flags & 0x20) !== 0;
-        $willQos      = ($flags >> 3) & 0x03;
-        $willFlag     = ($flags & 0x04) !== 0;
-        $cleanStart   = ($flags & 0x02) !== 0;
+
+        if ($passwordFlag && !$usernameFlag) {
+            throw new ProtocolViolationException('A CONNECT packet with the password flag set must also set the user name flag');
+        }
+
+        $willRetain = ($flags & 0x20) !== 0;
+        $willQos    = ($flags >> 3) & 0x03;
+        $willFlag   = ($flags & 0x04) !== 0;
+        $cleanStart = ($flags & 0x02) !== 0;
 
         if (!$willFlag && ($willQos !== 0 || $willRetain)) {
             throw new ProtocolViolationException('Will QoS and will retain must be zero when the will flag is zero');
