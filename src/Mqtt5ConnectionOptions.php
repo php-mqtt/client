@@ -40,7 +40,7 @@ final class Mqtt5ConnectionOptions
     {
         self::validateRange('session expiry interval', $this->sessionExpiryInterval, 0, 4_294_967_295);
         self::validateRange('receive maximum', $this->receiveMaximum, 1, 65535);
-        self::validateRange('maximum packet size', $this->maximumPacketSize, 1, 268_435_455);
+        self::validateRange('maximum packet size', $this->maximumPacketSize, 1, 4_294_967_295);
         self::validateRange('topic alias maximum', $this->topicAliasMaximum, 0, 65535);
         self::validateUserProperties($this->userProperties);
 

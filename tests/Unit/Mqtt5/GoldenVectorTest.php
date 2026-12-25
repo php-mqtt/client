@@ -207,7 +207,7 @@ class GoldenVectorTest extends TestCase
 
         $packet = new PublishPacket(
             't',
-            "\x00\xFF",
+            'hi',
             1,
             true,
             true,
@@ -234,7 +234,7 @@ class GoldenVectorTest extends TestCase
             . '0b07'
             . '0bac02'
             . '0300026374'
-            . '00ff';
+            . '6869';
 
         $this->assertGolden($hex, $packet);
         $this->assertEquals($packet, $this->codec->decode($this->hex($hex)));

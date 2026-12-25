@@ -158,6 +158,17 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             );
 
             if ($packet instanceof AuthPacket) {
+                if ($options->requestProblemInformation === false
+                    && ($packet->reasonString !== null || $packet->userProperties !== [])
+                ) {
+                    $this->failWithDisconnect(
+                        $session,
+                        $runtime,
+                        ReasonCode::PROTOCOL_ERROR,
+                        'The broker sent Reason String or User Properties on AUTH although Request Problem Information was zero.'
+                    );
+                }
+
                 if ($packet->authenticationMethod !== $method) {
                     throw new ProtocolViolationException(
                         'The AUTH authentication method is missing or does not match the method used for the connection'
@@ -258,6 +269,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $connectPacket = $this->buildConnectPacket($settings, $options);
         $session       = new Mqtt5Session();
         $session->setInboundTopicAliasMaximum($options->topicAliasMaximum);
+        $session->setInboundReceiveMaximum($options->receiveMaximum);
 
         $this->session = $session;
 
@@ -397,6 +409,19 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $this->assertOutboundTopicAliasAllowed($session, $options?->topicAlias);
 
+        if ($topic === '') {
+            if ($options?->topicAlias === null) {
+                throw new ProtocolViolationException('An empty topic name requires a topic alias');
+            }
+
+            if ($session->resolveOutboundTopicAlias($options->topicAlias) === null) {
+                throw new ProtocolViolationException(sprintf(
+                    'The outbound topic alias [%d] has not been established on this connection.',
+                    $options->topicAlias
+                ));
+            }
+        }
+
         $packetId       = null;
         $pendingMessage = null;
         $handle         = null;
@@ -440,6 +465,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         if ($qualityOfService === 0) {
+            $this->registerOutboundTopicAlias($session, $packet);
             $this->writePublishPacket($runtime, $encoded, $packet);
         } elseif ($this->hasPublishCredit($session)) {
             $pendingMessage->markAsSent();
@@ -582,15 +608,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             return;
         }
 
-        if ($options->qualityOfService > $connectionInfo->maximumQos) {
-            throw new UnsupportedFeatureException(sprintf(
-                'The broker supports a maximum QoS of %d, but QoS %d was requested for topic filter [%s].',
-                $connectionInfo->maximumQos,
-                $options->qualityOfService,
-                $options->topicFilter
-            ));
-        }
-
         if (str_starts_with($options->topicFilter, '$share/') && !$connectionInfo->sharedSubscriptionAvailable) {
             throw new UnsupportedFeatureException(sprintf(
                 'The broker does not support shared subscriptions, but [%s] was requested.',
@@ -610,12 +627,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         if ($options->subscriptionIdentifier !== null && !$connectionInfo->subscriptionIdentifiersAvailable) {
             throw new UnsupportedFeatureException(
                 'The broker does not support subscription identifiers, but a subscription identifier was requested.'
-            );
-        }
-
-        if ($options->retainHandling !== RetainHandling::DO_NOT_SEND && !$connectionInfo->retainAvailable) {
-            throw new UnsupportedFeatureException(
-                'The broker does not support retained messages; retain handling must be DO_NOT_SEND.'
             );
         }
     }
@@ -697,7 +708,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             $runtime->appendToBuffer($chunk);
 
-            $this->assertBufferedInboundPacketSize($runtime, $maximumInboundPacketSize);
+            $this->assertBufferedInboundPacketSize($runtime, $maximumInboundPacketSize, $session);
 
             $session = $this->getSession($session);
 
@@ -766,6 +777,22 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 'MQTT 5 connection options and connection settings must not both configure a last will.'
             );
         }
+    }
+
+    /**
+     * Determines whether the client has stored local session state that can be resumed.
+     */
+    private function hasLocalSessionState(): bool
+    {
+        if ($this->hasConnectedBefore) {
+            return true;
+        }
+
+        $repository = $this->getRepository();
+
+        return $repository->countSubscriptions() > 0
+            || $repository->countPendingOutgoingMessages() > 0
+            || $repository->countPendingIncomingMessages() > 0;
     }
 
     /**
@@ -852,7 +879,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         ConnectPacket $connectPacket,
     ): ConnAckPacket
     {
-        $handshake = new ConnectionHandshake($connectPacket->clientId, $options);
+        $handshake = new ConnectionHandshake(
+            $connectPacket->clientId,
+            $options,
+            $this->hasLocalSessionState()
+        );
         $startedAt = $runtime->now();
 
         while (!$handshake->getState()->isTerminal()) {
@@ -1152,22 +1183,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             ));
         }
 
-        $connectSessionExpiryInterval = $this->connectOptions?->sessionExpiryInterval ?? 0;
-
-        if ($packet->sessionExpiryInterval !== null
-            && $packet->sessionExpiryInterval > $connectSessionExpiryInterval
-        ) {
+        if ($packet->sessionExpiryInterval !== null) {
             throw new ProtocolViolationException(
-                'The DISCONNECT session expiry interval exceeds the session expiry interval requested in CONNECT'
-            );
-        }
-
-        if (($packet->reasonCode === ReasonCode::USE_ANOTHER_SERVER
-                || $packet->reasonCode === ReasonCode::SERVER_MOVED)
-            && $packet->serverReference === null
-        ) {
-            throw new ProtocolViolationException(
-                'A DISCONNECT redirect reason code requires a server reference property'
+                'The broker must not send a Session Expiry Interval in a DISCONNECT packet'
             );
         }
 
@@ -1544,14 +1562,25 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      *
      * @throws ProtocolViolationException
      */
-    private function assertInboundPacketSizeWithinLimit(int $requiredBytes, int $maximumPacketSize): void
+    private function assertInboundPacketSizeWithinLimit(
+        int $requiredBytes,
+        int $maximumPacketSize,
+        ?Mqtt5Session $session = null,
+        ?ClientRuntime $runtime = null,
+    ): void
     {
         if ($requiredBytes > 0 && $requiredBytes > $maximumPacketSize) {
-            throw new ProtocolViolationException(sprintf(
+            $message = sprintf(
                 'The incoming packet size [%d] exceeds the maximum packet size [%d]',
                 $requiredBytes,
                 $maximumPacketSize
-            ));
+            );
+
+            if ($session !== null && $runtime !== null) {
+                $this->failWithDisconnect($session, $runtime, ReasonCode::PACKET_TOO_LARGE, $message);
+            }
+
+            throw new ProtocolViolationException($message);
         }
     }
 
@@ -1568,14 +1597,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      *
      * @throws ProtocolViolationException
      */
-    private function assertBufferedInboundPacketSize(ClientRuntime $runtime, int $maximumPacketSize): void
+    private function assertBufferedInboundPacketSize(ClientRuntime $runtime, int $maximumPacketSize, ?Mqtt5Session $session = null): void
     {
         $packet        = null;
         $requiredBytes = -1;
 
-        $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
+        $decoded = $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
 
-        $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumPacketSize);
+        $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumPacketSize, $session, $runtime);
     }
 
     /**
@@ -1738,7 +1767,29 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $repository = $this->getRepository();
 
-        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
+        $pendingMessages = $repository->getPendingOutgoingMessagesLastSentBefore(null);
+        $pubRelMessages  = [];
+        $otherMessages   = [];
+
+        foreach ($pendingMessages as $pendingMessage) {
+            if ($pendingMessage instanceof PublishedMessage
+                && $pendingMessage->getQualityOfServiceLevel() === 2
+                && $pendingMessage->hasBeenReceived()
+            ) {
+                $pubRelMessages[] = $pendingMessage;
+            } else {
+                $otherMessages[] = $pendingMessage;
+            }
+        }
+
+        usort(
+            $pubRelMessages,
+            static fn (PublishedMessage $left, PublishedMessage $right): int => ($left->getReceivedSequence() ?? PHP_INT_MAX)
+                <=> ($right->getReceivedSequence() ?? PHP_INT_MAX)
+        );
+        $pendingMessages = array_merge($pubRelMessages, $otherMessages);
+
+        foreach ($pendingMessages as $pendingMessage) {
             if (!$pendingMessage instanceof PublishedMessage) {
                 continue;
             }
@@ -1771,7 +1822,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 continue;
             }
 
-            if ($this->isPendingPublishExpired($pendingMessage, $now)) {
+            if (!$pendingMessage->hasBeenSent() && $this->isPendingPublishExpired($pendingMessage, $now)) {
                 $this->discardExpiredPublish($session, $packetId);
 
                 continue;
@@ -1867,6 +1918,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             if ($pendingMessage->getQualityOfServiceLevel() === 2 && $pendingMessage->hasBeenReceived()) {
+                continue;
+            }
+
+            if ($pendingMessage->hasBeenSent()) {
                 continue;
             }
 
@@ -2115,6 +2170,37 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $topic = $this->resolveIncomingTopic($session, $packet);
 
+        $connectionInfo = $session->getConnectionInfo();
+
+        if ($connectionInfo !== null && $packet->qualityOfService > $connectionInfo->maximumQos) {
+            $this->failWithDisconnect(
+                $session,
+                $runtime,
+                ReasonCode::QOS_NOT_SUPPORTED,
+                sprintf(
+                    'The broker sent a QoS %d PUBLISH although Maximum QoS is %d.',
+                    $packet->qualityOfService,
+                    $connectionInfo->maximumQos
+                )
+            );
+        }
+
+        if ($packet->qualityOfService > 0) {
+            $repository = $this->getRepository();
+            $existing   = $repository->getPendingIncomingMessage((int) $packet->packetId);
+
+            if (!$existing instanceof PendingIncomingPublish
+                && $repository->countPendingIncomingMessages() >= $session->getInboundReceiveMaximum()
+            ) {
+                $this->failWithDisconnect(
+                    $session,
+                    $runtime,
+                    ReasonCode::RECEIVE_MAXIMUM_EXCEEDED,
+                    'The broker sent more unacknowledged QoS 1/2 PUBLISH packets than the client Receive Maximum allows.'
+                );
+            }
+        }
+
         $message = new ReceivedMessage(
             $topic,
             $packet->payload,
@@ -2228,6 +2314,15 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 $repository->removeSubscription($subscription->getTopicFilter());
 
                 continue;
+            }
+
+            if ($reasonCode->value > $subscription->getQualityOfServiceLevel()) {
+                throw new ProtocolViolationException(sprintf(
+                    'The broker granted QoS %d for topic filter [%s] although only QoS %d was requested.',
+                    $reasonCode->value,
+                    $subscription->getTopicFilter(),
+                    $subscription->getQualityOfServiceLevel()
+                ));
             }
 
             $subscription->setQualityOfServiceLevel($reasonCode->value);
@@ -2348,50 +2443,17 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
-     * Resolves matching local subscriptions for a PUBLISH using its wire subscription identifiers.
+     * Resolves all local subscriptions matching a received PUBLISH.
      *
-     * MQTT 5 subscription identifiers identify the subscriptions that caused a delivery. An
-     * identified PUBLISH is routed only to the subscriptions named by the wire identifiers;
-     * an identifier-less PUBLISH is routed only to subscriptions that have no identifier.
-     * This prevents overlapping tagged/untagged subscriptions from receiving duplicate copies.
+     * Subscription identifiers are metadata attached by the broker. They do not
+     * replace local topic-filter matching: each matching local subscription receives
+     * the message, including overlapping tagged and untagged subscriptions.
      *
      * @return Subscription[]
-     * @throws ProtocolViolationException
      */
     private function matchingSubscriptionsForMessage(ReceivedMessage $message): array
     {
-        $matching        = $this->getRepository()->getSubscriptionsMatchingTopic($message->topic);
-        $wireIdentifiers = $message->properties->subscriptionIdentifiers;
-
-        if ($wireIdentifiers === []) {
-            return array_values(array_filter(
-                $matching,
-                static fn (Subscription $subscription): bool => $subscription->getSubscriptionIdentifier() === null
-            ));
-        }
-
-        $knownIdentifiers = [];
-
-        foreach ($matching as $subscription) {
-            if ($subscription->getSubscriptionIdentifier() !== null) {
-                $knownIdentifiers[] = $subscription->getSubscriptionIdentifier();
-            }
-        }
-
-        foreach ($wireIdentifiers as $identifier) {
-            if (!in_array($identifier, $knownIdentifiers, true)) {
-                throw new ProtocolViolationException(sprintf(
-                    'The broker sent subscription identifier [%d] which does not belong to an active subscription.',
-                    $identifier
-                ));
-            }
-        }
-
-        return array_values(array_filter(
-            $matching,
-            static fn (Subscription $subscription): bool => $subscription->getSubscriptionIdentifier() !== null
-                && in_array($subscription->getSubscriptionIdentifier(), $wireIdentifiers, true)
-        ));
+        return array_values($this->getRepository()->getSubscriptionsMatchingTopic($message->topic));
     }
 
     /**
@@ -2405,13 +2467,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         foreach ($matching as $subscriber) {
             $topicFilter = $subscriber->getTopicFilter();
 
-            // Each matching subscription receives a given PUBLISH at most once, even if a
-            // custom repository returns the same filter multiple times.
-            if (isset($seenFilters[$topicFilter])) {
+            // Each distinct subscription object receives a given PUBLISH at most once.
+            $subscriptionKey = spl_object_id($subscriber);
+
+            if (isset($seenFilters[$subscriptionKey])) {
                 continue;
             }
 
-            $seenFilters[$topicFilter] = true;
+            $seenFilters[$subscriptionKey] = true;
 
             if ($subscriber->getCallback() === null) {
                 continue;
@@ -2528,7 +2591,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             $decoded = $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
 
-            $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumInboundPacketSize);
+            $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumInboundPacketSize, $session, $runtime);
 
             if (!$decoded) {
                 return;
@@ -2543,6 +2606,62 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
+     * Enforces the negotiated Request Problem Information flag on inbound packets.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function assertProblemInformationAllowed(
+        Mqtt5Session $session,
+        ClientRuntime $runtime,
+        Packet $packet,
+    ): void
+    {
+        if ($this->connectOptions?->requestProblemInformation !== false) {
+            return;
+        }
+
+        $hasForbiddenProperties = false;
+
+        if ($packet instanceof AcknowledgementPacket
+            || $packet instanceof SubAckPacket
+            || $packet instanceof UnsubAckPacket
+            || $packet instanceof AuthPacket
+        ) {
+            $hasForbiddenProperties = $packet->reasonString !== null || $packet->userProperties !== [];
+        }
+
+        if ($hasForbiddenProperties) {
+            $this->failWithDisconnect(
+                $session,
+                $runtime,
+                ReasonCode::PROTOCOL_ERROR,
+                'The broker sent Reason String or User Properties although Request Problem Information was zero.'
+            );
+        }
+    }
+
+    /**
+     * Sends a protocol-error DISCONNECT and aborts processing of the offending packet.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function failWithDisconnect(
+        Mqtt5Session $session,
+        ClientRuntime $runtime,
+        ReasonCode $reasonCode,
+        string $message,
+    ): never
+    {
+        try {
+            $runtime->writeToSocket($this->encodeOutboundPacket($session, new DisconnectPacket($reasonCode)));
+        } catch (\Throwable) {
+            // The transport may already be unusable; preserve the protocol exception below.
+        }
+
+        throw new ProtocolViolationException($message);
+    }
+
+    /**
      * Handles one packet received after the connection handshake completed.
      *
      * @throws DataTransferException
@@ -2550,6 +2669,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      */
     private function handleConnectedPacket(Mqtt5Session $session, ClientRuntime $runtime, Packet $packet): void
     {
+        $this->assertProblemInformationAllowed($session, $runtime, $packet);
+
         if ($packet instanceof PublishPacket) {
             $this->handleIncomingPublish($session, $runtime, $packet);
 

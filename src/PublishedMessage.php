@@ -12,9 +12,13 @@ namespace PhpMqtt\Client;
  */
 class PublishedMessage extends PendingMessage
 {
+    private static int $nextReceivedSequence = 0;
+
     private bool $received = false;
 
     private bool $sent = false;
+
+    private ?int $receivedSequence = null;
 
     private ?float $expiresAt = null;
 
@@ -92,7 +96,19 @@ class PublishedMessage extends PendingMessage
 
         $this->received = true;
 
+        if ($this->receivedSequence === null) {
+            $this->receivedSequence = ++self::$nextReceivedSequence;
+        }
+
         return $result;
+    }
+
+    /**
+     * Returns the sequence in which PUBREC was received for this message, if any.
+     */
+    public function getReceivedSequence(): ?int
+    {
+        return $this->receivedSequence;
     }
 
     /**

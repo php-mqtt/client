@@ -551,7 +551,7 @@ class Mqtt5LimitsTest extends TestCase
         $this->assertSame(6, $publishes[1]->decoded['properties']['messageExpiryInterval']);
     }
 
-    public function testReconnectReplaySkipsExpiredPendingPublishAndReducesRemainingExpiry(): void
+    public function testReconnectReplayPreservesPreviouslySentPublishesAndReducesRemainingExpiry(): void
     {
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
@@ -593,8 +593,7 @@ class Mqtt5LimitsTest extends TestCase
         $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
         $this->assertSame(2, $peer->connectionCount());
 
-        $this->assertTrue($second->isSettled());
-        $this->assertSame(ReasonCode::UNSPECIFIED_ERROR, $second->getResult()?->reasonCode);
+        $this->assertFalse($second->isSettled());
         $this->assertFalse($first->isSettled());
 
         $replayed = array_values(array_filter(
@@ -602,12 +601,14 @@ class Mqtt5LimitsTest extends TestCase
             static fn ($packet): bool => $packet->connectionIndex === 2
         ));
 
-        $this->assertCount(2, $replayed);
+        $this->assertCount(3, $replayed);
         $this->assertSame('events/first', $replayed[0]->decoded['topic']);
         $this->assertTrue($replayed[0]->decoded['dup']);
         $this->assertSame(6, $replayed[0]->decoded['properties']['messageExpiryInterval']);
-        $this->assertSame('events/trigger', $replayed[1]->decoded['topic']);
-        $this->assertSame(1, $repository->countPendingOutgoingMessages());
+        $this->assertSame('events/second', $replayed[1]->decoded['topic']);
+        $this->assertSame(0, $replayed[1]->decoded['properties']['messageExpiryInterval']);
+        $this->assertSame('events/trigger', $replayed[2]->decoded['topic']);
+        $this->assertSame(2, $repository->countPendingOutgoingMessages());
     }
 
     public function testInboundQoS2PendingMessageExpiresBeforePubRelDelivery(): void

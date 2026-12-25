@@ -350,21 +350,16 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertTrue($client->isConnected());
     }
 
-    public function testMaximumQosCapabilityIsEnforcedForSubscriptions(): void
+    public function testSubscriptionsMayRequestQosAboveBrokerMaximumQos(): void
     {
-        $peer                     = new ScriptedPeer();
-        $peer->connackProperties  = ['maximumQos' => 0];
-        $client                   = $this->createClient($peer);
+        $peer                    = new ScriptedPeer();
+        $peer->connackProperties = ['maximumQos' => 0];
+        $client                  = $this->createClient($peer);
 
         $client->connect();
+        $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions('events/#', 2)));
 
-        try {
-            $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions('events/#', 1)));
-            $this->fail('Expected an unsupported feature exception.');
-        } catch (UnsupportedFeatureException $exception) {
-            $this->assertStringContainsString('maximum QoS', $exception->getMessage());
-            $this->assertSame([Mqtt5Wire::CONNECT], $peer->receivedTypes());
-        }
+        $this->assertSame([Mqtt5Wire::CONNECT, Mqtt5Wire::SUBSCRIBE], $peer->receivedTypes());
     }
 
     public function testWildcardSubscriptionCapabilityIsEnforced(): void
@@ -424,7 +419,7 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertSame([Mqtt5Wire::CONNECT], $peer->receivedTypes());
     }
 
-    public function testRetainAvailableCapabilityIsEnforcedForRetainHandlingAndRetainedPublishes(): void
+    public function testRetainAvailableStillAllowsSubscriptionOptionsButRejectsRetainedPublish(): void
     {
         $peer                    = new ScriptedPeer();
         $peer->connackProperties = ['retainAvailable' => 0];
@@ -433,12 +428,7 @@ class Mqtt5SubscribeTest extends TestCase
 
         $client->connect();
 
-        try {
-            $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions('events/#', 0)));
-            $this->fail('Expected an unsupported feature exception.');
-        } catch (UnsupportedFeatureException $exception) {
-            $this->assertStringContainsString('retained messages', $exception->getMessage());
-        }
+        $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions('events/#', 0)));
 
         try {
             $client->publishWithOptions('events/topic', 'retained', 0, true);
@@ -447,13 +437,7 @@ class Mqtt5SubscribeTest extends TestCase
             $this->assertStringContainsString('retained', $exception->getMessage());
         }
 
-        $client->subscribeWithOptions(SubscribeOptions::single(
-            new SubscriptionOptions('events/#', 0, retainHandling: RetainHandling::DO_NOT_SEND)
-        ));
-
         $this->assertSame([Mqtt5Wire::CONNECT, Mqtt5Wire::SUBSCRIBE], $peer->receivedTypes());
-        $this->assertSame(1, $repository->countSubscriptions());
-        $client->loopOnce(0.0);
         $this->assertSame(1, $repository->countSubscriptions());
     }
 
@@ -622,6 +606,7 @@ class Mqtt5SubscribeTest extends TestCase
         $client->loopOnce(0.0);
 
         $this->assertSame([
+            'events/+' => [],
             'events/#' => [9],
         ], $identifiersByFilter);
 
@@ -632,6 +617,7 @@ class Mqtt5SubscribeTest extends TestCase
 
         $this->assertSame([
             'events/+' => [],
+            'events/#' => [9],
         ], $identifiersByFilter);
     }
 

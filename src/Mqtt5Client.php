@@ -379,8 +379,14 @@ class Mqtt5Client implements ClientContract
     ): ?AcknowledgementHandle
     {
         $this->ensureConnected();
-        self::validateTopicName('topic', $topic);
+        if ($topic !== '') {
+            self::validateTopicName('topic', $topic);
+        }
         self::validateRange('quality of service', $qualityOfService, 0, 2);
+
+        if ($topic === '' && ($options === null || $options->topicAlias === null)) {
+            throw new ProtocolViolationException('An empty topic name requires a topic alias');
+        }
 
         $handle = $this->getDriver()->publish(
             $this->ensureSession(),

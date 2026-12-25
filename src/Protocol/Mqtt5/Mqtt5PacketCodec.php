@@ -277,10 +277,6 @@ final class Mqtt5PacketCodec implements PacketCodec
             Wire::validateUtf8String($packet->username, 'user name');
         }
 
-        if ($packet->password !== null && $packet->username === null) {
-            throw new ProtocolViolationException('A CONNECT packet with a password must also include a user name');
-        }
-
         $flags = 0;
 
         if ($packet->username !== null) {
@@ -295,6 +291,10 @@ final class Mqtt5PacketCodec implements PacketCodec
             $will = $packet->will;
             $this->assertRange($will->qualityOfService, 0, 2, 'will quality of service');
             Wire::validateTopicName($will->topic, 'will topic');
+
+            if ($will->properties->payloadFormatIndicator === PayloadFormatIndicator::UTF8) {
+                Wire::validateUtf8Payload($will->payload, 'will payload');
+            }
 
             if ($will->retain) {
                 $flags |= 0x20;
@@ -453,15 +453,10 @@ final class Mqtt5PacketCodec implements PacketCodec
 
         $usernameFlag = ($flags & 0x80) !== 0;
         $passwordFlag = ($flags & 0x40) !== 0;
-
-        if ($passwordFlag && !$usernameFlag) {
-            throw new ProtocolViolationException('A CONNECT packet with the password flag set must also set the user name flag');
-        }
-
-        $willRetain = ($flags & 0x20) !== 0;
-        $willQos    = ($flags >> 3) & 0x03;
-        $willFlag   = ($flags & 0x04) !== 0;
-        $cleanStart = ($flags & 0x02) !== 0;
+        $willRetain   = ($flags & 0x20) !== 0;
+        $willQos      = ($flags >> 3) & 0x03;
+        $willFlag     = ($flags & 0x04) !== 0;
+        $cleanStart   = ($flags & 0x02) !== 0;
 
         if (!$willFlag && ($willQos !== 0 || $willRetain)) {
             throw new ProtocolViolationException('Will QoS and will retain must be zero when the will flag is zero');
@@ -484,13 +479,18 @@ final class Mqtt5PacketCodec implements PacketCodec
             $willTopic = $reader->readUtf8String('will topic');
             Wire::validateTopicName($willTopic, 'will topic');
             $willPayload = $reader->readBinaryData('will payload');
+            $willProps   = $this->decodeWillProperties($willBag);
+
+            if ($willProps->payloadFormatIndicator === PayloadFormatIndicator::UTF8) {
+                Wire::validateUtf8Payload($willPayload, 'will payload');
+            }
 
             $will = new WillMessage(
                 $willTopic,
                 $willPayload,
                 $willQos,
                 $willRetain,
-                $this->decodeWillProperties($willBag)
+                $willProps
             );
         }
 
@@ -739,6 +739,10 @@ final class Mqtt5PacketCodec implements PacketCodec
             $this->assertRange($packet->packetId, 1, 65_535, 'PUBLISH packet identifier');
         }
 
+        if ($packet->properties->payloadFormatIndicator === PayloadFormatIndicator::UTF8) {
+            Wire::validateUtf8Payload($packet->payload, 'PUBLISH payload');
+        }
+
         $encoder = new PropertyEncoder(PropertyContext::PUBLISH);
 
         if ($packet->properties->payloadFormatIndicator !== null) {
@@ -832,6 +836,10 @@ final class Mqtt5PacketCodec implements PacketCodec
         );
 
         $payload = $reader->readRemaining();
+
+        if ($properties->payloadFormatIndicator === PayloadFormatIndicator::UTF8) {
+            Wire::validateUtf8Payload($payload, 'PUBLISH payload');
+        }
 
         return new PublishPacket(
             $topic,

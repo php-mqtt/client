@@ -71,7 +71,15 @@ class Mqtt5ClientConnectionTest extends TestCase
         $this->assertFalse($first->getConnectionInfo()->sessionPresent);
         $first->disconnect();
 
-        $second = new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, $clientId);
+        $repository = new \PhpMqtt\Client\Repositories\MemoryRepository();
+        $repository->addSubscription(new \PhpMqtt\Client\Subscription('session/#'));
+
+        $second = new Mqtt5Client(
+            $this->mqttBrokerHost,
+            $this->mqttBrokerPort,
+            $clientId,
+            repository: $repository
+        );
         $resume = (new ConnectionSettings())
             ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: false, sessionExpiryInterval: 120));
         $second->connect($resume);

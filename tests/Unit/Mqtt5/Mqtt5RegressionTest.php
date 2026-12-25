@@ -125,7 +125,7 @@ class Mqtt5RegressionTest extends TestCase
         $client->loopOnce(0.0);
     }
 
-    public function testEarlyPublishBeforeSubAckIsDeliveredAndUnknownIdentifierIsRejected(): void
+    public function testEarlyPublishBeforeSubAckAndUnknownIdentifierAreStillDelivered(): void
     {
         $peer                    = new ScriptedPeer();
         $peer->autoAckSubscribe  = false;
@@ -156,9 +156,10 @@ class Mqtt5RegressionTest extends TestCase
         $this->assertTrue($handle->isSettled());
 
         $peer->sendPublish('events/late', 'bad-identifier', properties: ['subscriptionIdentifier' => [99]]);
-
-        $this->expectException(ProtocolViolationException::class);
         $client->loopOnce(0.0);
+
+        $this->assertSame([['events/early', 'before-suback'], ['events/late', 'bad-identifier']], $delivered);
+        $this->assertTrue($client->isConnected());
     }
 
     public function testFreshDriverRestoresPendingSubscribeAndUnsubscribeFromRepository(): void
@@ -495,6 +496,195 @@ class Mqtt5RegressionTest extends TestCase
         $handle->settle(new \PhpMqtt\Client\AcknowledgementResult(ReasonCode::SUCCESS));
 
         $this->assertTrue($called);
+    }
+
+    public function testRequestProblemInformationZeroRejectsReasonStringOnPubAck(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $client               = $this->createClient($peer);
+        $client->connect((new ConnectionSettings())->setMqtt5Options(
+            new Mqtt5ConnectionOptions(cleanStart: true, requestProblemInformation: false)
+        ));
+
+        $handle = $client->publishWithOptions('events/problem', 'payload', 1);
+        $this->assertNotNull($handle);
+
+        $peer->sendPubAck($handle->packetIdentifier, 0, ['reasonString' => 'not allowed']);
+
+        try {
+            $client->loopOnce(0.0);
+            $this->fail('Expected a Request Problem Information violation.');
+        } catch (ProtocolViolationException) {
+            // Expected.
+        }
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::PROTOCOL_ERROR->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertFalse($client->isConnected());
+    }
+
+    public function testInboundPublishAboveMaximumQosSendsDisconnectReason9B(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackProperties = ['maximumQos' => 0];
+        $client = $this->createClient($peer);
+        $client->connect();
+
+        $peer->sendPublish('events/too-high', 'payload', qos: 1, packetId: 1);
+
+        try {
+            $client->loopOnce(0.0);
+            $this->fail('Expected a maximum QoS violation.');
+        } catch (ProtocolViolationException) {
+            // Expected.
+        }
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::QOS_NOT_SUPPORTED->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertFalse($client->isConnected());
+    }
+
+    public function testServerDisconnectSessionExpiryIntervalIsAlwaysRejected(): void
+    {
+        $peer = new ScriptedPeer();
+        $client = $this->createClient($peer);
+        $client->connect();
+
+        $peer->sendDisconnect(ReasonCode::SUCCESS->value, ['sessionExpiryInterval' => 0]);
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $client->loopOnce(0.0);
+    }
+
+    public function testInboundReceiveMaximumExcessSendsDisconnectReason93(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+        $client->connect((new ConnectionSettings())->setMqtt5Options(
+            new Mqtt5ConnectionOptions(cleanStart: true, receiveMaximum: 2)
+        ));
+
+        $peer->sendPublish('events/one', 'one', qos: 2, packetId: 1);
+        $peer->sendPublish('events/two', 'two', qos: 2, packetId: 2);
+        $peer->sendPublish('events/three', 'three', qos: 2, packetId: 3);
+
+        try {
+            $client->loopOnce(0.0);
+            $this->fail('Expected a receive maximum violation.');
+        } catch (ProtocolViolationException) {
+            // Expected.
+        }
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::RECEIVE_MAXIMUM_EXCEEDED->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertFalse($client->isConnected());
+    }
+
+    public function testErrorConnackWithoutAuthenticationMethodReportsConnectionFailure(): void
+    {
+        $peer               = new ScriptedPeer();
+        $peer->autoConnack  = false;
+        $peer->on(Mqtt5Wire::CONNECT, static function ($packet, ScriptedPeer $peer): bool {
+            $peer->sendConnack(false, ReasonCode::NOT_AUTHORIZED->value);
+            return false;
+        });
+
+        $client = $this->createClient($peer, null, null, 'auth-error-client', static fn (): string => 'data');
+
+        $this->expectException(\PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException::class);
+
+        $client->connect((new ConnectionSettings())->setMqtt5Options(
+            new Mqtt5ConnectionOptions(cleanStart: true, authenticationMethod: 'PLAIN')
+        ));
+    }
+
+    public function testSessionPresentWithoutLocalStateIsRejected(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+        $client = $this->createClient($peer);
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $client->connect($this->settings(cleanStart: false));
+    }
+
+    public function testPayloadFormatIndicatorRejectsInvalidUtf8Payload(): void
+    {
+        $codec = new \PhpMqtt\Client\Protocol\Mqtt5\Mqtt5PacketCodec();
+        $packet = new \PhpMqtt\Client\Protocol\Mqtt5\PublishPacket(
+            'events/utf8',
+            "\xC0\xAF",
+            0,
+            false,
+            false,
+            null,
+            new \PhpMqtt\Client\PublishProperties(
+                payloadFormatIndicator: \PhpMqtt\Client\PayloadFormatIndicator::UTF8
+            )
+        );
+
+        $this->expectException(\PhpMqtt\Client\Exceptions\InvalidMessageException::class);
+
+        $codec->encode($packet);
+    }
+
+    public function testAliasOnlyPublishAfterAliasIsEstablished(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackProperties = ['topicAliasMaximum' => 5];
+        $client = $this->createClient($peer);
+        $client->connect();
+
+        $client->publishWithOptions('events/alias', 'one', 0, false, new \PhpMqtt\Client\PublishOptions(topicAlias: 1));
+        $client->publishWithOptions('', 'two', 0, false, new \PhpMqtt\Client\PublishOptions(topicAlias: 1));
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+        $this->assertCount(2, $publishes);
+        $this->assertSame('events/alias', $publishes[0]->decoded['topic']);
+        $this->assertSame('', $publishes[1]->decoded['topic']);
+        $this->assertSame(1, $publishes[1]->decoded['properties']['topicAlias']);
+    }
+
+    public function testPubRelReplayPreservesPubRecArrivalOrder(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
+
+        $client = $this->createClient($peer);
+        $client->connect($this->reconnectingSettings());
+
+        $first  = $client->publishWithOptions('events/first', 'one', 2);
+        $second = $client->publishWithOptions('events/second', 'two', 2);
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+
+        $peer->sendPubRec($second->packetIdentifier);
+        $client->loopOnce(0.0);
+        $peer->sendPubRec($first->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $peer->dropConnection();
+        $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
+
+        $pubrels = array_values(array_filter(
+            $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL),
+            static fn ($packet): bool => $packet->connectionIndex === 2
+        ));
+
+        $this->assertSame(
+            [$second->packetIdentifier, $first->packetIdentifier],
+            array_map(static fn ($packet): int => $packet->decoded['packetId'], $pubrels)
+        );
     }
 
     private function createClient(

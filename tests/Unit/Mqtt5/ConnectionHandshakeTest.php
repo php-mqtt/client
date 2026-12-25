@@ -48,25 +48,31 @@ class ConnectionHandshakeTest extends TestCase
         $this->assertSame($connAck, $handshake->getConnAck());
     }
 
-    public function testDisconnectDuringHandshakeEndsHandshake(): void
+    public function testDisconnectBeforeConnackIsRejected(): void
     {
         $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
-        $disconnect = new DisconnectPacket(ReasonCode::SERVER_SHUTTING_DOWN, null, 'maintenance');
 
-        $handshake->accept($disconnect);
+        $this->expectException(ProtocolViolationException::class);
 
-        $this->assertSame(ConnectionHandshakeState::DISCONNECTED, $handshake->getState());
-        $this->assertSame($disconnect, $handshake->getDisconnect());
-        $this->assertNull($handshake->getConnAck());
+        $handshake->accept(new DisconnectPacket(ReasonCode::SERVER_SHUTTING_DOWN, null, 'maintenance'));
     }
 
-    public function testSessionPresentIsAllowedWhenCleanStartIsNotSet(): void
+    public function testSessionPresentIsAllowedWhenCleanStartIsNotSetAndLocalStateExists(): void
     {
-        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions(cleanStart: false));
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions(cleanStart: false), true);
 
         $handshake->accept(new ConnAckPacket(true, ReasonCode::SUCCESS, new ConnAckProperties()));
 
         $this->assertSame(ConnectionHandshakeState::COMPLETED, $handshake->getState());
+    }
+
+    public function testSessionPresentWithoutLocalStateIsRejected(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions(cleanStart: false), false);
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new ConnAckPacket(true, ReasonCode::SUCCESS, new ConnAckProperties()));
     }
 
     public function testCleanStartRejectsSessionPresent(): void
@@ -222,15 +228,13 @@ class ConnectionHandshakeTest extends TestCase
         $handshake->accept(new DisconnectPacket(ReasonCode::USE_ANOTHER_SERVER));
     }
 
-    public function testRedirectDisconnectWithServerReferenceIsAccepted(): void
+    public function testRedirectDisconnectBeforeConnackIsRejected(): void
     {
         $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
-        $disconnect = new DisconnectPacket(ReasonCode::USE_ANOTHER_SERVER, serverReference: 'other:1883');
 
-        $handshake->accept($disconnect);
+        $this->expectException(ProtocolViolationException::class);
 
-        $this->assertSame(ConnectionHandshakeState::DISCONNECTED, $handshake->getState());
-        $this->assertSame($disconnect, $handshake->getDisconnect());
+        $handshake->accept(new DisconnectPacket(ReasonCode::USE_ANOTHER_SERVER, serverReference: 'other:1883'));
     }
 
     public function testAuthHandshakeRoundsAreBounded(): void

@@ -50,10 +50,9 @@ class Mqtt5DisconnectTest extends TestCase
         );
 
         $peer->sendDisconnect(0x8B, [
-            'reasonString'          => 'maintenance',
-            'sessionExpiryInterval' => 30,
-            'serverReference'       => 'other.example:1883',
-            'userProperty'          => [['region', 'eu']],
+            'reasonString'    => 'maintenance',
+            'serverReference' => 'other.example:1883',
+            'userProperty'    => [['region', 'eu']],
         ]);
 
         $client->loopOnce(0.0, false);
@@ -63,7 +62,7 @@ class Mqtt5DisconnectTest extends TestCase
         $this->assertFalse($client->isConnected());
         $this->assertNotNull($disconnect);
         $this->assertSame(ReasonCode::SERVER_SHUTTING_DOWN, $disconnect->reasonCode);
-        $this->assertSame(30, $disconnect->sessionExpiryInterval);
+        $this->assertNull($disconnect->sessionExpiryInterval);
         $this->assertSame('maintenance', $disconnect->reasonString);
         $this->assertSame('other.example:1883', $disconnect->serverReference);
         $this->assertFalse($disconnect->isRedirection());
@@ -150,7 +149,7 @@ class Mqtt5DisconnectTest extends TestCase
         }
     }
 
-    public function testServerRedirectWithoutServerReferenceIsProtocolViolation(): void
+    public function testServerRedirectWithoutServerReferenceIsExposedWithoutReference(): void
     {
         $peer   = new ScriptedPeer();
         $client = $this->createClient($peer, 'server-redirect-missing-reference');
@@ -158,19 +157,19 @@ class Mqtt5DisconnectTest extends TestCase
 
         $peer->sendDisconnect(0x9D, ['reasonString' => 'moved without reference']);
 
-        $this->expectException(ProtocolViolationException::class);
+        $client->loopOnce(0.0, false);
 
-        try {
-            $client->loopOnce(0.0, false);
-        } finally {
-            $this->assertFalse($client->isConnected());
-        }
+        $disconnect = $client->getLastServerDisconnect();
+
+        $this->assertFalse($client->isConnected());
+        $this->assertNotNull($disconnect);
+        $this->assertSame(ReasonCode::SERVER_MOVED, $disconnect->reasonCode);
+        $this->assertNull($disconnect->serverReference);
     }
 
-    public function testServerDisconnectDuringHandshakeIsExposedOnTheClient(): void
+    public function testServerDisconnectDuringHandshakeIsRejected(): void
     {
-        $logger = new RecordingLogger();
-        $peer   = new ScriptedPeer();
+        $peer = new ScriptedPeer();
         $peer->autoConnack = false;
         $peer->on(Mqtt5Wire::CONNECT, static function ($packet, ScriptedPeer $peer): bool {
             $peer->sendDisconnect(0x9C, [
@@ -181,25 +180,15 @@ class Mqtt5DisconnectTest extends TestCase
             return false;
         });
 
-        $client = $this->createClient($peer, 'handshake-disconnect-client', $logger);
+        $client = $this->createClient($peer, 'handshake-disconnect-client');
+
+        $this->expectException(ProtocolViolationException::class);
 
         try {
             $client->connect();
-            $this->fail('Expected a connection failure exception.');
-        } catch (ConnectingToBrokerFailedException $e) {
-            $this->assertSame('0x9C', $e->getConnectionErrorCode());
+        } finally {
+            $this->assertFalse($client->isConnected());
         }
-
-        $disconnect = $client->getLastServerDisconnect();
-
-        $this->assertNotNull($disconnect);
-        $this->assertSame(ReasonCode::USE_ANOTHER_SERVER, $disconnect->reasonCode);
-        $this->assertSame('other:1883', $disconnect->serverReference);
-        $this->assertFalse($client->isConnected());
-        $this->assertStringContainsString(
-            'Automatic redirection',
-            implode("\n", $logger->messagesAtLevel(LogLevel::WARNING))
-        );
     }
 
     public function testClientNormalDisconnectSendsSuccessReasonAndClosesTransport(): void

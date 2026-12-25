@@ -103,32 +103,6 @@ class MalformedPacketTest extends TestCase
         ];
     }
 
-    public function testEncodeRejectsPasswordWithoutUsername(): void
-    {
-        $packet = new \PhpMqtt\Client\Protocol\Mqtt5\ConnectPacket(
-            'client',
-            true,
-            60,
-            new \PhpMqtt\Client\Protocol\Mqtt5\ConnectProperties(),
-            null,
-            null,
-            'secret'
-        );
-
-        $this->expectException(ProtocolViolationException::class);
-
-        $this->codec->encode($packet);
-    }
-
-    public function testDecodeRejectsPasswordFlagWithoutUsernameFlag(): void
-    {
-        $body = $this->connectBody(0x40 | 0x02, 'client', '', $this->bytes('secret'));
-
-        $this->expectException(ProtocolViolationException::class);
-
-        $this->codec->decode($this->raw(0x10, $body));
-    }
-
     public function testPingPacketsRejectNonZeroRemainingLength(): void
     {
         foreach ([0xC0, 0xD0] as $firstByte) {

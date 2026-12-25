@@ -419,7 +419,14 @@ class OptionsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new Mqtt5ConnectionOptions(maximumPacketSize: 268_435_456);
+        new Mqtt5ConnectionOptions(maximumPacketSize: 4_294_967_296);
+    }
+
+    public function testMqtt5ConnectionOptionsAcceptMaximumFourBytePacketSize(): void
+    {
+        $options = new Mqtt5ConnectionOptions(maximumPacketSize: 4_294_967_295);
+
+        $this->assertSame(4_294_967_295, $options->maximumPacketSize);
     }
 
     public function testMqtt5ConnectionOptionsRejectTooLargeTopicAliasMaximum(): void

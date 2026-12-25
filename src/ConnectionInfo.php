@@ -54,7 +54,7 @@ final class ConnectionInfo
         }
 
         self::validateRange('receive maximum', $this->receiveMaximum, 1, 65535);
-        self::validateRange('maximum packet size', $this->maximumPacketSize, 1, 268_435_455);
+        self::validateRange('maximum packet size', $this->maximumPacketSize, 1, 4_294_967_295);
         self::validateRange('maximum QoS', $this->maximumQos, 0, 2);
         self::validateRange('topic alias maximum', $this->topicAliasMaximum, 0, 65535);
 

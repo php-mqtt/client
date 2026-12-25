@@ -14,6 +14,8 @@ use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\PayloadFormatIndicator;
 use PhpMqtt\Client\ReasonCode;
+use PhpMqtt\Client\Repositories\MemoryRepository;
+use PhpMqtt\Client\Subscription;
 use PhpMqtt\Client\UserProperty;
 use PhpMqtt\Client\WillOptions;
 use PHPUnit\Framework\TestCase;
@@ -54,7 +56,11 @@ class Mqtt5ConnectionTest extends TestCase
 
         $client = $this->createClient($peer, '', null, static fn (): string => 'client-auth-data');
         $client->connect((new ConnectionSettings())->setMqtt5Options(
-            new Mqtt5ConnectionOptions(cleanStart: true, authenticationMethod: 'PLAIN')
+            new Mqtt5ConnectionOptions(
+                cleanStart: true,
+                requestResponseInformation: true,
+                authenticationMethod: 'PLAIN'
+            )
         ));
 
         $info = $client->getConnectionInfo();
@@ -251,7 +257,13 @@ class Mqtt5ConnectionTest extends TestCase
         $peer = new ScriptedPeer();
         $peer->connackSessionPresent = $sessionPresent;
 
-        $client   = $this->createClient($peer, 'session-client');
+        $repository = new MemoryRepository();
+
+        if ($sessionPresent) {
+            $repository->addSubscription(new Subscription('session/#'));
+        }
+
+        $client   = $this->createClient($peer, 'session-client', repository: $repository);
         $options  = new Mqtt5ConnectionOptions($cleanStart, $sessionExpiryInterval);
         $settings = (new ConnectionSettings())->setMqtt5Options($options);
 
@@ -430,7 +442,7 @@ class Mqtt5ConnectionTest extends TestCase
         }
     }
 
-    public function testServerDisconnectBeforeConnackIsRejectedAsConnectionFailure(): void
+    public function testServerDisconnectBeforeConnackIsProtocolViolation(): void
     {
         $peer = new ScriptedPeer();
         $peer->autoConnack = false;
@@ -442,18 +454,14 @@ class Mqtt5ConnectionTest extends TestCase
 
         $client = $this->createClient($peer, 'disconnect-client');
 
+        $this->expectException(ProtocolViolationException::class);
+
         try {
             $client->connect();
-            $this->fail('Expected a connection failure exception.');
-        } catch (ConnectingToBrokerFailedException $e) {
-            $this->assertSame(ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE, $e->getCode());
-            $this->assertSame('0x9C', $e->getConnectionErrorCode());
-            $this->assertSame('use another server', $e->getConnectionErrorMessage());
-            $this->assertStringContainsString('USE_ANOTHER_SERVER', $e->getMessage());
+        } finally {
+            $this->assertFalse($client->isConnected());
+            $this->assertNull($client->getConnectionInfo());
         }
-
-        $this->assertFalse($client->isConnected());
-        $this->assertNull($client->getConnectionInfo());
     }
 
     public function testAuthDuringHandshakeWithoutRequestedMethodIsProtocolViolation(): void
@@ -600,11 +608,13 @@ class Mqtt5ConnectionTest extends TestCase
         string $clientId,
         ?FakeClock $clock = null,
         ?callable $authenticationHandler = null,
+        ?MemoryRepository $repository = null,
     ): Mqtt5Client {
         return new Mqtt5Client(
             'localhost',
             1883,
             $clientId,
+            repository: $repository,
             transport: new FakePeerTransport($peer),
             clock: $clock ?? new FakeClock(),
             authenticationHandler: $authenticationHandler

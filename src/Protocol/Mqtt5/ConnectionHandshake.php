@@ -43,6 +43,7 @@ final class ConnectionHandshake
     public function __construct(
         private string $clientId,
         private Mqtt5ConnectionOptions $options,
+        private bool $hasLocalSessionState = true,
     )
     {
     }
@@ -150,36 +151,13 @@ final class ConnectionHandshake
     }
 
     /**
-     * Validates and accepts a DISCONNECT packet sent by the broker during the handshake.
+     * Rejects a DISCONNECT packet received before a successful CONNACK.
      */
     private function acceptDisconnect(DisconnectPacket $packet): void
     {
-        if (!$packet->reasonCode->isValidForServerDisconnect()) {
-            throw new ProtocolViolationException(sprintf(
-                'The DISCONNECT reason code [%s] is not valid in a packet sent by the server',
-                $packet->reasonCode->name
-            ));
-        }
-
-        if ($packet->sessionExpiryInterval !== null
-            && $packet->sessionExpiryInterval > $this->options->sessionExpiryInterval
-        ) {
-            throw new ProtocolViolationException(
-                'The DISCONNECT session expiry interval exceeds the session expiry interval requested in CONNECT'
-            );
-        }
-
-        if (($packet->reasonCode === ReasonCode::USE_ANOTHER_SERVER
-                || $packet->reasonCode === ReasonCode::SERVER_MOVED)
-            && $packet->serverReference === null
-        ) {
-            throw new ProtocolViolationException(
-                'A DISCONNECT redirect reason code requires a server reference property'
-            );
-        }
-
-        $this->state      = ConnectionHandshakeState::DISCONNECTED;
-        $this->disconnect = $packet;
+        throw new ProtocolViolationException(
+            'The broker must not send a DISCONNECT packet before a successful CONNACK'
+        );
     }
 
     /**
@@ -187,9 +165,15 @@ final class ConnectionHandshake
      */
     private function acceptConnAck(ConnAckPacket $packet): void
     {
-        if ($packet->properties->authenticationMethod !== $this->options->authenticationMethod) {
+        if (!$this->options->requestResponseInformation && $packet->properties->responseInformation !== null) {
             throw new ProtocolViolationException(
-                'The CONNACK authentication method must match the authentication method requested in CONNECT'
+                'The broker sent Response Information although it was not requested in CONNECT'
+            );
+        }
+
+        if ($this->options->authenticationMethod === null && $packet->properties->authenticationMethod !== null) {
+            throw new ProtocolViolationException(
+                'The broker sent an Authentication Method in CONNACK although enhanced authentication was not requested'
             );
         }
 
@@ -200,8 +184,20 @@ final class ConnectionHandshake
             return;
         }
 
+        if ($packet->properties->authenticationMethod !== $this->options->authenticationMethod) {
+            throw new ProtocolViolationException(
+                'A successful CONNACK must include the authentication method requested in CONNECT'
+            );
+        }
+
         if ($this->options->cleanStart && $packet->sessionPresent) {
             throw new ProtocolViolationException('A CONNACK with the session present flag set is invalid after a CONNECT with Clean Start set to 1');
+        }
+
+        if ($packet->sessionPresent && !$this->hasLocalSessionState) {
+            throw new ProtocolViolationException(
+                'The broker reported an existing session although the client has no local session state to resume'
+            );
         }
 
         if ($packet->properties->assignedClientIdentifier !== null && $this->clientId !== '') {

@@ -38,6 +38,8 @@ final class Mqtt5Session implements Session
     /** @var array<int, true> */
     private array $inFlightPublishIds = [];
 
+    private int $inboundReceiveMaximum = 65535;
+
     /**
      * {@inheritDoc}
      */
@@ -101,6 +103,7 @@ final class Mqtt5Session implements Session
         $this->connected                = false;
         $this->lastPacketIdentifier     = 0;
         $this->inboundTopicAliasMaximum = 0;
+        $this->inboundReceiveMaximum    = 65535;
 
         $this->clearConnectionScopedState();
     }
@@ -119,6 +122,22 @@ final class Mqtt5Session implements Session
     public function getInboundTopicAliasMaximum(): int
     {
         return $this->inboundTopicAliasMaximum;
+    }
+
+    /**
+     * Sets the maximum number of unacknowledged inbound QoS 1/2 PUBLISH packets (CONNECT Receive Maximum).
+     */
+    public function setInboundReceiveMaximum(int $maximum): void
+    {
+        $this->inboundReceiveMaximum = $maximum;
+    }
+
+    /**
+     * Returns the maximum number of unacknowledged inbound QoS 1/2 PUBLISH packets.
+     */
+    public function getInboundReceiveMaximum(): int
+    {
+        return $this->inboundReceiveMaximum;
     }
 
     /**

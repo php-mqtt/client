@@ -115,7 +115,7 @@ final class Wire
      *
      * @throws InvalidMessageException If the string is not valid MQTT UTF-8.
      */
-    public static function validateUtf8String(string $value, string $field = 'UTF-8 string'): void
+    public static function validateUtf8String(string $value, string $field = 'UTF-8 string', bool $mqttString = true): void
     {
         $length = strlen($value);
 
@@ -172,19 +172,33 @@ final class Wire
                 throw new InvalidMessageException(sprintf('The %s contains a UTF-16 surrogate code point.', $field));
             }
 
-            if ($codePoint === 0) {
+            if ($mqttString && $codePoint === 0) {
                 throw new InvalidMessageException(sprintf('The %s contains a null character.', $field));
             }
 
-            if (($codePoint >= 0xFDD0 && $codePoint <= 0xFDEF)
-                || ($codePoint & 0xFFFF) === 0xFFFE
-                || ($codePoint & 0xFFFF) === 0xFFFF
+            if ($mqttString
+                && (($codePoint >= 0xFDD0 && $codePoint <= 0xFDEF)
+                    || ($codePoint & 0xFFFF) === 0xFFFE
+                    || ($codePoint & 0xFFFF) === 0xFFFF)
             ) {
                 throw new InvalidMessageException(sprintf('The %s contains a Unicode noncharacter.', $field));
             }
 
             $offset += $bytes;
         }
+    }
+
+    /**
+     * Validates an MQTT 5 payload declared as well-formed UTF-8.
+     *
+     * Payload UTF-8 rules are the RFC 3629 encoding rules; unlike an MQTT UTF-8
+     * Encoded String, a payload may contain U+0000 and Unicode noncharacters.
+     *
+     * @throws InvalidMessageException If the payload is not valid UTF-8.
+     */
+    public static function validateUtf8Payload(string $value, string $field = 'UTF-8 payload'): void
+    {
+        self::validateUtf8String($value, $field, false);
     }
 
     /**
