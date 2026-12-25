@@ -15,8 +15,10 @@ jobs:
     name: Test PHP ${{ matrix.php-version }} using broker [${{ matrix.mqtt-broker }}]
 
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     strategy:
+      fail-fast: false
       matrix:
         php-version: ["8.1", "8.2", "8.3", "8.4", "8.5", "8.6"]
         mqtt-broker: ["mosquitto-1.6", "mosquitto-2.1"]
@@ -61,7 +63,7 @@ jobs:
             eclipse-mosquitto:1.6-openssl
           timeout 120 bash -c 'until [ "$(docker inspect -f {{.State.Health.Status}} mqtt-broker)" = "healthy" ]; do sleep 2; done'
 
-      - name: Start Mosquitto 2.0 message broker
+      - name: Start Mosquitto 2.1 message broker
         if: matrix.mqtt-broker == 'mosquitto-2.1'
         run: |
           docker run --detach --name mqtt-broker \
@@ -74,8 +76,28 @@ jobs:
             eclipse-mosquitto:2.1.2-alpine
           timeout 120 bash -c 'until [ "$(docker inspect -f {{.State.Health.Status}} mqtt-broker)" = "healthy" ]; do sleep 2; done'
 
-      - name: Run phpunit tests
-        run: composer test
+      - name: Run PHPCS
+        run: composer test:cs
+
+      # MQTT 3 suites (Unit + Feature) run against both broker versions.
+      # MQTT 5 tests require Mosquitto 2.x and are selected explicitly instead of
+      # being skipped at runtime, so a missing MQTT 5 suite cannot pass silently.
+      - name: Run PHPUnit (MQTT 3 suites, Mosquitto 1.6)
+        if: matrix.mqtt-broker == 'mosquitto-1.6'
+        run: composer test:ci:mqtt3
+        env:
+          # NOTE: The MQTT_BROKER_USERNAME and MQTT_BROKER_PASSWORD are fixed,
+          #       public values defined in .ci/mosquitto.passwd for CI tests.
+          #       Do not use these credentials in production.
+          MQTT_BROKER_HOST: "localhost"
+          MQTT_BROKER_PORT: 1883
+          MQTT_BROKER_PORT_WITH_AUTHENTICATION: 1884
+          MQTT_BROKER_TLS_PORT: 8883
+          MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT: 8884
+
+      - name: Run PHPUnit (MQTT 3 and MQTT 5 suites, Mosquitto 2.1)
+        if: matrix.mqtt-broker == 'mosquitto-2.1'
+        run: composer test:ci:mqtt5
         env:
           # NOTE: The MQTT_BROKER_USERNAME and MQTT_BROKER_PASSWORD are fixed,
           #       public values defined in .ci/mosquitto.passwd for CI tests.

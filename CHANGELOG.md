@@ -35,6 +35,19 @@
   Golden-byte, malformed/truncated, property/reason-code and round-trip unit tests cover every supported
   packet type without requiring a broker.
 
+### Testing
+
+- Added a deterministic MQTT 5 test harness in `tests/Harness`: independent wire helpers (`Mqtt5Wire`),
+  a scripted in-memory broker peer (`ScriptedPeer`), a fragmenting/coalescing `FakePeerTransport` and a
+  raw-socket `BrokerConnection`. The peer supports CONNACK capability matrices, negative acknowledgements,
+  AUTH and server DISCONNECT packets, topic aliases, connection drops and reconnect scripts.
+- Extended `Tests\Fakes\FakeClock` with `setNow()`, `advanceMilliseconds()`, `advanceMicroseconds()` and
+  `totalSleptMicroseconds()` so retry, keep-alive, message-expiry and will-delay tests never sleep for real.
+- Added MQTT 5 broker feature tests against Mosquitto 2.x and split test suite selection into `Unit`,
+  `Feature` (MQTT 3) and `Mqtt5Feature` (MQTT 5) so MQTT 5 coverage is selected explicitly instead of
+  being skipped. Updated the GitHub Actions matrix to run MQTT 3 suites on Mosquitto 1.6 and 2.1 and the
+  MQTT 5 suite on Mosquitto 2.1 for PHP 8.1 through 8.6.
+
 ### Internal Changes
 
 - Protocol-neutral transport and runtime behavior (stream/TLS transport, partial writes, buffer management,

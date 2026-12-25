@@ -42,4 +42,20 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
         $this->skipTlsTests            = getenv('SKIP_TLS_TESTS') === 'true';
         $this->tlsCertificateDirectory = rtrim(getenv('TLS_CERT_DIR'), '/');
     }
+
+    /**
+     * Generates a unique client identifier so broker-backed tests stay isolated.
+     */
+    protected function uniqueClientId(string $prefix = 'test-client'): string
+    {
+        return $prefix . '-' . bin2hex(random_bytes(8));
+    }
+
+    /**
+     * Generates a unique topic name so retained messages and subscriptions stay isolated.
+     */
+    protected function uniqueTopic(string $suffix = 'topic'): string
+    {
+        return 'test/' . bin2hex(random_bytes(8)) . '/' . $suffix;
+    }
 }

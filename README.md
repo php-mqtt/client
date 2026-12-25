@@ -108,7 +108,9 @@ not part of the supported public API:
 The shared `Contracts\Transport` / `Contracts\Clock` seams remain injectable through the `Mqtt5Client`
 constructor. Deterministic test doubles live in `tests/Fakes` (`FakeTransport`, `FakeClock`,
 `FakePacket`, `FakePacketCodec`, `FakeProtocolDriver`, `FakeSession`) and unit tests cover both the
-public value objects and the seam contracts.
+public value objects and the seam contracts. The scripted MQTT 5 peer, independent wire helpers and
+raw-socket broker connection used by protocol edge-case tests live in `tests/Harness`; see
+[Developing & Testing](#developing--testing) for details.
 
 ## Usage
 
@@ -517,27 +519,110 @@ sh create-certificates.sh
 ```
 
 This will create all required certificates in the `.ci/tls/` directory. The same script is used for continuous integration as well.
+Make sure the certificates are readable by the broker container (`chmod a+r .ci/tls/*`).
 
 ### MQTT Broker for Testing
 
-Running the tests expects an MQTT broker to be running. The easiest way to run an MQTT broker is through Docker:
+Running the broker-backed tests expects an MQTT broker to be running. The full suite, including the MQTT 5
+feature tests, requires Mosquitto 2.x. The easiest way to run it is through Docker:
 
 ```sh
-docker run --rm -it \
+docker run --detach --rm --name mqtt-broker \
   -p 1883:1883 \
   -p 1884:1884 \
   -p 8883:8883 \
   -p 8884:8884 \
-  -v $(pwd)/.ci/tls:/mosquitto-certs \
-  -v $(pwd)/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf \
-  -v $(pwd)/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd \
-  eclipse-mosquitto:1.6
+  -v "$(pwd)/.ci/tls:/mosquitto-certs:ro" \
+  -v "$(pwd)/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+  -v "$(pwd)/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro" \
+  eclipse-mosquitto:2.1.2-alpine
 ```
+
+For legacy MQTT 3 coverage you can run the same configuration with `eclipse-mosquitto:1.6-openssl`
+instead. Mosquitto 1.6 does not support MQTT 5, so only the MQTT 3 suites can run against it.
 
 When run from the project directory, this will spawn a Mosquitto MQTT broker configured with the generated TLS certificates and a custom configuration.
 
-In case you intend to run a different broker or using a different method, or use a public broker instead,
-you will need to adjust the environment variables defined in `phpunit.xml` accordingly.
+### Test Suites
+
+Tests are split into explicit PHPUnit test suites so MQTT 5 coverage is selected rather than silently skipped:
+
+| Command | Test suites | Broker requirement |
+| --- | --- | --- |
+| `composer test:unit` | `Unit` | None (no broker, no network) |
+| `composer test:feature` | `Feature` (MQTT 3 broker tests) | Mosquitto 1.6 or 2.x |
+| `composer test:mqtt5` | `Mqtt5Feature` (MQTT 5 broker tests) | Mosquitto 2.x |
+| `composer test:mqtt3` | `Unit` + `Feature` | Mosquitto 1.6 or 2.x |
+| `composer test:all` | `Unit` + `Feature` + `Mqtt5Feature` | Mosquitto 2.x |
+| `composer test:cs` | PHPCS code style | None |
+| `composer test` | `test:cs` + `test:all` | Mosquitto 2.x |
+
+MQTT 5 feature tests live in `tests/Feature/Mqtt5` and are excluded from the `Feature` suite. They are
+selected through the `Mqtt5Feature` suite instead of being skipped at runtime, so a missing broker or a
+broker without MQTT 5 support fails the run loudly. The `Unit` suite never needs a broker and is the
+fastest way to verify protocol logic and the test harness.
+
+### Deterministic MQTT 5 Test Harness
+
+`tests/Harness` contains infrastructure for deterministic MQTT 5 protocol edge-case tests:
+
+- `Mqtt5Wire`: independent MQTT 5 wire encoders/decoders (variable byte integers, properties, CONNECT,
+  CONNACK, PUBLISH, acknowledgements, SUBSCRIBE/SUBACK, UNSUBSCRIBE/UNSUBACK, PING, DISCONNECT, AUTH).
+  It does not use the production codec, so golden vectors and scripted peer responses stay independent
+  of the implementation under test.
+- `ScriptedPeer`: an in-memory broker peer with configurable CONNACK capabilities (session present,
+  receive maximum, maximum packet size, topic alias maximum, maximum QoS, retain/wildcard/shared
+  availability, server keep-alive, assigned client identifier, server reference), negative
+  acknowledgements, AUTH and server DISCONNECT packets, client- and server-side topic aliases,
+  connection drops, failed reconnect attempts and per-connection scripts.
+- `FakePeerTransport`: a `Contracts\Transport` implementation backed by `ScriptedPeer`. It can fragment
+  responses into arbitrary chunk sizes (`queueReadChunks()`, `setMaxReadSize()`), coalesce multiple
+  packets into one read, reassemble fragmented client writes and fail blocking reads deterministically
+  instead of waiting on wall-clock time.
+- `BrokerConnection`: a minimal raw-socket MQTT 5 connection used by the broker feature tests.
+- `tests/Fakes/FakeClock`: a controllable `Contracts\Clock` implementation. `advance()`,
+  `advanceMilliseconds()`, `advanceMicroseconds()` and `setNow()` move time without sleeping, while
+  `sleeps` records every requested sleep. Retry, keep-alive, message-expiry and will-delay tests should
+  use this clock instead of real `usleep()` calls.
+
+Example scripted peer setup:
+
+```php
+$peer = new \Tests\Harness\ScriptedPeer();
+$peer->connackProperties = ['receiveMaximum' => 10, 'topicAliasMaximum' => 4];
+$peer->publishAckReasonCode = 0x10; // No matching subscribers
+
+$transport = new \Tests\Harness\FakePeerTransport($peer);
+$transport->queueReadChunks(1, 2, 1); // deliver the next response fragmented
+
+$clock = new \Tests\Fakes\FakeClock(1_700_000_000.0);
+// Pass $transport and $clock to Mqtt5Client or ClientRuntime, then drive the loop.
+```
+
+### Continuous Integration
+
+The GitHub Actions workflow runs PHP 8.1 through 8.6 against Mosquitto 1.6 and 2.1:
+
+- PHPCS runs for every matrix entry.
+- Mosquitto 1.6 jobs run the MQTT 3 suites (`Unit` + `Feature`).
+- Mosquitto 2.1 jobs run the MQTT 3 suites plus the MQTT 5 suite (`Unit` + `Feature` + `Mqtt5Feature`).
+
+### Optional External Broker Tests
+
+The broker-backed suites read their endpoints from the environment variables defined in `phpunit.xml`.
+To run against an external or remote MQTT 5-capable broker instead of the local Docker container, override
+the variables on the command line, for example:
+
+```sh
+MQTT_BROKER_HOST=broker.example.com \
+MQTT_BROKER_PORT=1883 \
+MQTT_BROKER_PORT_WITH_AUTHENTICATION=1884 \
+composer test:mqtt5
+```
+
+TLS and authenticated tests require matching endpoints and credentials; set `SKIP_TLS_TESTS=true` if the
+external broker does not expose the TLS listeners. External broker runs are opt-in and are not part of
+the default CI matrix.
 
 ## License
 

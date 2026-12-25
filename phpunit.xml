@@ -26,6 +26,10 @@
         </testsuite>
         <testsuite name="Feature">
             <directory suffix="Test.php">tests/Feature</directory>
+            <exclude>tests/Feature/Mqtt5</exclude>
+        </testsuite>
+        <testsuite name="Mqtt5Feature">
+            <directory suffix="Test.php">tests/Feature/Mqtt5</directory>
         </testsuite>
     </testsuites>
     <coverage processUncoveredFiles="true">
