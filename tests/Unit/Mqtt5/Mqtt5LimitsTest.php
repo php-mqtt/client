@@ -555,6 +555,9 @@ class Mqtt5LimitsTest extends TestCase
     {
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
 
         $clock      = new FakeClock(1_700_000_000.0);
         $repository = new MemoryRepository();
@@ -677,6 +680,9 @@ class Mqtt5LimitsTest extends TestCase
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
         $peer->connackProperties = ['receiveMaximum' => 1];
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
 
         $client = $this->createClient($peer);
 

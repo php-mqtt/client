@@ -238,6 +238,9 @@ class Mqtt5PublishTest extends TestCase
     {
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
 
         $repository = new MemoryRepository();
         $client     = $this->createClient($peer, $repository);
@@ -292,6 +295,9 @@ class Mqtt5PublishTest extends TestCase
     {
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
 
         $repository = new MemoryRepository();
         $client     = $this->createClient($peer, $repository);
@@ -319,6 +325,9 @@ class Mqtt5PublishTest extends TestCase
     {
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
 
         $repository = new MemoryRepository();
         $client     = $this->createClient($peer, $repository);
@@ -343,6 +352,9 @@ class Mqtt5PublishTest extends TestCase
     {
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
 
         $repository = new MemoryRepository();
         $client     = $this->createClient($peer, $repository);
@@ -404,6 +416,9 @@ class Mqtt5PublishTest extends TestCase
     {
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
 
         $repository = new MemoryRepository();
         $client     = $this->createClient($peer, $repository);

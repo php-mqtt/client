@@ -28,6 +28,7 @@ use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\Runtime\SystemClock;
 use PhpMqtt\Client\Transport\StreamTransport;
+use PhpMqtt\Client\UnsubscribeOptions;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -131,7 +132,7 @@ class Mqtt5Client implements ClientContract
      */
     public function getConnectionInfo(): ?ConnectionInfo
     {
-        if ($this->session === null) {
+        if ($this->session === null || !$this->session->isConnected()) {
             return null;
         }
 
@@ -160,6 +161,12 @@ class Mqtt5Client implements ClientContract
         if ($options === null) {
             // Only map the legacy clean session flag when no explicit MQTT 5 options were provided.
             $options = new Mqtt5ConnectionOptions($useCleanSession);
+        }
+
+        if ($this->clientId === '' && !$options->cleanStart) {
+            throw new ConfigurationInvalidException(
+                'An empty MQTT 5 client identifier requires Clean Start to be enabled.'
+            );
         }
 
         $settings = $settings->setMqtt5Options($options);
@@ -209,6 +216,12 @@ class Mqtt5Client implements ClientContract
         }
 
         $this->session = $session;
+
+        $assignedClientIdentifier = $session->getConnectionInfo()?->assignedClientIdentifier;
+
+        if ($assignedClientIdentifier !== null) {
+            $this->clientId = $assignedClientIdentifier;
+        }
 
         $runtime->markConnected();
 
@@ -331,7 +344,20 @@ class Mqtt5Client implements ClientContract
      */
     public function publish(string $topic, string $message, int $qualityOfService = 0, bool $retain = false): void
     {
-        $this->publishWithOptions($topic, $message, $qualityOfService, $retain);
+        $this->publishWithOptions(
+            $topic,
+            $message,
+            $qualityOfService,
+            $retain,
+            onAcknowledged: function (AcknowledgementResult $result) use ($topic): void {
+                if ($result->isError()) {
+                    $this->logger->warning(
+                        'The broker rejected a publish to topic [{topic}] with reason code [{reasonCode}].',
+                        ['topic' => $topic, 'reasonCode' => $result->reasonCode->name]
+                    );
+                }
+            }
+        );
     }
 
     /**
@@ -380,7 +406,17 @@ class Mqtt5Client implements ClientContract
     {
         $options = SubscribeOptions::single(new SubscriptionOptions($topicFilter, $qualityOfService, callback: $callback));
 
-        $this->subscribeWithOptions($options);
+        $this->subscribeWithOptions(
+            $options,
+            onAcknowledged: function (AcknowledgementResult $result) use ($topicFilter): void {
+                if ($result->hasFilterErrors() || $result->isError()) {
+                    $this->logger->warning(
+                        'The broker rejected a subscribe request for topic filter [{topicFilter}] with reason code [{reasonCode}].',
+                        ['topicFilter' => $topicFilter, 'reasonCode' => $result->reasonCode->name]
+                    );
+                }
+            }
+        );
     }
 
     /**
@@ -416,7 +452,17 @@ class Mqtt5Client implements ClientContract
      */
     public function unsubscribe(string $topicFilter): void
     {
-        $this->unsubscribeWithOptions([$topicFilter]);
+        $this->unsubscribeWithOptions(
+            UnsubscribeOptions::single($topicFilter),
+            onAcknowledged: function (AcknowledgementResult $result) use ($topicFilter): void {
+                if ($result->hasFilterErrors() || $result->isError()) {
+                    $this->logger->warning(
+                        'The broker rejected an unsubscribe request for topic filter [{topicFilter}] with reason code [{reasonCode}].',
+                        ['topicFilter' => $topicFilter, 'reasonCode' => $result->reasonCode->name]
+                    );
+                }
+            }
+        );
     }
 
     /**
@@ -425,30 +471,15 @@ class Mqtt5Client implements ClientContract
      * The acknowledgement result contains one {@see TopicFilterResult} per topic filter in
      * request order, including negative UNSUBACK reason codes.
      *
-     * @param string[] $topicFilters
      * @param callable(AcknowledgementResult): void|null $onAcknowledged
      * @throws DataTransferException
      * @throws ProtocolViolationException
      */
-    public function unsubscribeWithOptions(array $topicFilters, ?callable $onAcknowledged = null): ?AcknowledgementHandle
+    public function unsubscribeWithOptions(UnsubscribeOptions $options, ?callable $onAcknowledged = null): ?AcknowledgementHandle
     {
         $this->ensureConnected();
 
-        $topicFilters = array_values($topicFilters);
-
-        if ($topicFilters === []) {
-            throw new \InvalidArgumentException('At least one topic filter is required to unsubscribe.');
-        }
-
-        foreach ($topicFilters as $topicFilter) {
-            if (!is_string($topicFilter)) {
-                throw new \InvalidArgumentException('All topic filters must be strings.');
-            }
-
-            self::validateTopicFilter('topic filter', $topicFilter);
-        }
-
-        $handle = $this->getDriver()->unsubscribe($this->ensureSession(), $this->runtime, $topicFilters);
+        $handle = $this->getDriver()->unsubscribe($this->ensureSession(), $this->runtime, $options);
 
         if ($handle !== null && $onAcknowledged !== null) {
             $handle->onComplete($onAcknowledged);
@@ -562,6 +593,24 @@ class Mqtt5Client implements ClientContract
      */
     protected function ensureConnected(): void
     {
+        if ($this->runtime->isConnected()) {
+            return;
+        }
+
+        if ($this->session !== null) {
+            try {
+                $settings = $this->runtime->getSettings();
+            } catch (\LogicException) {
+                $settings = null;
+            }
+
+            if ($settings !== null && $settings->shouldReconnectAutomatically()) {
+                $this->connectInternal(true);
+
+                return;
+            }
+        }
+
         $this->runtime->ensureConnected();
     }
 

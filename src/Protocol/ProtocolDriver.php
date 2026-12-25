@@ -19,6 +19,7 @@ use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;
+use PhpMqtt\Client\UnsubscribeOptions;
 
 /**
  * Internal seam for the MQTT 5 protocol state machine.
@@ -92,17 +93,16 @@ interface ProtocolDriver
     ): ?AcknowledgementHandle;
 
     /**
-     * Sends an UNSUBSCRIBE packet for the given topic filters and returns a handle that is
+     * Sends an UNSUBSCRIBE packet for the given options and returns a handle that is
      * settled with the UNSUBACK result.
      *
-     * @param string[] $topicFilters
      * @throws DataTransferException
      * @throws ProtocolViolationException
      */
     public function unsubscribe(
         Session $session,
         ClientRuntime $runtime,
-        array $topicFilters,
+        UnsubscribeOptions $options,
     ): ?AcknowledgementHandle;
 
     /**

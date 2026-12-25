@@ -296,7 +296,7 @@ class Mqtt5ClientSubscribeTest extends TestCase
         $this->waitForAcknowledgement($subscriber, $subscribeHandle);
         $this->assertCount(2, $subscribeHandle->getResult()?->filterResults ?? []);
 
-        $unsubscribeHandle = $subscriber->unsubscribeWithOptions([$filterA, $filterB]);
+        $unsubscribeHandle = $subscriber->unsubscribeWithOptions(new \PhpMqtt\Client\UnsubscribeOptions([$filterA, $filterB]));
         $this->assertNotNull($unsubscribeHandle);
         $this->waitForAcknowledgement($subscriber, $unsubscribeHandle);
 
@@ -308,7 +308,7 @@ class Mqtt5ClientSubscribeTest extends TestCase
         $this->assertSame(ReasonCode::SUCCESS, $result->filterResults[0]->reasonCode);
         $this->assertSame(ReasonCode::SUCCESS, $result->filterResults[1]->reasonCode);
 
-        $secondUnsubscribe = $subscriber->unsubscribeWithOptions([$filterA]);
+        $secondUnsubscribe = $subscriber->unsubscribeWithOptions(new \PhpMqtt\Client\UnsubscribeOptions([$filterA]));
         $this->assertNotNull($secondUnsubscribe);
         $this->waitForAcknowledgement($subscriber, $secondUnsubscribe);
         $secondResult = $secondUnsubscribe->getResult();

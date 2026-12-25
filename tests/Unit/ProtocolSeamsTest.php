@@ -136,7 +136,7 @@ class ProtocolSeamsTest extends TestCase
         $driver  = new FakeProtocolDriver();
         $session = new FakeSession();
 
-        $driver->unsubscribe($session, $this->createMock(\PhpMqtt\Client\Runtime\ClientRuntime::class), ['events/#']);
+        $driver->unsubscribe($session, $this->createMock(\PhpMqtt\Client\Runtime\ClientRuntime::class), \PhpMqtt\Client\UnsubscribeOptions::single('events/#'));
         $driver->loopOnce($session, $this->createMock(\PhpMqtt\Client\Runtime\ClientRuntime::class), 0.0);
 
         $this->assertSame(['unsubscribe', 'loopOnce'], $driver->calls);

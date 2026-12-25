@@ -73,7 +73,11 @@ final class AcknowledgementHandle
         $this->completionCallbacks = [];
 
         foreach ($callbacks as $callback) {
-            $callback($result);
+            try {
+                $callback($result);
+            } catch (\Throwable) {
+                // One completion callback must not prevent the remaining callbacks from running.
+            }
         }
     }
 

@@ -276,7 +276,7 @@ class Mqtt5SubscribeTest extends TestCase
 
         $callbackResults = [];
         $handle          = $client->unsubscribeWithOptions(
-            ['a/#', 'b/#', 'c/#'],
+            new \PhpMqtt\Client\UnsubscribeOptions(['a/#', 'b/#', 'c/#']),
             static function ($result) use (&$callbackResults): void {
                 $callbackResults[] = $result;
             }
@@ -321,7 +321,7 @@ class Mqtt5SubscribeTest extends TestCase
         $client = $this->createClient($peer, $repository);
         $client->connect();
 
-        $handle = $client->unsubscribeWithOptions(['a/#', 'b/#']);
+        $handle = $client->unsubscribeWithOptions(new \PhpMqtt\Client\UnsubscribeOptions(['a/#', 'b/#']));
 
         try {
             $client->loopOnce(0.0);
@@ -452,7 +452,7 @@ class Mqtt5SubscribeTest extends TestCase
         ));
 
         $this->assertSame([Mqtt5Wire::CONNECT, Mqtt5Wire::SUBSCRIBE], $peer->receivedTypes());
-        $this->assertSame(0, $repository->countSubscriptions());
+        $this->assertSame(1, $repository->countSubscriptions());
         $client->loopOnce(0.0);
         $this->assertSame(1, $repository->countSubscriptions());
     }
@@ -718,6 +718,9 @@ class Mqtt5SubscribeTest extends TestCase
     {
         $peer                      = new ScriptedPeer();
         $peer->autoAckSubscribe    = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
 
         $repository = new MemoryRepository();
         $client     = $this->createClient($peer, $repository);
@@ -766,6 +769,9 @@ class Mqtt5SubscribeTest extends TestCase
     {
         $peer                        = new ScriptedPeer();
         $peer->autoAckUnsubscribe    = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
 
         $repository = new MemoryRepository();
         $repository->addSubscription(new Subscription('events/#', 0));
@@ -779,7 +785,7 @@ class Mqtt5SubscribeTest extends TestCase
 
         $client->connect($settings);
 
-        $handle = $client->unsubscribeWithOptions(['events/#']);
+        $handle = $client->unsubscribeWithOptions(new \PhpMqtt\Client\UnsubscribeOptions(['events/#']));
 
         $this->assertNotNull($handle);
 

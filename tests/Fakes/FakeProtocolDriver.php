@@ -16,6 +16,7 @@ use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;
+use PhpMqtt\Client\UnsubscribeOptions;
 
 /**
  * A deterministic MQTT 5 protocol driver double that records all protocol operations.
@@ -67,6 +68,7 @@ final class FakeProtocolDriver implements ProtocolDriver
         $this->calls[]                = 'connect';
         $this->lastConnectionOptions  = $options;
         $this->session                = new FakeSession($this->connectionInfo ?? new ConnectionInfo());
+        $this->session->markConnected();
 
         return $this->session;
     }
@@ -108,10 +110,10 @@ final class FakeProtocolDriver implements ProtocolDriver
     public function unsubscribe(
         Session $session,
         ClientRuntime $runtime,
-        array $topicFilters,
+        UnsubscribeOptions $options,
     ): ?AcknowledgementHandle {
         $this->calls[]                    = 'unsubscribe';
-        $this->lastUnsubscribeTopicFilters = $topicFilters;
+        $this->lastUnsubscribeTopicFilters = $options->topicFilters;
 
         return $this->unsubscribeHandle;
     }

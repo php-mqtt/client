@@ -294,11 +294,41 @@ class StreamTransport implements Transport
             return $result;
         }
 
-        $result    = '';
-        $remaining = $limit;
+        $result        = '';
+        $socketTimeout = $this->settings !== null ? $this->settings->getSocketTimeout() : 5;
+        $deadline      = $this->clock->monotonicNanoseconds() + $socketTimeout * 1_000_000_000;
 
-        while (feof($this->socket) === false && $remaining > 0) {
-            $receivedData = fread($this->socket, $remaining);
+        while (feof($this->socket) === false && strlen($result) < $limit) {
+            $remainingBytes = $limit - strlen($result);
+            $remainingNanos = $deadline - $this->clock->monotonicNanoseconds();
+
+            if ($remainingNanos <= 0) {
+                $this->logger->error('Reading data from the socket of the broker timed out.');
+                throw new DataTransferException(
+                    DataTransferException::EXCEPTION_RX_DATA,
+                    'Reading data from the socket timed out.'
+                );
+            }
+
+            $read         = [$this->socket];
+            $write        = $except = null;
+            $seconds      = intdiv($remainingNanos, 1_000_000_000);
+            $microseconds = intdiv($remainingNanos % 1_000_000_000, 1_000);
+
+            $selected = @stream_select($read, $write, $except, $seconds, $microseconds);
+            if ($selected === false) {
+                $this->logger->error('Waiting for data from the socket of the broker failed.');
+                throw new DataTransferException(
+                    DataTransferException::EXCEPTION_RX_DATA,
+                    'Reading data from the socket failed. Has it been closed?'
+                );
+            }
+
+            if ($selected === 0) {
+                continue;
+            }
+
+            $receivedData = @fread($this->socket, $remainingBytes);
             if ($receivedData === false) {
                 $this->logger->error('Reading data from the socket of the broker failed.');
                 throw new DataTransferException(
@@ -306,8 +336,12 @@ class StreamTransport implements Transport
                     'Reading data from the socket failed. Has it been closed?'
                 );
             }
-            $result   .= $receivedData;
-            $remaining = $limit - strlen($result);
+
+            if ($receivedData === '' && feof($this->socket)) {
+                break;
+            }
+
+            $result .= $receivedData;
         }
 
         return $result;

@@ -91,6 +91,9 @@ if ($message->getType() === MessageType::PUBLISH) {
   needed, or `Mqtt3Client` when MQTT 3 specific APIs are required.
 - No compatibility alias for the old `MqttClient` class or `Contracts\MqttClient` interface is
   provided. Update imports and type hints before upgrading.
+- Custom `Repository` implementations must add `getSubscriptions(): array` (used to restore local
+  subscriptions after a session loss); custom `Contracts\Client` implementations must match the current
+  interface, including the server-disconnect hook methods. See `CHANGELOG.md` for the full list.
 - There is no MQTT 5 packet behavior in `Mqtt3Client`. MQTT 5 is provided exclusively by the separate
   `Mqtt5Client` described in [MQTT 5 support](#mqtt-5-support).
 
@@ -168,19 +171,19 @@ Legend:
 | Subscribe and unsubscribe | Supported | Per-subscription QoS, No Local, Retain As Published, Retain Handling, subscription identifier and user properties; per-filter SUBACK/UNSUBACK reason codes in `AcknowledgementResult::$filterResults`; rejected filters are not added; requests with different identifiers/user properties are split into multiple SUBSCRIBE packets. |
 | Broker capability enforcement | Supported | `UnsupportedFeatureException` for QoS above Maximum QoS, retained messages when Retain Available is false, wildcard or shared subscriptions when unavailable, subscription identifiers when unavailable, and retain handling when retained messages are unavailable. |
 | Inbound delivery context | Supported | Subscription callbacks receive `MessageContext` as fifth argument (hooks as sixth), with `ReceivedMessage`, typed `PublishProperties`, attributed subscription identifiers, matched wildcards, raw/delivered retain flags and the matching topic filter. Overlapping filters fan out once per matching local subscription; the hook runs once per PUBLISH. |
-| Sessions and reconnect | Supported | Session Present, Session Expiry Interval, broker-negotiated session expiry override, automatic reconnect with Clean Start 0, pending publish/subscribe/unsubscribe replay, and automatic resubscription when the broker reports `sessionPresent = false`. Default repository is in-memory only. |
+| Sessions and reconnect | Supported | Session Present, Session Expiry Interval, broker-negotiated session expiry override, automatic reconnect with Clean Start 0, pending publish/subscribe/unsubscribe replay only when the broker resumes the session, state discard and automatic resubscription when the broker reports `sessionPresent = false`. Default repository is in-memory only. |
 | Outbound flow control | Supported | The broker's Receive Maximum is a credit quota for concurrent unacknowledged QoS 1/2 PUBLISH packets; queued publishes drain in order as credits are released by PUBACK/PUBCOMP or negative acknowledgements; replay respects the quota. |
 | Inbound flow control | Partial | The client advertises its own `receiveMaximum` in CONNECT, but does not itself count or reject inbound QoS 1/2 PUBLISH packets. A compliant broker must respect the advertised limit. |
 | Maximum Packet Size | Supported | Outbound packets are checked against the broker's Maximum Packet Size on the complete encoded packet including the fixed header; inbound packets are checked against the client's configured `maximumPacketSize` as soon as the Remaining Length is decoded. |
 | Topic aliases | Partial | Outbound aliases are validated against the broker's Topic Alias Maximum and registered on the connection, but the topic name is always sent with the alias; inbound aliases are validated and resolved before matching and storage; alias state is reset on every connect/reconnect. |
 | Message expiry | Supported | Outbound queued and replayed publishes drop after their absolute deadline and send reduced remaining intervals; pending inbound QoS 2 messages expire before PUBREL delivery; expired queued publishes settle as errors. |
 | Wills and will delay | Supported | Will properties, binary payloads, Will Delay Interval, normal-disconnect discard, `DISCONNECT_WITH_WILL_MESSAGE`, reconnect cancellation (broker side) and `WillOptions::getEffectiveWillDelayInterval()`. |
-| Enhanced authentication (AUTH) | Supported | Application-supplied handler; bounded to 8 broker challenges in the handshake and in re-authentication; binary authentication data; `EnhancedAuthenticationException` on failure; `Mqtt5Client::reauthenticate()`. |
+| Enhanced authentication (AUTH) | Supported | Application-supplied handler; bounded to 8 broker challenges in the handshake and in re-authentication; supports client-initiated and broker-initiated re-authentication; binary authentication data; `EnhancedAuthenticationException` on failure; `Mqtt5Client::reauthenticate()`. |
 | Client and server DISCONNECT | Supported | Client reason codes/properties via `DisconnectOptions`; broker DISCONNECT reason code/properties via `ServerDisconnect`, `getLastServerDisconnect()` and a disconnect hook; transport is closed in both directions. |
 | Server redirection (Server Reference) | Not supported | Server references in CONNACK and redirect DISCONNECT packets are exposed and logged as warnings, but never followed automatically. |
 | Shared subscriptions | Supported | `$share/<group>/<topic>` filters are subscribed like any other topic filter, with Shared Subscription Available capability validation. The client-side behavior is covered by unit and wire tests; distribution among group members is broker-side. No Local cannot be combined with a shared subscription. |
 | Username/password, TLS, keep alive | Supported | Common `ConnectionSettings`, shared transport and keep-alive runtime; a server keep alive assigned in CONNACK overrides the ping interval (0 disables ping requests). |
-| Server-assigned client identifier and response information | Supported | Exposed through `ConnectionInfo::$assignedClientIdentifier` and `ConnectionInfo::$responseInformation`. |
+| Server-assigned client identifier and response information | Supported | Exposed through `ConnectionInfo::$assignedClientIdentifier`; an assigned identifier is adopted as the effective client id for subsequent reconnects and `getClientId()`. Response information is exposed through `ConnectionInfo::$responseInformation`. |
 | Payload Format Indicator validation | Partial | The property is carried on publish and will packets and exposed on received messages; payload UTF-8 validation is not performed by the client. |
 | Durable session storage across process restarts | Partial | The `Repository` contract can be implemented by an application, but only the in-memory `MemoryRepository` ships with the package; QoS 1/2 pending state and subscriptions are lost when the process ends. |
 | Request/response helpers | Not supported | Response Topic and Correlation Data are passed through as properties only; the client provides no correlation routing or request/response helper API. |
@@ -286,7 +289,7 @@ callback for the SUBACK/UNSUBACK result.
 | `subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = 0)` | Subscribes with a simple topic filter and callback. |
 | `subscribeWithOptions(SubscribeOptions $options, ?callable $onAcknowledged = null): ?AcknowledgementHandle` | Subscribes with per-subscription options, identifiers and user properties; reports per-filter SUBACK results. |
 | `unsubscribe(string $topicFilter)` | Unsubscribes from one topic filter. |
-| `unsubscribeWithOptions(array $topicFilters, ?callable $onAcknowledged = null): ?AcknowledgementHandle` | Unsubscribes from multiple filters and reports per-filter UNSUBACK results. |
+| `unsubscribeWithOptions(UnsubscribeOptions $options, ?callable $onAcknowledged = null): ?AcknowledgementHandle` | Unsubscribes from one or more filters with optional user properties and reports per-filter UNSUBACK results. |
 | `disconnect()` / `disconnectWithOptions(?DisconnectOptions $options = null)` | Sends a DISCONNECT and closes the transport; the options variant allows reason code, session expiry override, reason string and user properties. |
 | `loop(bool $allowSleep = true, bool $exitWhenQueuesEmpty = false, ?int $queueWaitLimit = null)` / `loopOnce(...)` / `interrupt()` | Runs the synchronous event loop (same semantics as the MQTT 3 client). Required to receive messages and settle acknowledgement handles. |
 | `setAuthenticationHandler(?callable $handler): static` / `reauthenticate()` | Sets the enhanced authentication handler and performs re-authentication on the established connection. |
@@ -336,7 +339,7 @@ The options and their MQTT 5 defaults:
 
 | `Mqtt5ConnectionOptions` argument | Default | Meaning |
 | --- | --- | --- |
-| `cleanStart` | `false` | Ask the broker to discard any existing session and start a new one. |
+| `cleanStart` | `false` | Resume an existing broker session when available; `true` asks the broker to discard any existing session and start a new one. |
 | `sessionExpiryInterval` | `0` | Seconds the broker keeps the session after the connection ends; the maximum is 4,294,967,295. |
 | `receiveMaximum` | `65535` | Maximum number of unacknowledged inbound QoS 1/2 PUBLISH packets the client accepts (advertised to the broker). |
 | `maximumPacketSize` | `268_435_455` | Maximum inbound packet size the client accepts; outbound packets are limited by the broker's CONNACK value instead. |
@@ -352,13 +355,15 @@ When no `Mqtt5ConnectionOptions` are set, the second argument of `Mqtt5Client::c
 `$useCleanSession` flag) is mapped to Clean Start. When MQTT 5 options are present, the flag is
 ignored and `cleanStart` from the options is authoritative.
 
-After a successful CONNACK, `getConnectionInfo()` returns a `ConnectionInfo` with the negotiated
-capabilities and effective defaults: `sessionPresent`, `reasonCode`, `assignedClientIdentifier`,
+After a successful CONNACK while connected, `getConnectionInfo()` returns a `ConnectionInfo` with
+the negotiated capabilities: `sessionPresent`, `reasonCode`, `assignedClientIdentifier`,
 `serverKeepAlive`, `receiveMaximum`, `maximumPacketSize`, `maximumQos`, `retainAvailable`,
 `topicAliasMaximum`, `wildcardSubscriptionAvailable`, `subscriptionIdentifiersAvailable`,
 `sharedSubscriptionAvailable`, `sessionExpiryInterval`, `responseInformation`, `serverReference`,
-`authenticationMethod`, `authenticationData`, `reasonString` and `userProperties`. Values the broker
-did not send are represented by their MQTT 5 defaults.
+`authenticationMethod`, `authenticationData`, `reasonString` and `userProperties`. Properties the
+broker did not send are `null` where the protocol distinguishes an absent property from a value
+(for example `serverKeepAlive` and `sessionExpiryInterval`), while capability properties expose
+their effective MQTT 5 defaults. `getConnectionInfo()` returns `null` while disconnected.
 
 #### Reconnect policy
 
@@ -442,9 +447,10 @@ carries `topicFilter`, `qualityOfService`, `noLocal`, `retainAsPublished`, `reta
 - SUBSCRIBE packets are grouped by packet-level subscription identifier and user properties. A request
   with mixed identifiers or user properties is split into multiple SUBSCRIBE packets, and the handles
   are aggregated into one result.
-- Subscriptions are recorded only after a successful SUBACK, using the granted QoS. A rejected filter
-  (error reason code) is not added. For UNSUBSCRIBE, a successful or "no subscription existed" result
-  removes the local subscription; error results leave it in place.
+- Local subscription metadata is registered before sending SUBSCRIBE so broker PUBLISH packets that
+  arrive before SUBACK are not lost. A rejected filter (error reason code) is removed again; successful
+  filters use the granted QoS. For UNSUBSCRIBE, a successful or "no subscription existed" result removes
+  the local subscription; error results leave it in place.
 - `AcknowledgementResult::$filterResults` contains one `TopicFilterResult` per topic filter in request
   order, with `topicFilter`, `reasonCode`, `isSuccess()` and `isError()`. `getFilterResult($topicFilter)`
   looks one up by filter.
@@ -693,7 +699,8 @@ $mqtt->connect($settings);
 ### Malformed or protocol-violating broker behavior
 
 Malformed packets, invalid properties or reason codes, broker-sent client-only control packets
-(CONNECT, SUBSCRIBE, UNSUBSCRIBE, PINGREQ, additional CONNACK, unsolicited AUTH) and other protocol
+(CONNECT, SUBSCRIBE, UNSUBSCRIBE, PINGREQ, additional CONNACK, AUTH without a configured
+authentication method) and other protocol
 violations raise `Exceptions\ProtocolViolationException` (or `Exceptions\InvalidMessageException`) and
 close the transport before the exception is rethrown. The client never continues operating on corrupted
 protocol state; a subsequent operation requires an explicit reconnect or auto-reconnect triggered by a
@@ -732,7 +739,9 @@ The MQTT 5 implementation deliberately stops at the boundary below. Do not rely 
 
 MQTT 5 option, property and message value objects are immutable with `readonly` properties and validate
 their inputs on construction (throwing `InvalidArgumentException` for invalid ranges, topic syntax,
-wildcard use or invalid user property entries).
+wildcard use or invalid user property entries). Some checks that require complete packet context
+(such as full MQTT UTF-8 validity and shared-subscription syntax) are additionally enforced by the
+wire codec when a packet is encoded.
 
 - `PublishOptions`: payload format indicator, message expiry interval, content type, response topic,
   correlation data, user properties and topic alias.
@@ -740,6 +749,7 @@ wildcard use or invalid user property entries).
 - `SubscribeOptions` / `SubscriptionOptions`: a subscribe request is a list of per-subscription options;
   each subscription carries its topic filter, callback, QoS, no local, retain as published, retain
   handling, subscription identifier and user properties.
+- `UnsubscribeOptions`: one or more topic filters plus optional UNSUBSCRIBE user properties.
 - `Mqtt5ConnectionOptions`: clean start, session expiry interval, receive maximum, maximum packet size,
   topic alias maximum, request response/problem information, user properties, authentication method/data
   and optional will options. It is composed into shared `ConnectionSettings` with `setMqtt5Options()`;
@@ -1268,10 +1278,11 @@ separate package and is not modified by this release. The current wrapper releas
   constants with an enum, making `MessageType` a native enum, removing `myclabs/php-enum` and raising
   the minimum PHP version to 8.1 are breaking changes under semantic versioning. Do not release this
   work as a 2.x minor or patch.
-- **Release after CI is green.** Require PHPCS plus the `Unit`, `Feature` and `Mqtt5Feature` suites on
-  PHP 8.1–8.6 against Mosquitto 1.6 and 2.1 (see [Continuous Integration](#continuous-integration)),
-  then rename the `Unreleased` section in [CHANGELOG.md](CHANGELOG.md) to `v3.0.0` with the release
-  date, merge the `feature/mqtt-5` pull request into `master`, and tag `v3.0.0`.
+- **Release after CI is green.** Require PHPCS plus `Unit` and `Feature` on PHP 8.1–8.6 against both
+  Mosquitto 1.6 and 2.1, and `Unit`, `Feature` and `Mqtt5Feature` on Mosquitto 2.1 (see
+  [Continuous Integration](#continuous-integration)), then rename the `Unreleased` section in
+  [CHANGELOG.md](CHANGELOG.md) to `v3.0.0` with the release date, merge the `feature/mqtt-5` pull
+  request into `master`, and tag `v3.0.0`.
 - **MQTT 5 is opt-in.** Existing MQTT 3 users only need the `MqttClient` → `Mqtt3Client` rename and
   enum migration; they do not pay for MQTT 5 features unless they create an `Mqtt5Client`. Keep this
   distinction clear in release announcements and point to the [MQTT 5 support matrix](#mqtt-5-support-matrix)

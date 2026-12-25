@@ -53,7 +53,9 @@ class Mqtt5ConnectionTest extends TestCase
         ];
 
         $client = $this->createClient($peer, '');
-        $client->connect();
+        $client->connect((new ConnectionSettings())->setMqtt5Options(
+            new Mqtt5ConnectionOptions(cleanStart: true)
+        ));
 
         $info = $client->getConnectionInfo();
 
@@ -290,12 +292,15 @@ class Mqtt5ConnectionTest extends TestCase
         $peer->connackProperties = ['assignedClientIdentifier' => 'assigned-client'];
 
         $client = $this->createClient($peer, '');
-        $client->connect();
+        $client->connect((new ConnectionSettings())->setMqtt5Options(
+            new Mqtt5ConnectionOptions(cleanStart: true)
+        ));
 
         $info = $client->getConnectionInfo();
 
         $this->assertNotNull($info);
         $this->assertSame('assigned-client', $info->assignedClientIdentifier);
+        $this->assertSame('assigned-client', $client->getClientId());
 
         $connect = $peer->receivedPacketsOfType(Mqtt5Wire::CONNECT)[0]->decoded;
         $this->assertSame('', $connect['clientId']);

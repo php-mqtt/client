@@ -44,13 +44,13 @@
             "@test:cs",
             "@test:all"
         ],
-        "test:all": "vendor/bin/phpunit --testdox --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
+        "test:all": "vendor/bin/phpunit --fail-on-empty-test-suite --testdox --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
         "test:cs": "vendor/bin/phpcs",
-        "test:feature": "vendor/bin/phpunit --testsuite=Feature --testdox --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
-        "test:mqtt3": "vendor/bin/phpunit --testsuite=Unit,Feature --testdox --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
-        "test:mqtt5": "vendor/bin/phpunit --testsuite=Mqtt5Feature --testdox --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
-        "test:unit": "vendor/bin/phpunit --testsuite=Unit --testdox --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
-        "test:ci:mqtt3": "vendor/bin/phpunit --testsuite=Unit,Feature --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
-        "test:ci:mqtt5": "vendor/bin/phpunit --testsuite=Unit,Feature,Mqtt5Feature --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text"
+        "test:feature": "vendor/bin/phpunit --fail-on-empty-test-suite --testsuite=Feature --testdox --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
+        "test:mqtt3": "vendor/bin/phpunit --fail-on-empty-test-suite --testsuite=Unit,Feature --testdox --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
+        "test:mqtt5": "vendor/bin/phpunit --fail-on-empty-test-suite --testsuite=Mqtt5Feature --testdox --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
+        "test:unit": "vendor/bin/phpunit --fail-on-empty-test-suite --testsuite=Unit --testdox --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
+        "test:ci:mqtt3": "vendor/bin/phpunit --fail-on-empty-test-suite --testsuite=Unit,Feature --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text",
+        "test:ci:mqtt5": "vendor/bin/phpunit --fail-on-empty-test-suite --testsuite=Unit,Feature,Mqtt5Feature --log-junit=phpunit.report-junit.xml --coverage-clover=phpunit.coverage-clover.xml --coverage-text"
     }
 }

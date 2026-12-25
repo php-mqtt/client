@@ -11,19 +11,29 @@ namespace PhpMqtt\Client;
  */
 class UnsubscribeRequest extends PendingMessage
 {
-    /** @var string[] */
-    private array $topicFilters;
+    private UnsubscribeOptions $options;
 
     /**
      * Creates a new unsubscribe request object.
      *
-     * @param string[] $topicFilters
+     * @param string[]|UnsubscribeOptions $topicFilters
+     * @param UserProperty[] $userProperties
      */
-    public function __construct(int $messageId, array $topicFilters)
+    public function __construct(int $messageId, array|UnsubscribeOptions $topicFilters, array $userProperties = [])
     {
         parent::__construct($messageId);
 
-        $this->topicFilters = array_values($topicFilters);
+        $this->options = $topicFilters instanceof UnsubscribeOptions
+            ? $topicFilters
+            : new UnsubscribeOptions($topicFilters, $userProperties);
+    }
+
+    /**
+     * Returns the options of this unsubscribe request.
+     */
+    public function getOptions(): UnsubscribeOptions
+    {
+        return $this->options;
     }
 
     /**
@@ -33,6 +43,16 @@ class UnsubscribeRequest extends PendingMessage
      */
     public function getTopicFilters(): array
     {
-        return $this->topicFilters;
+        return $this->options->topicFilters;
+    }
+
+    /**
+     * Returns the user properties sent with this unsubscribe request.
+     *
+     * @return UserProperty[]
+     */
+    public function getUserProperties(): array
+    {
+        return $this->options->userProperties;
     }
 }

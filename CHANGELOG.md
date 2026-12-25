@@ -43,6 +43,8 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
   MQTT 5.
 - MQTT 5 connection options are composed into `ConnectionSettings` via `setMqtt5Options()` /
   `getMqtt5Options()`. Passing MQTT 5 options to the MQTT 3 client is rejected as invalid configuration.
+- Custom `Repository` implementations must add `getSubscriptions(): array` to support local subscription
+  restoration after a session loss.
 
 ### Added
 
@@ -51,13 +53,13 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 - Added `Mqtt5Client` implementing `Contracts\Client` together with the distinct
   `Mqtt5ProtocolVersion` enum (`MQTT_5_0`). MQTT 3 and MQTT 5 keep separate version enums.
 - Added immutable, typed MQTT 5 value objects and options: `PublishOptions`, `PublishProperties`,
-  `SubscribeOptions`, `SubscriptionOptions`, `Mqtt5ConnectionOptions`, `WillOptions`, `DisconnectOptions`,
+  `SubscribeOptions`, `SubscriptionOptions`, `UnsubscribeOptions`, `Mqtt5ConnectionOptions`, `WillOptions`, `DisconnectOptions`,
   `ServerDisconnect`, `AuthenticationChallenge`, `ReceivedMessage`, `MessageContext`, `ConnectionInfo`,
   `AcknowledgementResult`, `AcknowledgementHandle`, `TopicFilterResult`, `UserProperty`,
   `PayloadFormatIndicator`, `RetainHandling` and `ReasonCode`.
 - Added MQTT 5 client APIs for publishing with options and acknowledgement handles
   (`publishWithOptions()`), subscribing with subscription options (`subscribeWithOptions()`),
-  unsubscribing with per-filter results (`unsubscribeWithOptions()`), disconnecting with options
+  unsubscribing with options and user properties and per-filter results (`unsubscribeWithOptions(UnsubscribeOptions)`), disconnecting with options
   (`disconnectWithOptions()`), enhanced authentication (`setAuthenticationHandler()`,
   `reauthenticate()`), negotiated capabilities (`getConnectionInfo()`), and server disconnects
   (`getLastServerDisconnect()`, `registerServerDisconnectEventHandler()`,

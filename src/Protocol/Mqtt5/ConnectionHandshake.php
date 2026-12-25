@@ -204,6 +204,12 @@ final class ConnectionHandshake
             );
         }
 
+        if ($packet->properties->assignedClientIdentifier === null && $this->clientId === '') {
+            throw new ProtocolViolationException(
+                'The broker accepted a connection with an empty client identifier but did not assign a client identifier'
+            );
+        }
+
         if ($packet->properties->authenticationMethod !== null
             && $this->options->authenticationMethod !== null
             && $packet->properties->authenticationMethod !== $this->options->authenticationMethod

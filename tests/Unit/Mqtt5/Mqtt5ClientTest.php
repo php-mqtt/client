@@ -216,7 +216,7 @@ class Mqtt5ClientTest extends TestCase
 
         $this->expectException(\InvalidArgumentException::class);
 
-        $client->unsubscribeWithOptions([]);
+        $client->unsubscribeWithOptions(new \PhpMqtt\Client\UnsubscribeOptions([]));
     }
 
     public function testUnsubscribeWithOptionsRegistersCompletionCallback(): void
@@ -227,7 +227,7 @@ class Mqtt5ClientTest extends TestCase
         $this->driver->unsubscribeHandle = new AcknowledgementHandle(12, MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT);
         $received                        = [];
 
-        $handle = $client->unsubscribeWithOptions(['events/#'], static function (AcknowledgementResult $result) use (&$received): void {
+        $handle = $client->unsubscribeWithOptions(new \PhpMqtt\Client\UnsubscribeOptions(['events/#']), static function (AcknowledgementResult $result) use (&$received): void {
             $received[] = $result->reasonCode->name;
         });
 

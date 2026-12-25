@@ -140,6 +140,8 @@ class ClientRuntime
     {
         $this->connected                   = false;
         $this->connectionKeepAliveInterval = null;
+        $this->lastPingAt                  = null;
+        $this->pingResponseExpectedUntil   = null;
         $this->transport->connect($this->getSettings());
     }
 
@@ -178,6 +180,8 @@ class ClientRuntime
         $this->transport->close();
         $this->connected                   = false;
         $this->connectionKeepAliveInterval = null;
+        $this->lastPingAt                  = null;
+        $this->pingResponseExpectedUntil   = null;
     }
 
     /**
@@ -192,6 +196,8 @@ class ClientRuntime
         $this->transport->shutdownWrite();
         $this->connected                   = false;
         $this->connectionKeepAliveInterval = null;
+        $this->lastPingAt                  = null;
+        $this->pingResponseExpectedUntil   = null;
     }
 
     /**

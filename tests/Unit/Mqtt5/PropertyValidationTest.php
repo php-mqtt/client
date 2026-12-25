@@ -471,10 +471,39 @@ class PropertyValidationTest extends TestCase
 
     public function testDisconnectAcceptsAllValidAndRejectsInvalidReasonCodes(): void
     {
-        $valid = array_values(array_filter(
-            ReasonCode::cases(),
-            static fn (ReasonCode $code): bool => $code->isValidForDisconnect()
-        ));
+        // Hard-coded MQTT 5.0 DISCONNECT reason codes rather than deriving the
+        // expected set from the implementation under test.
+        $valid = [
+            ReasonCode::SUCCESS,
+            ReasonCode::DISCONNECT_WITH_WILL_MESSAGE,
+            ReasonCode::UNSPECIFIED_ERROR,
+            ReasonCode::MALFORMED_PACKET,
+            ReasonCode::PROTOCOL_ERROR,
+            ReasonCode::IMPLEMENTATION_SPECIFIC_ERROR,
+            ReasonCode::NOT_AUTHORIZED,
+            ReasonCode::SERVER_BUSY,
+            ReasonCode::SERVER_SHUTTING_DOWN,
+            ReasonCode::KEEP_ALIVE_TIMEOUT,
+            ReasonCode::SESSION_TAKEN_OVER,
+            ReasonCode::TOPIC_FILTER_INVALID,
+            ReasonCode::TOPIC_NAME_INVALID,
+            ReasonCode::RECEIVE_MAXIMUM_EXCEEDED,
+            ReasonCode::TOPIC_ALIAS_INVALID,
+            ReasonCode::PACKET_TOO_LARGE,
+            ReasonCode::MESSAGE_RATE_TOO_HIGH,
+            ReasonCode::QUOTA_EXCEEDED,
+            ReasonCode::ADMINISTRATIVE_ACTION,
+            ReasonCode::PAYLOAD_FORMAT_INVALID,
+            ReasonCode::RETAIN_NOT_SUPPORTED,
+            ReasonCode::QOS_NOT_SUPPORTED,
+            ReasonCode::USE_ANOTHER_SERVER,
+            ReasonCode::SERVER_MOVED,
+            ReasonCode::SHARED_SUBSCRIPTIONS_NOT_SUPPORTED,
+            ReasonCode::CONNECTION_RATE_EXCEEDED,
+            ReasonCode::MAXIMUM_CONNECT_TIME,
+            ReasonCode::SUBSCRIPTION_IDENTIFIERS_NOT_SUPPORTED,
+            ReasonCode::WILDCARD_SUBSCRIPTIONS_NOT_SUPPORTED,
+        ];
 
         $this->assertReasonCodeSet(
             $valid,
