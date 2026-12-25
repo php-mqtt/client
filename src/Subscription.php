@@ -40,7 +40,25 @@ class Subscription
             $topicFilter = substr($topicFilter, $separatorIndex + 1);
         }
 
-        $this->regexifiedTopicFilter = '/^' . str_replace(['$', '/', '+', '#'], ['\$', '\/', '([^\/]*)', '(.*)'], $topicFilter) . '$/';
+        // A leading wildcard must not match topics starting with a dollar sign.
+        $pattern = str_starts_with($topicFilter, '+') || $topicFilter === '#' ? '(?!\$)' : '';
+
+        $levels = explode('/', $topicFilter);
+        foreach ($levels as $index => $level) {
+            if ($level === '#' && $index === array_key_last($levels)) {
+                // A trailing /# also matches the parent topic itself.
+                $pattern .= $index === 0 ? '(.*)' : '(?:/(.*))?';
+                break;
+            }
+
+            if ($index > 0) {
+                $pattern .= '/';
+            }
+
+            $pattern .= $level === '+' ? '([^/]*)' : preg_quote($level, '~');
+        }
+
+        $this->regexifiedTopicFilter = '~^' . $pattern . '$~sD';
     }
 
     /**
