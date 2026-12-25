@@ -33,14 +33,13 @@ use Psr\Log\LoggerInterface;
 /**
  * An MQTT 5 client implementing protocol version 5.0.
  *
- * The public API, value objects and protocol/transport seams are frozen. The protocol
- * state machine is delegated to an injected or default {@see ProtocolDriver}. The
- * default driver implements the MQTT 5 connection handshake (including bounded
+ * The protocol state machine is delegated to an injected or default {@see ProtocolDriver}.
+ * The default driver implements the MQTT 5 connection handshake (including bounded
  * enhanced authentication and re-authentication), negotiated session state, publishing
  * and acknowledgement flows, subscribing/unsubscribing with MQTT 5 subscription options
  * and reason codes, typed inbound message delivery, client and server DISCONNECT
- * handling, will properties and reconnect session recovery. Protocol operations not
- * implemented yet throw a {@see NotImplementedException}.
+ * handling, will properties and reconnect session recovery. Server references are
+ * exposed but never followed automatically.
  *
  * Protocol-neutral behavior such as transport handling, buffers, timers, hooks and
  * reconnect scheduling is provided by {@see ClientRuntime}.
@@ -567,7 +566,7 @@ class Mqtt5Client implements ClientContract
     }
 
     /**
-     * Returns the active protocol driver or throws if none was configured yet.
+     * Returns the active protocol driver.
      *
      * @throws NotImplementedException
      */
@@ -575,7 +574,7 @@ class Mqtt5Client implements ClientContract
     {
         if ($this->driver === null) {
             throw new NotImplementedException(
-                'The MQTT 5 protocol driver is not available yet. Inject a ProtocolDriver implementation to use protocol operations.'
+                'No MQTT 5 protocol driver is available. Inject a ProtocolDriver implementation to use protocol operations.'
             );
         }
 

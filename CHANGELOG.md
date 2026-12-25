@@ -1,34 +1,78 @@
 # Changelog
 
-## Unreleased (MQTT 5 foundation)
+## Unreleased — planned `v3.0.0` (MQTT 5 support)
+
+This is the next major release after the 2.x line (latest 2.x release: `2.4.0`). It adds the MQTT 5.0
+client, renames the MQTT 3 client, replaces the protocol version string constants with native enums,
+and removes the `myclabs/php-enum` dependency. `v3.0.0` is the recommended semantic version target;
+see [Release and versioning guidance](#release-and-versioning-guidance) and the README sections
+[Migrating from `MqttClient` (2.x) to `Mqtt3Client`](README.md#migrating-from-mqttclient-2x-to-mqtt3client),
+[MQTT 5 support matrix](README.md#mqtt-5-support-matrix) and
+[Unsupported and deferred MQTT 5 features](README.md#unsupported-and-deferred-mqtt-5-features).
+
+### Release highlights
+
+- Added the MQTT 5.0 client `PhpMqtt\Client\Mqtt5Client`: connection and session negotiation, QoS 0/1/2
+  publishing with reason codes and properties, subscriptions with MQTT 5 subscription options and
+  identifiers, typed inbound `MessageContext` delivery, flow control, packet-size limits, topic aliases,
+  message expiry, wills and will delay, enhanced authentication and re-authentication, client/server
+  DISCONNECT handling, and session recovery on reconnect.
+- Renamed `PhpMqtt\Client\MqttClient` to `PhpMqtt\Client\Mqtt3Client` and replaced
+  `PhpMqtt\Client\Contracts\MqttClient` with `PhpMqtt\Client\Contracts\Client`. MQTT 3 wire behavior is
+  unchanged.
+- MQTT 3 and MQTT 5 are separate protocol families with distinct `Mqtt3ProtocolVersion` and
+  `Mqtt5ProtocolVersion` enums and separate client classes. Both share protocol-neutral transport,
+  runtime, hook and reconnect infrastructure.
+- MQTT 5 usage, options, value objects, session/flow-control/property examples, limitations and test
+  instructions are documented in the README. The supported-feature boundary is summarized in the
+  [MQTT 5 support matrix](README.md#mqtt-5-support-matrix).
 
 ### Breaking Changes
 
 - The public `\PhpMqtt\Client\MqttClient` class has been renamed to `\PhpMqtt\Client\Mqtt3Client`.
-- The shared contract `\PhpMqtt\Client\Contracts\MqttClient` has been replaced by `\PhpMqtt\Client\Contracts\Client`.
+  No compatibility alias is provided.
+- The shared contract `\PhpMqtt\Client\Contracts\MqttClient` has been replaced by
+  `\PhpMqtt\Client\Contracts\Client`.
 - The MQTT 3 protocol version is now passed as the native `\PhpMqtt\Client\Mqtt3ProtocolVersion` enum
-  (`MQTT_3_1` or `MQTT_3_1_1`) instead of the string constants `MqttClient::MQTT_3_1` / `MqttClient::MQTT_3_1_1`.
-  Passing strings is no longer supported and results in a `TypeError`.
+  (`MQTT_3_1` or `MQTT_3_1_1`) instead of the string constants `MqttClient::MQTT_3_1` /
+  `MqttClient::MQTT_3_1_1`. Passing strings is no longer supported and results in a `TypeError`.
 - The minimum PHP version is now `8.1` to support native enums.
-- `\PhpMqtt\Client\MessageType` is now a native backed enum and the `myclabs/php-enum` dependency has been
-  removed. Use enum cases such as `MessageType::PUBLISH` and strict comparisons (`===`) instead of
+- `\PhpMqtt\Client\MessageType` is now a native backed enum and the `myclabs/php-enum` dependency has
+  been removed. Use enum cases such as `MessageType::PUBLISH` and strict comparisons (`===`) instead of
   `MessageType::PUBLISH()` and `equals()`. The enum now also covers all MQTT control packet types used by
   MQTT 5.
 - MQTT 5 connection options are composed into `ConnectionSettings` via `setMqtt5Options()` /
   `getMqtt5Options()`. Passing MQTT 5 options to the MQTT 3 client is rejected as invalid configuration.
 
-### Additions (MQTT 5 public API foundation, no packet behavior yet)
+### Added
 
-- Added the `Mqtt5Client` skeleton implementing `Contracts\Client` together with the distinct
+#### MQTT 5 public API
+
+- Added `Mqtt5Client` implementing `Contracts\Client` together with the distinct
   `Mqtt5ProtocolVersion` enum (`MQTT_5_0`). MQTT 3 and MQTT 5 keep separate version enums.
 - Added immutable, typed MQTT 5 value objects and options: `PublishOptions`, `PublishProperties`,
   `SubscribeOptions`, `SubscriptionOptions`, `Mqtt5ConnectionOptions`, `WillOptions`, `DisconnectOptions`,
-  `ReceivedMessage`, `MessageContext`, `ConnectionInfo`, `AcknowledgementResult`, `AcknowledgementHandle`,
-  `UserProperty`, `PayloadFormatIndicator`, `RetainHandling` and `ReasonCode`.
-- Added internal protocol seams for subsequent implementation tasks: `Protocol\Packet`, `Protocol\PacketCodec`,
-  `Protocol\ProtocolDriver` and `Protocol\Session`, plus fake packet/codec/driver/session doubles in the test suite.
+  `ServerDisconnect`, `AuthenticationChallenge`, `ReceivedMessage`, `MessageContext`, `ConnectionInfo`,
+  `AcknowledgementResult`, `AcknowledgementHandle`, `TopicFilterResult`, `UserProperty`,
+  `PayloadFormatIndicator`, `RetainHandling` and `ReasonCode`.
+- Added MQTT 5 client APIs for publishing with options and acknowledgement handles
+  (`publishWithOptions()`), subscribing with subscription options (`subscribeWithOptions()`),
+  unsubscribing with per-filter results (`unsubscribeWithOptions()`), disconnecting with options
+  (`disconnectWithOptions()`), enhanced authentication (`setAuthenticationHandler()`,
+  `reauthenticate()`), negotiated capabilities (`getConnectionInfo()`), and server disconnects
+  (`getLastServerDisconnect()`, `registerServerDisconnectEventHandler()`,
+  `unregisterServerDisconnectEventHandler()`).
+- Added internal protocol seams for subsequent implementation tasks: `Protocol\Packet`,
+  `Protocol\PacketCodec`, `Protocol\ProtocolDriver` and `Protocol\Session`, plus fake
+  packet/codec/driver/session doubles in the test suite.
 - Added unit tests covering option defaults and validation, enum coverage, message/context value objects,
   acknowledgement completion handles, client contract delegation and protocol seam fakes.
+- MQTT 5 message-received subscription callbacks receive a fifth `MessageContext` argument and
+  message-received hooks a sixth. Existing four-argument callbacks and five-argument hooks remain
+  compatible.
+
+#### MQTT 5 protocol behavior
+
 - Added the internal stateless MQTT 5.0 wire codec layer under `Protocol\Mqtt5`: typed packet DTOs,
   packet-specific property and reason-code validation, variable-byte integers, UTF-8/binary field checks,
   shortened and full acknowledgement encodings, fixed-header flag validation and framing via `tryDecode()`.
@@ -86,7 +130,7 @@
   (including passwords, will payloads and AUTH data) are no longer written to logs; the runtime logs byte
   counts only.
 
-### Testing
+#### Testing
 
 - Added a deterministic MQTT 5 test harness in `tests/Harness`: independent wire helpers (`Mqtt5Wire`),
   a scripted in-memory broker peer (`ScriptedPeer`), a fragmenting/coalescing `FakePeerTransport` and a
@@ -108,12 +152,62 @@
   being skipped. Updated the GitHub Actions matrix to run MQTT 3 suites on Mosquitto 1.6 and 2.1 and the
   MQTT 5 suite on Mosquitto 2.1 for PHP 8.1 through 8.6.
 
-### Internal Changes
+### Changed
 
 - Protocol-neutral transport and runtime behavior (stream/TLS transport, partial writes, buffer management,
   timers, hooks, byte counters, reconnect scheduling and common errors) has been extracted into
   `Transport\StreamTransport` and `Runtime\ClientRuntime` with injectable `Contracts\Transport` and
   `Contracts\Clock` seams.
+- MQTT 5 pending publishes are replayed from logical repository state on reconnect instead of using the
+  MQTT 3 active-connection resend timer. MQTT 3 behavior is unchanged.
+
+### Documentation
+
+- Expanded `README.md` with `Mqtt3Client` / `Mqtt5Client` usage, distinct version enums, options and value
+  objects, session/flow-control/property/auth/will/disconnect examples, the MQTT 5 support matrix,
+  unsupported/deferred feature boundaries, the `MqttClient` to `Mqtt3Client` migration path including
+  dual-protocol usage, Laravel wrapper impact, release/versioning guidance, and local Docker/broker plus
+  GitHub Actions test instructions.
+- Updated PHPDoc for the public client contract and `Mqtt5Client` to describe the implemented MQTT 5
+  behavior, extended callback arguments and public methods.
+
+### Not included / known limits
+
+- Automatic server redirection (server references are exposed and logged, never followed).
+- Built-in enhanced authentication mechanisms (an application handler is required).
+- Payload Format Indicator payload validation (the property is pass-through only).
+- Inbound Receive Maximum enforcement (the client advertises the limit; the broker must respect it).
+- Durable session/QoS state across process restarts (only `MemoryRepository` ships; no Redis driver).
+- Outbound topic-alias compression (topic names are always sent with the alias).
+- Request/response convenience helpers (Response Topic and Correlation Data are pass-through properties).
+
+### Upgrade and migration notes
+
+- MQTT 3 applications: rename `MqttClient` to `Mqtt3Client`, replace `Contracts\MqttClient` with
+  `Contracts\Client`, pass `Mqtt3ProtocolVersion` enum cases instead of string constants, and replace
+  `MessageType` method calls with enum cases/strict comparisons. See the README migration section.
+- MQTT 5 applications: create an `Mqtt5Client` and pass `Mqtt5ConnectionOptions` through
+  `ConnectionSettings::setMqtt5Options()`. When running both protocol families, use separate client
+  instances and separate repositories; never share a repository between clients.
+- Laravel wrapper: `php-mqtt/laravel-client` currently requires `php-mqtt/client: ^2.1` and uses the 2.x
+  `MqttClient` / `Contracts\MqttClient` API. It is not modified by this release; wrapper users should stay
+  on `php-mqtt/client` 2.x until a compatible wrapper release is published.
+
+### Release and versioning guidance
+
+- Target `v3.0.0`. The latest 2.x release is `2.4.0`; the class/contract renames, enum changes, native
+  `MessageType` enum and PHP 8.1 minimum are breaking changes and require a major version. Do not publish
+  this as a 2.x minor or patch release.
+- Before tagging, require PHPCS and the `Unit`, `Feature` and `Mqtt5Feature` suites to pass in CI (PHP
+  8.1–8.6, Mosquitto 1.6 and 2.1). On release, rename this section to `v3.0.0` with the release date, merge
+  the `feature/mqtt-5` pull request into `master`, and tag `v3.0.0`. If early feedback is wanted, publish a
+  `3.0.0-alpha`/`3.0.0-beta` pre-release from the branch rather than a 2.x version.
+- MQTT 5 is opt-in through the separate `Mqtt5Client`; MQTT 3 users only need the rename and enum
+  migration. Coordinate a compatible `php-mqtt/laravel-client` major release (with its `php-mqtt/client`
+  constraint moved from `^2.1` to the new major) before advertising this release to Laravel users.
+- Keep the README [MQTT 5 support matrix](README.md#mqtt-5-support-matrix) and
+  [Unsupported and deferred MQTT 5 features](README.md#unsupported-and-deferred-mqtt-5-features) in sync
+  with tested behavior when follow-up changes land.
 
 ## Version `v1.0.0`
 

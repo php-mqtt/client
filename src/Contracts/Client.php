@@ -12,6 +12,7 @@ use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\MqttClientException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Exceptions\RepositoryException;
+use PhpMqtt\Client\MessageContext;
 
 /**
  * The shared contract for MQTT clients, independent of the protocol version.
@@ -68,6 +69,9 @@ interface Client
      * The subscription callback is passed the topic as first and the message as second
      * parameter. A third parameter indicates whether the received message has been sent
      * because it was retained by the broker. A fourth parameter contains matched topic wildcards.
+     * The MQTT 5 client additionally passes a {@see MessageContext} as fifth parameter with the
+     * typed message properties, subscription identifiers and per-subscription retain metadata;
+     * callbacks declaring only the first four parameters continue to work.
      *
      * Example:
      * ```php
