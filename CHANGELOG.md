@@ -39,6 +39,13 @@
   wills, CONNACK capability negotiation into immutable `ConnectionInfo`, failed CONNACK/DISCONNECT reason
   code translation, a deterministic handshake state machine for CONNACK/AUTH/DISCONNECT packets, and
   per-connection negotiated keep-alive state on `ClientRuntime` without mutating user settings.
+- Implemented MQTT 5 publishing with typed PUBLISH properties and options for QoS 0/1/2:
+  asynchronous `AcknowledgementHandle` settlement and completion callbacks for PUBACK, PUBREC,
+  PUBREL and PUBCOMP, full and shortened acknowledgement forms, packet-specific reason codes,
+  negative acknowledgement handling, inbound QoS acknowledgement flows and QoS 2 pending state.
+  MQTT 5 never retransmits pending publishes on active-connection timers; automatic reconnects
+  replay logical pending state from the repository by rebuilding PUBLISH/PUBREL packets instead
+  of replaying raw bytes. MQTT 3 timer-based retransmission remains unchanged.
 
 ### Testing
 

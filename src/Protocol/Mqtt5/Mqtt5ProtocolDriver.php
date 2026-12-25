@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhpMqtt\Client\Protocol\Mqtt5;
 
 use PhpMqtt\Client\AcknowledgementHandle;
+use PhpMqtt\Client\AcknowledgementResult;
 use PhpMqtt\Client\ConnectionInfo;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\Repository;
@@ -13,14 +14,21 @@ use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Exceptions\NotImplementedException;
+use PhpMqtt\Client\Exceptions\PendingMessageAlreadyExistsException;
+use PhpMqtt\Client\Exceptions\PendingMessageNotFoundException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\MessageType;
+use PhpMqtt\Client\PendingIncomingPublish;
 use PhpMqtt\Client\Protocol\Packet;
 use PhpMqtt\Client\Protocol\PacketCodec;
 use PhpMqtt\Client\Protocol\ProtocolDriver;
 use PhpMqtt\Client\Protocol\Session;
+use PhpMqtt\Client\PublishedMessage;
 use PhpMqtt\Client\PublishOptions;
+use PhpMqtt\Client\PublishProperties;
 use PhpMqtt\Client\ReasonCode;
+use PhpMqtt\Client\ReceivedMessage;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\SubscribeOptions;
 use PhpMqtt\Client\WillOptions;
@@ -29,9 +37,10 @@ use PhpMqtt\Client\WillOptions;
  * MQTT 5 protocol driver.
  *
  * Implements the MQTT 5 CONNECT/CONNACK connection handshake, negotiated
- * connection state and connection-level packet handling. Publishing,
- * subscribing and acknowledgement handling are added in later protocol
- * implementation steps and currently fail explicitly.
+ * connection state, publishing with QoS 0/1/2 acknowledgement flows,
+ * negative acknowledgements, QoS 2 pending state and reconnect replay from
+ * logical pending state. Subscribing and unsubscribing are added in later
+ * protocol implementation steps and currently fail explicitly.
  *
  * @internal
  * @package PhpMqtt\Client\Protocol\Mqtt5
@@ -39,6 +48,11 @@ use PhpMqtt\Client\WillOptions;
 final class Mqtt5ProtocolDriver implements ProtocolDriver
 {
     private PacketCodec $codec;
+
+    private ?Repository $repository = null;
+
+    /** @var array<int, AcknowledgementHandle> */
+    private array $pendingPublishHandles = [];
 
     /**
      * Creates a new MQTT 5 protocol driver.
@@ -66,9 +80,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $this->validateConnectionConfiguration($settings, $options);
 
-        if ($options->cleanStart) {
-            $repository->reset();
-        }
+        $this->repository = $repository;
 
         $connectPacket = $this->buildConnectPacket($settings, $options);
         $session       = new Mqtt5Session();
@@ -103,6 +115,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $session->markConnected();
 
         $runtime->setConnectionKeepAliveInterval($connectionInfo->serverKeepAlive);
+
+        $this->replayPendingOutgoingMessages($runtime, $repository);
 
         return $session;
     }
@@ -147,7 +161,43 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         ?PublishOptions $options = null,
     ): ?AcknowledgementHandle
     {
-        throw new NotImplementedException('Publishing MQTT 5 messages is not implemented yet.');
+        $repository = $this->getRepository();
+
+        $packetId = null;
+        $handle   = null;
+
+        if ($qualityOfService > 0) {
+            $packetId = $repository->newMessageId();
+
+            $pendingMessage = new PublishedMessage($packetId, $topic, $message, $qualityOfService, $retain, $options);
+            $pendingMessage->setLastSentAt($runtime->currentDateTime());
+            $repository->addPendingOutgoingMessage($pendingMessage);
+
+            $handle = new AcknowledgementHandle(
+                $packetId,
+                $qualityOfService === 1 ? MessageType::PUBLISH_ACKNOWLEDGEMENT : MessageType::PUBLISH_COMPLETE
+            );
+
+            $this->pendingPublishHandles[$packetId] = $handle;
+        }
+
+        if (($client = $runtime->getClient()) !== null) {
+            $runtime->runPublishEventHandlers($client, $topic, $message, $packetId, $qualityOfService, $retain);
+        }
+
+        $packet = new PublishPacket(
+            $topic,
+            $message,
+            $qualityOfService,
+            false,
+            $retain,
+            $packetId,
+            $this->buildPublishProperties($options)
+        );
+
+        $this->writePublishPacket($runtime, $packet);
+
+        return $handle;
     }
 
     /**
@@ -479,6 +529,309 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
+     * Returns the repository bound during the last connection attempt.
+     *
+     * @throws \LogicException
+     */
+    private function getRepository(): Repository
+    {
+        if ($this->repository === null) {
+            throw new \LogicException('The MQTT 5 protocol driver is not connected to a repository.');
+        }
+
+        return $this->repository;
+    }
+
+    /**
+     * Maps the public publish options to typed MQTT 5 publish properties.
+     */
+    private function buildPublishProperties(?PublishOptions $options): PublishProperties
+    {
+        if ($options === null) {
+            return new PublishProperties();
+        }
+
+        return new PublishProperties(
+            $options->payloadFormatIndicator,
+            $options->messageExpiryInterval,
+            $options->contentType,
+            $options->responseTopic,
+            $options->correlationData,
+            $options->userProperties,
+            $options->topicAlias
+        );
+    }
+
+    /**
+     * Writes a PUBLISH packet, rebuilding or replaying pending state on reconnect.
+     *
+     * @throws DataTransferException
+     */
+    private function writePublishPacket(ClientRuntime $runtime, PublishPacket $packet): void
+    {
+        try {
+            $runtime->writeToSocket($this->codec->encode($packet));
+        } catch (DataTransferException $e) {
+            if (!$runtime->getSettings()->shouldReconnectAutomatically()) {
+                throw $e;
+            }
+
+            try {
+                $runtime->reconnect();
+            } catch (ConnectingToBrokerFailedException) {
+                throw $e;
+            }
+
+            // QoS 1/2 messages were replayed from logical pending state while connecting.
+            // QoS 0 messages have no pending state, so send the freshly encoded packet once.
+            if ($packet->qualityOfService === 0) {
+                $runtime->writeToSocket($this->codec->encode($packet));
+            }
+        }
+    }
+
+    /**
+     * Replays pending outgoing messages from logical repository state after connecting.
+     *
+     * QoS 2 messages which already received PUBREC are replayed as PUBREL, all other
+     * QoS 1/2 messages are encoded again as duplicate PUBLISH packets.
+     *
+     * @throws DataTransferException
+     */
+    private function replayPendingOutgoingMessages(ClientRuntime $runtime, Repository $repository): void
+    {
+        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
+            if (!$pendingMessage instanceof PublishedMessage) {
+                continue;
+            }
+
+            if ($pendingMessage->getQualityOfServiceLevel() === 2 && $pendingMessage->hasBeenReceived()) {
+                $runtime->writeToSocket($this->codec->encode(new PubRelPacket($pendingMessage->getMessageId())));
+            } else {
+                $packet = new PublishPacket(
+                    $pendingMessage->getTopicName(),
+                    $pendingMessage->getMessage(),
+                    $pendingMessage->getQualityOfServiceLevel(),
+                    true,
+                    $pendingMessage->wantsToBeRetained(),
+                    $pendingMessage->getMessageId(),
+                    $this->buildPublishProperties($pendingMessage->getPublishOptions())
+                );
+
+                $runtime->writeToSocket($this->codec->encode($packet));
+            }
+
+            $pendingMessage->setLastSentAt($runtime->currentDateTime());
+            $pendingMessage->incrementSendingAttempts();
+        }
+    }
+
+    /**
+     * Writes a PUBREL packet. On reconnect the pending QoS 2 message state causes PUBREL replay.
+     *
+     * @throws DataTransferException
+     */
+    private function writePubRelPacket(ClientRuntime $runtime, int $packetId): void
+    {
+        try {
+            $runtime->writeToSocket($this->codec->encode(new PubRelPacket($packetId)));
+        } catch (DataTransferException $e) {
+            if (!$runtime->getSettings()->shouldReconnectAutomatically()) {
+                throw $e;
+            }
+
+            try {
+                $runtime->reconnect();
+            } catch (ConnectingToBrokerFailedException) {
+                throw $e;
+            }
+        }
+    }
+
+    /**
+     * Handles an incoming PUBACK for an outgoing QoS 1 PUBLISH.
+     */
+    private function handlePubAck(PubAckPacket $packet): void
+    {
+        $repository = $this->getRepository();
+        $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
+
+        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== 1) {
+            return;
+        }
+
+        $repository->removePendingOutgoingMessage($packet->packetId);
+        $this->settlePublishHandle($packet->packetId, $this->buildAcknowledgementResult($packet));
+    }
+
+    /**
+     * Handles an incoming PUBREC for an outgoing QoS 2 PUBLISH.
+     *
+     * @throws DataTransferException
+     */
+    private function handlePubRec(ClientRuntime $runtime, PubRecPacket $packet): void
+    {
+        $repository = $this->getRepository();
+        $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
+
+        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== 2) {
+            return;
+        }
+
+        if ($packet->reasonCode->isError()) {
+            $repository->removePendingOutgoingMessage($packet->packetId);
+            $this->settlePublishHandle($packet->packetId, $this->buildAcknowledgementResult($packet));
+
+            return;
+        }
+
+        try {
+            $repository->markPendingOutgoingPublishedMessageAsReceived($packet->packetId);
+        } catch (PendingMessageNotFoundException) {
+            return;
+        }
+
+        $pending->setLastSentAt($runtime->currentDateTime());
+        $pending->incrementSendingAttempts();
+
+        $this->writePubRelPacket($runtime, $packet->packetId);
+    }
+
+    /**
+     * Handles an incoming PUBCOMP for an outgoing QoS 2 PUBLISH.
+     */
+    private function handlePubComp(PubCompPacket $packet): void
+    {
+        $repository = $this->getRepository();
+        $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
+
+        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== 2) {
+            return;
+        }
+
+        $repository->removePendingOutgoingMessage($packet->packetId);
+        $this->settlePublishHandle($packet->packetId, $this->buildAcknowledgementResult($packet));
+    }
+
+    /**
+     * Handles an incoming PUBLISH packet including its QoS acknowledgement flow.
+     *
+     * @throws DataTransferException
+     */
+    private function handleIncomingPublish(ClientRuntime $runtime, PublishPacket $packet): void
+    {
+        $message = new ReceivedMessage(
+            $packet->topic,
+            $packet->payload,
+            $packet->qualityOfService,
+            $packet->duplicate,
+            $packet->retain,
+            $packet->packetId,
+            $packet->properties
+        );
+
+        if ($packet->qualityOfService === 2) {
+            try {
+                $this->getRepository()->addPendingIncomingMessage(
+                    new PendingIncomingPublish((int) $packet->packetId, $message)
+                );
+            } catch (PendingMessageAlreadyExistsException) {
+                // A duplicate QoS 2 PUBLISH is acknowledged again without replacing stored state.
+            }
+
+            $runtime->writeToSocket($this->codec->encode(new PubRecPacket((int) $packet->packetId, ReasonCode::SUCCESS)));
+
+            return;
+        }
+
+        $this->deliverIncomingMessage($runtime, $message);
+
+        if ($packet->qualityOfService === 1) {
+            $runtime->writeToSocket($this->codec->encode(new PubAckPacket((int) $packet->packetId, ReasonCode::SUCCESS)));
+        }
+    }
+
+    /**
+     * Handles an incoming PUBREL packet and completes the inbound QoS 2 flow.
+     *
+     * @throws DataTransferException
+     */
+    private function handlePubRel(ClientRuntime $runtime, PubRelPacket $packet): void
+    {
+        $repository = $this->getRepository();
+        $pending    = $repository->getPendingIncomingMessage($packet->packetId);
+        $reasonCode = ReasonCode::PACKET_IDENTIFIER_NOT_FOUND;
+
+        if ($pending instanceof PendingIncomingPublish) {
+            $this->deliverIncomingMessage($runtime, $pending->getMessage());
+            $repository->removePendingIncomingMessage($packet->packetId);
+            $reasonCode = ReasonCode::SUCCESS;
+        }
+
+        $runtime->writeToSocket($this->codec->encode(new PubCompPacket($packet->packetId, $reasonCode)));
+    }
+
+    /**
+     * Delivers a received message to matching subscriptions and message received hooks.
+     */
+    private function deliverIncomingMessage(ClientRuntime $runtime, ReceivedMessage $message): void
+    {
+        foreach ($this->getRepository()->getSubscriptionsMatchingTopic($message->topic) as $subscriber) {
+            if ($subscriber->getCallback() === null) {
+                continue;
+            }
+
+            try {
+                call_user_func(
+                    $subscriber->getCallback(),
+                    $message->topic,
+                    $message->payload,
+                    $message->retain,
+                    $subscriber->getMatchedWildcards($message->topic)
+                );
+            } catch (\Throwable) {
+                // Subscriber exceptions must not prevent acknowledgement of an incoming publish.
+            }
+        }
+
+        if (($client = $runtime->getClient()) !== null) {
+            $runtime->runMessageReceivedEventHandlers(
+                $client,
+                $message->topic,
+                $message->payload,
+                $message->qualityOfService,
+                $message->retain
+            );
+        }
+    }
+
+    /**
+     * Builds the public acknowledgement result from an acknowledgement packet.
+     */
+    private function buildAcknowledgementResult(AcknowledgementPacket $packet): AcknowledgementResult
+    {
+        return new AcknowledgementResult(
+            $packet->reasonCode,
+            $packet->reasonString,
+            $packet->userProperties,
+            $packet->packetId
+        );
+    }
+
+    /**
+     * Settles and forgets the acknowledgement handle belonging to the given packet identifier.
+     */
+    private function settlePublishHandle(int $packetId, AcknowledgementResult $result): void
+    {
+        $handle = $this->pendingPublishHandles[$packetId] ?? null;
+        unset($this->pendingPublishHandles[$packetId]);
+
+        if ($handle !== null && !$handle->isSettled()) {
+            $handle->settle($result);
+        }
+    }
+
+    /**
      * Processes all complete packets in the runtime receive buffer.
      *
      * @throws DataTransferException
@@ -509,6 +862,36 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      */
     private function handleConnectedPacket(Session $session, ClientRuntime $runtime, Packet $packet): void
     {
+        if ($packet instanceof PublishPacket) {
+            $this->handleIncomingPublish($runtime, $packet);
+
+            return;
+        }
+
+        if ($packet instanceof PubAckPacket) {
+            $this->handlePubAck($packet);
+
+            return;
+        }
+
+        if ($packet instanceof PubRecPacket) {
+            $this->handlePubRec($runtime, $packet);
+
+            return;
+        }
+
+        if ($packet instanceof PubRelPacket) {
+            $this->handlePubRel($runtime, $packet);
+
+            return;
+        }
+
+        if ($packet instanceof PubCompPacket) {
+            $this->handlePubComp($packet);
+
+            return;
+        }
+
         if ($packet instanceof PingRespPacket) {
             $runtime->clearPingResponseExpectation();
 

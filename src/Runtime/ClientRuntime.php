@@ -31,6 +31,7 @@ class ClientRuntime
     public const SOCKET_READ_BUFFER_SIZE = 8192;
 
     private ?ConnectionSettings $settings     = null;
+    private ?Client $client                   = null;
     private string $buffer                    = '';
     private bool $connected                   = false;
     private bool $interrupted                 = false;
@@ -68,6 +69,22 @@ class ClientRuntime
         $this->publishEventHandlers         = new \SplObjectStorage();
         $this->messageReceivedEventHandlers = new \SplObjectStorage();
         $this->connectedEventHandlers       = new \SplObjectStorage();
+    }
+
+    /**
+     * Sets the client instance used for hook invocation.
+     */
+    public function setClient(Client $client): void
+    {
+        $this->client = $client;
+    }
+
+    /**
+     * Returns the client instance used for hook invocation, if configured.
+     */
+    public function getClient(): ?Client
+    {
+        return $this->client;
     }
 
     /**

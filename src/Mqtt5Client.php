@@ -35,7 +35,9 @@ use Psr\Log\LoggerInterface;
  * The public API, value objects and protocol/transport seams are frozen. The protocol
  * state machine is delegated to an injected or default {@see ProtocolDriver}. The
  * default driver implements the MQTT 5 connection handshake and negotiated session
- * state; protocol operations not implemented yet throw a {@see NotImplementedException}.
+ * state; the default driver implements the MQTT 5 connection handshake,
+ * publishing and acknowledgement flows. Protocol operations not implemented
+ * yet throw a {@see NotImplementedException}.
  *
  * Protocol-neutral behavior such as transport handling, buffers, timers, hooks and
  * reconnect scheduling is provided by {@see ClientRuntime}.
@@ -93,6 +95,7 @@ class Mqtt5Client implements ClientContract
         $transport = $transport ?? new StreamTransport($this->host, $this->port, $this->logger, $clock);
 
         $this->runtime = new ClientRuntime($transport, $clock, $this->logger);
+        $this->runtime->setClient($this);
         $this->runtime->setReconnectHandler(function (bool $isAutoReconnect): void {
             $this->connectInternal($isAutoReconnect);
         });
@@ -151,6 +154,12 @@ class Mqtt5Client implements ClientContract
         }
 
         $settings = $settings->setMqtt5Options($options);
+
+        // A user-requested clean start discards any persisted session state, including pending
+        // outgoing messages. Automatic reconnects bypass this path so pending state can be replayed.
+        if ($options->cleanStart) {
+            $this->repository->reset();
+        }
 
         $this->runtime->setSettings($settings);
 

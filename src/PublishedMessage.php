@@ -23,6 +23,7 @@ class PublishedMessage extends PendingMessage
         private string $message,
         private int $qualityOfService,
         private bool $retain,
+        private ?PublishOptions $publishOptions = null,
     )
     {
         parent::__construct($messageId);
@@ -58,6 +59,14 @@ class PublishedMessage extends PendingMessage
     public function wantsToBeRetained(): bool
     {
         return $this->retain;
+    }
+
+    /**
+     * Returns the MQTT 5 publish options for the message, if any.
+     */
+    public function getPublishOptions(): ?PublishOptions
+    {
+        return $this->publishOptions;
     }
 
     /**
