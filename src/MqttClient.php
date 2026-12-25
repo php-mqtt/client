@@ -1124,17 +1124,45 @@ class MqttClient implements ClientContract
         $calculatedLength = strlen($data);
         $length           = min($length ?? $calculatedLength, $calculatedLength);
 
-        if ($this->settings->shouldUseBlockingSocket()) {
+        $blocking = $this->settings->shouldUseBlockingSocket();
+        $deadline = hrtime(true) + $this->settings->getSocketTimeout() * 1e9;
+        if ($blocking) {
             socket_set_blocking($this->socket, true);
         }
 
-        $result = @fwrite($this->socket, $data, $length);
-
-        if ($this->settings->shouldUseBlockingSocket()) {
-            socket_set_blocking($this->socket, false);
+        try {
+            $result = @fwrite($this->socket, $data, $length);
+        } finally {
+            if ($blocking) {
+                socket_set_blocking($this->socket, false);
+            }
         }
 
-        if ($result === false || $result !== $length) {
+        // Finish short writes on the same connection, including QoS 0 publishes without a loop.
+        $offset = (int) $result;
+        while ($result !== false && $offset < $length) {
+            $remaining = $deadline - hrtime(true);
+            if ($remaining <= 0) {
+                break;
+            }
+
+            $read  = $except = null;
+            $write = [$this->socket];
+            if (@stream_select($read, $write, $except, (int) ($remaining / 1e9), (int) ($remaining / 1000) % 1000000) !== 1) {
+                break;
+            }
+
+            $chunkSize = min(65536, $length - $offset);
+            $result    = @fwrite($this->socket, substr($data, $offset, $chunkSize), $chunkSize);
+            $offset   += (int) $result;
+        }
+
+        if ($result === false || $offset !== $length) {
+            if ($offset > 0) {
+                // Appending another packet to a truncated frame would corrupt the stream.
+                $this->closeSocket();
+            }
+
             $this->logger->error('Sending data over the socket to the broker failed.');
             throw new DataTransferException(
                 DataTransferException::EXCEPTION_TX_DATA,
