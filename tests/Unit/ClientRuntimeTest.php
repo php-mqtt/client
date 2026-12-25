@@ -102,4 +102,45 @@ class ClientRuntimeTest extends TestCase
         $this->expectException(DataTransferException::class);
         $this->runtime->handlePingTimeout();
     }
+
+    public function testNegotiatedKeepAliveOverridesConfiguredIntervalWithoutMutatingSettings(): void
+    {
+        $settings = (new ConnectionSettings())->setKeepAliveInterval(10);
+        $runtime  = new ClientRuntime(
+            new FakeTransport(),
+            $this->clock,
+            new Logger('localhost', 1883, 'test-client')
+        );
+        $runtime->setSettings($settings);
+        $runtime->setConnectionKeepAliveInterval(3);
+
+        $this->assertSame(3, $runtime->getEffectiveKeepAliveInterval());
+        $this->assertSame(10, $settings->getKeepAliveInterval());
+        $this->assertSame(3.0, $runtime->nextPingAt());
+    }
+
+    public function testZeroNegotiatedKeepAliveDisablesPingRequests(): void
+    {
+        $this->runtime->openTransport();
+        $this->runtime->markConnected();
+        $this->runtime->setConnectionKeepAliveInterval(0);
+
+        $this->clock->advance(1000);
+
+        $this->assertFalse($this->runtime->shouldSendPing());
+        $this->assertSame(INF, $this->runtime->nextPingAt());
+    }
+
+    public function testOpeningAndClosingAConnectionClearsTheNegotiatedKeepAlive(): void
+    {
+        $this->runtime->setConnectionKeepAliveInterval(4);
+        $this->runtime->openTransport();
+        $this->assertNull($this->runtime->getConnectionKeepAliveInterval());
+        $this->assertSame(10, $this->runtime->getEffectiveKeepAliveInterval());
+
+        $this->runtime->setConnectionKeepAliveInterval(4);
+        $this->runtime->closeTransport();
+        $this->assertNull($this->runtime->getConnectionKeepAliveInterval());
+        $this->assertSame(10, $this->runtime->getEffectiveKeepAliveInterval());
+    }
 }

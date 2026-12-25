@@ -34,6 +34,11 @@
   shortened and full acknowledgement encodings, fixed-header flag validation and framing via `tryDecode()`.
   Golden-byte, malformed/truncated, property/reason-code and round-trip unit tests cover every supported
   packet type without requiring a broker.
+- Implemented the MQTT 5 CONNECT/CONNACK connection handshake through the default `Mqtt5Client` driver:
+  explicit Clean Start and Session Expiry Interval handling, CONNECT properties, username/password, basic
+  wills, CONNACK capability negotiation into immutable `ConnectionInfo`, failed CONNACK/DISCONNECT reason
+  code translation, a deterministic handshake state machine for CONNACK/AUTH/DISCONNECT packets, and
+  per-connection negotiated keep-alive state on `ClientRuntime` without mutating user settings.
 
 ### Testing
 

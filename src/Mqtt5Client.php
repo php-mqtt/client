@@ -20,6 +20,7 @@ use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\MqttClientException;
 use PhpMqtt\Client\Exceptions\NotImplementedException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
+use PhpMqtt\Client\Protocol\Mqtt5\Mqtt5ProtocolDriver;
 use PhpMqtt\Client\Protocol\ProtocolDriver;
 use PhpMqtt\Client\Protocol\Session;
 use PhpMqtt\Client\Repositories\MemoryRepository;
@@ -32,8 +33,9 @@ use Psr\Log\LoggerInterface;
  * An MQTT 5 client implementing protocol version 5.0.
  *
  * The public API, value objects and protocol/transport seams are frozen. The protocol
- * state machine is delegated to an injected {@see ProtocolDriver}; until a driver is
- * provided, operations requiring MQTT 5 packet behavior throw a {@see NotImplementedException}.
+ * state machine is delegated to an injected or default {@see ProtocolDriver}. The
+ * default driver implements the MQTT 5 connection handshake and negotiated session
+ * state; protocol operations not implemented yet throw a {@see NotImplementedException}.
  *
  * Protocol-neutral behavior such as transport handling, buffers, timers, hooks and
  * reconnect scheduling is provided by {@see ClientRuntime}.
@@ -85,7 +87,7 @@ class Mqtt5Client implements ClientContract
         $this->protocol   = $protocol;
         $this->repository = $repository ?? new MemoryRepository();
         $this->logger     = new Logger($this->host, $this->port, $this->clientId, $logger);
-        $this->driver     = $driver;
+        $this->driver     = $driver ?? new Mqtt5ProtocolDriver($this->clientId);
 
         $clock     = $clock ?? new SystemClock();
         $transport = $transport ?? new StreamTransport($this->host, $this->port, $this->logger, $clock);
@@ -133,6 +135,8 @@ class Mqtt5Client implements ClientContract
             $this->runtime->closeTransport();
         }
 
+        $this->session = null;
+
         $this->logger->debug('Connecting to broker.');
 
         $settings = $settings ?? new ConnectionSettings();
@@ -160,6 +164,8 @@ class Mqtt5Client implements ClientContract
      */
     protected function connectInternal(bool $isAutoReconnect = false): void
     {
+        $this->session = null;
+
         $driver   = $this->getDriver();
         $runtime  = $this->runtime;
         $settings = $runtime->getSettings();

@@ -38,6 +38,7 @@ class ClientRuntime
     private int $bytesSent                    = 0;
     private ?float $lastPingAt                = null;
     private ?float $pingResponseExpectedUntil = null;
+    private ?int $connectionKeepAliveInterval = null;
 
     /** @var \Closure(bool): void|null */
     private ?\Closure $reconnectHandler = null;
@@ -106,8 +107,36 @@ class ClientRuntime
      */
     public function openTransport(): void
     {
-        $this->connected = false;
+        $this->connected                   = false;
+        $this->connectionKeepAliveInterval = null;
         $this->transport->connect($this->getSettings());
+    }
+
+    /**
+     * Sets the keep alive interval negotiated for the current connection, without
+     * modifying the immutable connection settings.
+     */
+    public function setConnectionKeepAliveInterval(?int $keepAliveInterval): void
+    {
+        $this->connectionKeepAliveInterval = $keepAliveInterval;
+    }
+
+    /**
+     * Returns the keep alive interval negotiated for the current connection, if any.
+     */
+    public function getConnectionKeepAliveInterval(): ?int
+    {
+        return $this->connectionKeepAliveInterval;
+    }
+
+    /**
+     * Returns the keep alive interval effectively used for the current connection.
+     *
+     * A value negotiated by the broker takes precedence over the configured value.
+     */
+    public function getEffectiveKeepAliveInterval(): int
+    {
+        return $this->connectionKeepAliveInterval ?? $this->getSettings()->getKeepAliveInterval();
     }
 
     /**
@@ -116,7 +145,8 @@ class ClientRuntime
     public function closeTransport(): void
     {
         $this->transport->close();
-        $this->connected = false;
+        $this->connected                   = false;
+        $this->connectionKeepAliveInterval = null;
     }
 
     /**
@@ -129,7 +159,8 @@ class ClientRuntime
         }
 
         $this->transport->shutdownWrite();
-        $this->connected = false;
+        $this->connected                   = false;
+        $this->connectionKeepAliveInterval = null;
     }
 
     /**
@@ -295,7 +326,13 @@ class ClientRuntime
      */
     public function nextPingAt(): float
     {
-        return ($this->lastPingAt ?? 0.0) + $this->getSettings()->getKeepAliveInterval();
+        $keepAliveInterval = $this->getEffectiveKeepAliveInterval();
+
+        if ($keepAliveInterval <= 0) {
+            return INF;
+        }
+
+        return ($this->lastPingAt ?? 0.0) + $keepAliveInterval;
     }
 
     /**
@@ -303,6 +340,12 @@ class ClientRuntime
      */
     public function shouldSendPing(): bool
     {
+        $keepAliveInterval = $this->getEffectiveKeepAliveInterval();
+
+        if ($keepAliveInterval <= 0) {
+            return false;
+        }
+
         return $this->nextPingAt() <= $this->clock->now();
     }
 
@@ -311,7 +354,11 @@ class ClientRuntime
      */
     public function expectPingResponse(): void
     {
-        $this->pingResponseExpectedUntil = $this->clock->now() + $this->getSettings()->getKeepAliveInterval();
+        $keepAliveInterval = $this->getEffectiveKeepAliveInterval();
+
+        $this->pingResponseExpectedUntil = $keepAliveInterval > 0
+            ? $this->clock->now() + $keepAliveInterval
+            : null;
     }
 
     /**

@@ -10,7 +10,6 @@ use PhpMqtt\Client\ConnectionInfo;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\Client as ClientContract;
 use PhpMqtt\Client\DisconnectOptions;
-use PhpMqtt\Client\Exceptions\NotImplementedException;
 use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
@@ -24,6 +23,9 @@ use PHPUnit\Framework\TestCase;
 use Tests\Fakes\FakeClock;
 use Tests\Fakes\FakeProtocolDriver;
 use Tests\Fakes\FakeTransport;
+use Tests\Harness\FakePeerTransport;
+use Tests\Harness\Mqtt5Wire;
+use Tests\Harness\ScriptedPeer;
 
 /**
  * Tests the public Mqtt5Client skeleton and its delegation to the protocol driver seam.
@@ -58,13 +60,20 @@ class Mqtt5ClientTest extends TestCase
         $this->assertNull($client->getConnectionInfo());
     }
 
-    public function testConnectWithoutDriverThrowsNotImplementedException(): void
+    public function testConnectWithoutExplicitDriverUsesDefaultMqtt5Driver(): void
     {
-        $client = new Mqtt5Client('localhost', 1883, 'test-client', transport: $this->transport, clock: new FakeClock());
+        $peer = new ScriptedPeer();
+        $peer->connackProperties = ['serverKeepAlive' => 7];
 
-        $this->expectException(NotImplementedException::class);
+        $transport = new FakePeerTransport($peer);
+        $client    = new Mqtt5Client('localhost', 1883, 'test-client', transport: $transport, clock: new FakeClock());
 
         $client->connect();
+
+        $this->assertTrue($client->isConnected());
+        $this->assertNotNull($client->getConnectionInfo());
+        $this->assertSame(7, $client->getConnectionInfo()->serverKeepAlive);
+        $this->assertSame([Mqtt5Wire::CONNECT], $peer->receivedTypes());
     }
 
     public function testConnectDelegatesToDriverAndStoresNegotiatedConnectionInfo(): void

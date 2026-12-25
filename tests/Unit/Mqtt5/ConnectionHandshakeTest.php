@@ -1,0 +1,197 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Unit\Mqtt5;
+
+use PhpMqtt\Client\Exceptions\ProtocolViolationException;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\Protocol\Mqtt5\AuthPacket;
+use PhpMqtt\Client\Protocol\Mqtt5\ConnectionHandshake;
+use PhpMqtt\Client\Protocol\Mqtt5\ConnectionHandshakeState;
+use PhpMqtt\Client\Protocol\Mqtt5\ConnAckPacket;
+use PhpMqtt\Client\Protocol\Mqtt5\ConnAckProperties;
+use PhpMqtt\Client\Protocol\Mqtt5\DisconnectPacket;
+use PhpMqtt\Client\Protocol\Mqtt5\PingRespPacket;
+use PhpMqtt\Client\ReasonCode;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Tests the deterministic MQTT 5 connection handshake state machine.
+ *
+ * @package Tests\Unit\Mqtt5
+ */
+class ConnectionHandshakeTest extends TestCase
+{
+    public function testSuccessfulConnackCompletesHandshake(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+        $connAck   = new ConnAckPacket(false, ReasonCode::SUCCESS, new ConnAckProperties());
+
+        $handshake->accept($connAck);
+
+        $this->assertSame(ConnectionHandshakeState::COMPLETED, $handshake->getState());
+        $this->assertTrue($handshake->getState()->isTerminal());
+        $this->assertSame($connAck, $handshake->getConnAck());
+        $this->assertNull($handshake->getDisconnect());
+        $this->assertSame(0, $handshake->getAuthPacketCount());
+    }
+
+    public function testErrorConnackFailsHandshake(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+        $connAck   = new ConnAckPacket(false, ReasonCode::NOT_AUTHORIZED, new ConnAckProperties());
+
+        $handshake->accept($connAck);
+
+        $this->assertSame(ConnectionHandshakeState::FAILED, $handshake->getState());
+        $this->assertSame($connAck, $handshake->getConnAck());
+    }
+
+    public function testDisconnectDuringHandshakeEndsHandshake(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+        $disconnect = new DisconnectPacket(ReasonCode::SERVER_SHUTTING_DOWN, null, 'maintenance');
+
+        $handshake->accept($disconnect);
+
+        $this->assertSame(ConnectionHandshakeState::DISCONNECTED, $handshake->getState());
+        $this->assertSame($disconnect, $handshake->getDisconnect());
+        $this->assertNull($handshake->getConnAck());
+    }
+
+    public function testSessionPresentIsAllowedWhenCleanStartIsNotSet(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions(cleanStart: false));
+
+        $handshake->accept(new ConnAckPacket(true, ReasonCode::SUCCESS, new ConnAckProperties()));
+
+        $this->assertSame(ConnectionHandshakeState::COMPLETED, $handshake->getState());
+    }
+
+    public function testCleanStartRejectsSessionPresent(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions(cleanStart: true));
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new ConnAckPacket(true, ReasonCode::SUCCESS, new ConnAckProperties()));
+    }
+
+    public function testAssignedClientIdentifierIsAcceptedForEmptyClientIdentifier(): void
+    {
+        $handshake = new ConnectionHandshake('', new Mqtt5ConnectionOptions());
+        $connAck   = new ConnAckPacket(
+            false,
+            ReasonCode::SUCCESS,
+            new ConnAckProperties(assignedClientIdentifier: 'assigned-client')
+        );
+
+        $handshake->accept($connAck);
+
+        $this->assertSame(ConnectionHandshakeState::COMPLETED, $handshake->getState());
+        $this->assertSame('assigned-client', $handshake->getConnAck()?->properties->assignedClientIdentifier);
+    }
+
+    public function testAssignedClientIdentifierIsRejectedForNonEmptyClientIdentifier(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new ConnAckPacket(
+            false,
+            ReasonCode::SUCCESS,
+            new ConnAckProperties(assignedClientIdentifier: 'assigned-client')
+        ));
+    }
+
+    public function testUnexpectedPacketIsRejected(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new PingRespPacket());
+    }
+
+    public function testPacketAfterTerminalStateIsRejected(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+        $handshake->accept(new ConnAckPacket(false, ReasonCode::SUCCESS, new ConnAckProperties()));
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new PingRespPacket());
+    }
+
+    public function testAuthRequiresRequestedAuthenticationMethod(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new AuthPacket(
+            ReasonCode::CONTINUE_AUTHENTICATION,
+            authenticationMethod: 'SCRAM-SHA-1',
+            authenticationData: 'challenge'
+        ));
+    }
+
+    public function testAuthRejectsMethodMismatch(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions(authenticationMethod: 'SCRAM-SHA-1'));
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new AuthPacket(
+            ReasonCode::CONTINUE_AUTHENTICATION,
+            authenticationMethod: 'PLAIN',
+            authenticationData: 'challenge'
+        ));
+    }
+
+    public function testAuthRejectsUnexpectedReasonCode(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions(authenticationMethod: 'SCRAM-SHA-1'));
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new AuthPacket(ReasonCode::SUCCESS, authenticationMethod: 'SCRAM-SHA-1'));
+    }
+
+    public function testAuthContinuationTransitionsToAuthenticatingAndAcceptsConnack(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions(authenticationMethod: 'SCRAM-SHA-1'));
+
+        $handshake->accept(new AuthPacket(
+            ReasonCode::CONTINUE_AUTHENTICATION,
+            authenticationMethod: 'SCRAM-SHA-1',
+            authenticationData: 'challenge'
+        ));
+
+        $this->assertSame(ConnectionHandshakeState::AUTHENTICATING, $handshake->getState());
+        $this->assertSame(1, $handshake->getAuthPacketCount());
+
+        $handshake->accept(new ConnAckPacket(
+            false,
+            ReasonCode::SUCCESS,
+            new ConnAckProperties(authenticationMethod: 'SCRAM-SHA-1', authenticationData: 'server-final')
+        ));
+
+        $this->assertSame(ConnectionHandshakeState::COMPLETED, $handshake->getState());
+    }
+
+    public function testConnackAuthenticationMethodMismatchIsRejected(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions(authenticationMethod: 'SCRAM-SHA-1'));
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new ConnAckPacket(
+            false,
+            ReasonCode::SUCCESS,
+            new ConnAckProperties(authenticationMethod: 'PLAIN')
+        ));
+    }
+}
