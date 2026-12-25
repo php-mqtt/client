@@ -29,6 +29,11 @@
   `Protocol\ProtocolDriver` and `Protocol\Session`, plus fake packet/codec/driver/session doubles in the test suite.
 - Added unit tests covering option defaults and validation, enum coverage, message/context value objects,
   acknowledgement completion handles, client contract delegation and protocol seam fakes.
+- Added the internal stateless MQTT 5.0 wire codec layer under `Protocol\Mqtt5`: typed packet DTOs,
+  packet-specific property and reason-code validation, variable-byte integers, UTF-8/binary field checks,
+  shortened and full acknowledgement encodings, fixed-header flag validation and framing via `tryDecode()`.
+  Golden-byte, malformed/truncated, property/reason-code and round-trip unit tests cover every supported
+  packet type without requiring a broker.
 
 ### Internal Changes
 
