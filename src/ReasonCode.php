@@ -76,6 +76,43 @@ enum ReasonCode: int
     }
 
     /**
+     * Determines whether the reason code is valid in a DISCONNECT packet sent by the client.
+     *
+     * The MQTT 5.0 specification assigns some DISCONNECT reason codes to one direction only.
+     * Server-only codes such as USE_ANOTHER_SERVER are not valid in a client DISCONNECT.
+     */
+    public function isValidForClientDisconnect(): bool
+    {
+        return match ($this) {
+            self::SUCCESS,
+            self::DISCONNECT_WITH_WILL_MESSAGE,
+            self::UNSPECIFIED_ERROR,
+            self::MALFORMED_PACKET,
+            self::PROTOCOL_ERROR,
+            self::IMPLEMENTATION_SPECIFIC_ERROR,
+            self::TOPIC_NAME_INVALID,
+            self::RECEIVE_MAXIMUM_EXCEEDED,
+            self::TOPIC_ALIAS_INVALID,
+            self::PACKET_TOO_LARGE,
+            self::MESSAGE_RATE_TOO_HIGH,
+            self::QUOTA_EXCEEDED,
+            self::ADMINISTRATIVE_ACTION,
+            self::PAYLOAD_FORMAT_INVALID => true,
+            default => false,
+        };
+    }
+
+    /**
+     * Determines whether the reason code is valid in a DISCONNECT packet sent by the server.
+     *
+     * DISCONNECT_WITH_WILL_MESSAGE is client-only and is rejected when a broker sends it.
+     */
+    public function isValidForServerDisconnect(): bool
+    {
+        return $this->isValidForDisconnect() && $this !== self::DISCONNECT_WITH_WILL_MESSAGE;
+    }
+
+    /**
      * Determines whether the reason code is valid in a DISCONNECT packet.
      */
     public function isValidForDisconnect(): bool

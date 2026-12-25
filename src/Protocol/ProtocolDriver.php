@@ -17,6 +17,7 @@ use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\Runtime\ClientRuntime;
+use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;
 
 /**
@@ -120,4 +121,27 @@ interface ProtocolDriver
         bool $allowSleep = false,
         int $sleepMicroseconds = 100000,
     ): void;
+
+    /**
+     * Registers the handler invoked for enhanced MQTT 5 authentication challenges.
+     *
+     * The handler receives an {@see \PhpMqtt\Client\AuthenticationChallenge} and returns
+     * binary authentication data for the next AUTH packet, or null to omit authentication data.
+     */
+    public function setAuthenticationHandler(?callable $handler): void;
+
+    /**
+     * Performs an enhanced authentication re-authentication exchange on an established connection.
+     *
+     * @throws DataTransferException
+     * @throws \PhpMqtt\Client\Exceptions\EnhancedAuthenticationException
+     * @throws InvalidMessageException
+     * @throws ProtocolViolationException
+     */
+    public function reauthenticate(Session $session, ClientRuntime $runtime): void;
+
+    /**
+     * Returns the last DISCONNECT packet received from the broker, if any.
+     */
+    public function getLastServerDisconnect(): ?ServerDisconnect;
 }

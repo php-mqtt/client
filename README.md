@@ -48,9 +48,9 @@ No MQTT 5 packet behavior is included in this rename.
 
 ## MQTT 5 Public API and Protocol Seams
 
-The MQTT 5 public API and value objects are defined in preparation for the MQTT 5 protocol
-implementation. No MQTT 5 packets are sent or received yet: operations on `Mqtt5Client` require an
-injected `Protocol\ProtocolDriver` and otherwise throw `Exceptions\NotImplementedException`.
+The MQTT 5 client implements the MQTT 5.0 connection lifecycle, publishing and acknowledgement flows,
+subscriptions and inbound delivery, flow control and connection-lifecycle hardening. Both the MQTT 3
+and MQTT 5 clients share protocol-neutral transport, runtime, hook and reconnect infrastructure.
 
 ### Versioning
 
@@ -74,8 +74,16 @@ invalid user property entries).
   topic alias maximum, request response/problem information, user properties, authentication method/data
   and optional will options. It is composed into shared `ConnectionSettings` with `setMqtt5Options()`;
   `Mqtt3Client` rejects MQTT 5 options as invalid configuration.
-- `WillOptions`: will topic, payload, QoS, retain, will delay interval and typed will properties.
+- `WillOptions`: will topic, binary payload, QoS, retain, will delay interval and typed will properties.
+  The payload is encoded as binary data and is never UTF-8 validated by the client.
 - `DisconnectOptions`: reason code, optional session expiry override, reason string and user properties.
+  The reason code is validated against the client-to-server DISCONNECT codes defined by MQTT 5.0.
+- `ServerDisconnect`: reason code, session expiry interval, reason string, user properties and server
+  reference of a DISCONNECT packet received from the broker. Server references are exposed but never
+  followed automatically.
+- `AuthenticationChallenge`: enhanced authentication context passed to the authentication handler
+  (method, binary authentication data, reason code, re-authentication flag, round, reason string and
+  user properties).
 - `ReceivedMessage` / `MessageContext`: received topic, payload, QoS, DUP, retain, packet identifier,
   typed `PublishProperties`, and the subscription identifiers and matched wildcards of the matching
   subscription.
@@ -84,7 +92,7 @@ invalid user property entries).
   topic alias maximum, wildcard/shared/subscription identifier availability, session expiry, server
   reference, authentication data, reason string and user properties).
 - `ReasonCode`, `PayloadFormatIndicator`, `RetainHandling`: native MQTT 5 enums. `ReasonCode` exposes
-  `isSuccess()`, `isError()` and `isValidForDisconnect()`.
+  `isSuccess()`, `isError()`, `isValidForClientDisconnect()` and `isValidForServerDisconnect()`.
 - `AcknowledgementResult` / `AcknowledgementHandle`: asynchronous broker acknowledgements are reported
   through a handle settled by the protocol driver. `onComplete()` callbacks run exactly once with the
   final result, including negative acknowledgements; callbacks registered after settlement run immediately.
@@ -111,6 +119,107 @@ constructor. Deterministic test doubles live in `tests/Fakes` (`FakeTransport`, 
 public value objects and the seam contracts. The scripted MQTT 5 peer, independent wire helpers and
 raw-socket broker connection used by protocol edge-case tests live in `tests/Harness`; see
 [Developing & Testing](#developing--testing) for details.
+
+### MQTT 5 connection lifecycle, authentication and reconnect policy
+
+#### Enhanced authentication (AUTH)
+
+`Mqtt5Client` supports MQTT 5 enhanced authentication and re-authentication through an authentication
+handler. Pass it to the constructor (`authenticationHandler:`) or set it with
+`setAuthenticationHandler(callable $handler)`. The handler receives an `AuthenticationChallenge` and
+returns binary authentication data (`string`) for the next AUTH packet, or `null` to omit the
+authentication data property.
+
+```php
+$mqtt = new \PhpMqtt\Client\Mqtt5Client('broker.example.com', 1883, 'client-id', authenticationHandler: function (
+    \PhpMqtt\Client\AuthenticationChallenge $challenge
+): ?string {
+    // Compute the next binary authentication data for $challenge->authenticationMethod.
+    return $nextProof;
+});
+
+$mqtt->connect((new \PhpMqtt\Client\ConnectionSettings())->setMqtt5Options(
+    new \PhpMqtt\Client\Mqtt5ConnectionOptions(
+        cleanStart: true,
+        authenticationMethod: 'SCRAM-SHA-1',
+        authenticationData: $initialData
+    )
+));
+
+// Re-authenticate an established connection later.
+$mqtt->reauthenticate();
+```
+
+- Authentication data is treated as binary data and is never UTF-8 validated.
+- AUTH exchanges are bounded to 8 broker challenges during both the handshake and re-authentication.
+  Exceeding the bound, a mismatched method, a missing handler or a handler exception aborts
+  authentication with `Exceptions\EnhancedAuthenticationException`.
+- Re-authentication requires an authentication method configured in `Mqtt5ConnectionOptions`. The
+  initial re-authentication request invokes the handler with reason code `REAUTHENTICATE` and round 0;
+  broker challenges use round 1 and above.
+- Failed re-authentication closes the connection. A missing authentication method is reported as
+  `Exceptions\ConfigurationInvalidException` without closing the connection.
+- Authentication data, passwords and raw MQTT packet bytes are never written to logs. The runtime logs
+  byte counts only. Use a PSR-3 logger without packet-level debug capture if you proxy logs elsewhere.
+
+#### Client and server DISCONNECT
+
+- `disconnectWithOptions(new DisconnectOptions(...))` sends an MQTT 5 DISCONNECT with a client-valid
+  reason code, optional session expiry override, reason string and user properties.
+- `disconnect()` sends reason code `0x00` (Normal disconnection), which discards any configured will.
+- `DISCONNECT_WITH_WILL_MESSAGE` (`0x04`) requests immediate will publication and requires a will
+  configured in CONNECT (either `WillOptions` or the legacy last-will settings); otherwise the client
+  raises `ProtocolViolationException` instead of sending an invalid DISCONNECT.
+- A DISCONNECT received from the broker closes the transport, marks the client disconnected and is
+  exposed through `getLastServerDisconnect()` and `registerServerDisconnectEventHandler()`. The
+  `ServerDisconnect` value object carries the reason code, session expiry interval, reason string,
+  user properties and server reference.
+- Protocol violations in broker DISCONNECT packets (for example `DISCONNECT_WITH_WILL_MESSAGE`, a
+  session expiry greater than the one requested in CONNECT, or a redirect reason without a server
+  reference) close the connection and raise `ProtocolViolationException`.
+- Server redirect codes (`USE_ANOTHER_SERVER`, `SERVER_MOVED`) and server references in CONNACK are
+  exposed and logged as a warning. **Automatic redirection is intentionally not supported**: the client
+  never connects to a server reference on its own. Applications decide manually whether and where to
+  reconnect.
+
+#### Will properties and will delay
+
+`WillOptions` maps to the MQTT 5 Will Properties section of CONNECT, including Will Delay Interval,
+Payload Format Indicator, Message Expiry Interval, Content Type, Response Topic, Correlation Data and
+user properties. The will payload is binary and is not UTF-8 validated.
+
+- A normal DISCONNECT discards the will, including a delayed one.
+- `DISCONNECT_WITH_WILL_MESSAGE` publishes the will immediately and overrides the will delay.
+- A reconnect with the same client identifier before the will delay elapses causes the broker to
+  cancel the delayed will; automatic reconnects always resume the session with Clean Start 0.
+- A will delay longer than the session expiry interval is cut short by session expiry, and a zero
+  session expiry interval causes the broker to ignore the will delay. `WillOptions::getEffectiveWillDelayInterval()`
+  computes this effective delay for callers (`min(willDelayInterval, sessionExpiryInterval)`, or 0 when
+  the session expiry interval is zero).
+
+#### Reconnect policy
+
+- **Manual `connect()`**: uses the configured `Clean Start` value. Clean Start 1 resets local repository
+  state (pending messages, subscriptions and in-flight state) before connecting.
+- **Automatic reconnect**: always sends Clean Start 0 so a non-expired broker session can be resumed.
+  If the broker overrode the Session Expiry Interval in CONNACK, that negotiated value is sent on the
+  automatic reconnect instead of the original requested value.
+- **Session Present**: `getConnectionInfo()->sessionPresent` reports whether the broker resumed a
+  session. Pending outgoing publishes and subscribe/unsubscribe requests are replayed from logical state
+  on every reconnect. When a reconnect reports `sessionPresent = false`, local subscriptions are
+  re-subscribed automatically.
+- **Server Reference**: never followed automatically. Redirecting requires an explicit manual
+  `connect()` to the desired host/port, optionally using `getLastServerDisconnect()->serverReference` or
+  `getConnectionInfo()->serverReference`.
+
+#### Malformed or protocol-violating broker behavior
+
+Malformed packets, invalid properties or reason codes, broker-sent client-only control packets
+(CONNECT, SUBSCRIBE, UNSUBSCRIBE, PINGREQ, additional CONNACK, unsolicited AUTH) and other protocol
+violations raise `Exceptions\ProtocolViolationException` (or `Exceptions\InvalidMessageException`) and
+close the transport before the exception is rethrown. The client never continues operating on corrupted
+protocol state; a subsequent operation requires an explicit reconnect or auto-reconnect triggered by a
+new operation where configured.
 
 ## Usage
 

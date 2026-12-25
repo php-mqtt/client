@@ -194,4 +194,69 @@ class ConnectionHandshakeTest extends TestCase
             new ConnAckProperties(authenticationMethod: 'PLAIN')
         ));
     }
+
+    public function testDisconnectWithClientOnlyReasonCodeIsRejected(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new DisconnectPacket(ReasonCode::DISCONNECT_WITH_WILL_MESSAGE));
+    }
+
+    public function testDisconnectSessionExpiryBeyondConnectValueIsRejected(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions(sessionExpiryInterval: 10));
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new DisconnectPacket(ReasonCode::SERVER_SHUTTING_DOWN, 11));
+    }
+
+    public function testRedirectDisconnectWithoutServerReferenceIsRejected(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $handshake->accept(new DisconnectPacket(ReasonCode::USE_ANOTHER_SERVER));
+    }
+
+    public function testRedirectDisconnectWithServerReferenceIsAccepted(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+        $disconnect = new DisconnectPacket(ReasonCode::USE_ANOTHER_SERVER, serverReference: 'other:1883');
+
+        $handshake->accept($disconnect);
+
+        $this->assertSame(ConnectionHandshakeState::DISCONNECTED, $handshake->getState());
+        $this->assertSame($disconnect, $handshake->getDisconnect());
+    }
+
+    public function testAuthHandshakeRoundsAreBounded(): void
+    {
+        $handshake = new ConnectionHandshake(
+            'client-id',
+            new Mqtt5ConnectionOptions(authenticationMethod: 'SCRAM-SHA-1')
+        );
+
+        for ($i = 0; $i < ConnectionHandshake::MAX_AUTH_ROUNDS; $i++) {
+            $handshake->accept(new AuthPacket(
+                ReasonCode::CONTINUE_AUTHENTICATION,
+                authenticationMethod: 'SCRAM-SHA-1',
+                authenticationData: 'challenge'
+            ));
+        }
+
+        $this->assertSame(ConnectionHandshake::MAX_AUTH_ROUNDS, $handshake->getAuthPacketCount());
+
+        $this->expectException(ProtocolViolationException::class);
+        $this->expectExceptionMessage('maximum number of 8 AUTH rounds');
+
+        $handshake->accept(new AuthPacket(
+            ReasonCode::CONTINUE_AUTHENTICATION,
+            authenticationMethod: 'SCRAM-SHA-1',
+            authenticationData: 'too many'
+        ));
+    }
 }

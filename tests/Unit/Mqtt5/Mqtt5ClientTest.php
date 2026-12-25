@@ -17,6 +17,7 @@ use PhpMqtt\Client\Mqtt5ProtocolVersion;
 use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\RetainHandling;
+use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;
 use PhpMqtt\Client\SubscriptionOptions;
 use PHPUnit\Framework\TestCase;
@@ -298,6 +299,46 @@ class Mqtt5ClientTest extends TestCase
         $this->expectException(\PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException::class);
 
         $client->publish('events/topic', 'payload');
+    }
+
+    public function testSetAuthenticationHandlerDelegatesToDriver(): void
+    {
+        $client  = $this->createClient();
+        $handler = static fn (): ?string => 'data';
+
+        $this->assertSame($client, $client->setAuthenticationHandler($handler));
+        $this->assertSame(['setAuthenticationHandler'], $this->driver->calls);
+        $this->assertSame($handler, $this->driver->authenticationHandler);
+    }
+
+    public function testReauthenticateDelegatesToDriver(): void
+    {
+        $client = $this->createClient();
+        $client->connect();
+
+        $client->reauthenticate();
+
+        $this->assertSame(['connect', 'reauthenticate'], $this->driver->calls);
+        $this->assertTrue($this->driver->reauthenticateCalled);
+        $this->assertTrue($client->isConnected());
+    }
+
+    public function testGetLastServerDisconnectDelegatesToDriver(): void
+    {
+        $client = $this->createClient();
+        $disconnect = new ServerDisconnect(ReasonCode::SERVER_SHUTTING_DOWN, reasonString: 'maintenance');
+        $this->driver->lastServerDisconnect = $disconnect;
+
+        $this->assertSame($disconnect, $client->getLastServerDisconnect());
+    }
+
+    public function testServerDisconnectHookRegistrationReturnsStatic(): void
+    {
+        $client = $this->createClient();
+
+        $this->assertSame($client, $client->registerServerDisconnectEventHandler(static function (): void {
+        }));
+        $this->assertSame($client, $client->unregisterServerDisconnectEventHandler());
     }
 
     private function createClient(): Mqtt5Client

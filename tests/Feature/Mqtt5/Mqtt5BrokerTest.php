@@ -360,6 +360,96 @@ class Mqtt5BrokerTest extends TestCase
         $subscriber->disconnect();
     }
 
+    /**
+     * @large
+     */
+    public function testBrokerDelaysWillMessageUntilTheWillDelayIntervalElapses(): void
+    {
+        $topic = $this->uniqueTopic('delayed-will');
+
+        $subscriber = $this->openConnection();
+        $this->connectClient($subscriber, $this->uniqueClientId('mqtt5-delayed-will-subscriber'));
+        $subscriber->send(Mqtt5Wire::subscribe(1, [[$topic, Mqtt5Wire::subscriptionOptions(0)]]));
+
+        $this->assertSame([0x00], Mqtt5Wire::decodeSuback($subscriber->readPacket())['reasonCodes']);
+
+        $willClient = $this->openConnection();
+        $connack    = $this->connectClient($willClient, $this->uniqueClientId('mqtt5-delayed-will-client'), [
+            'properties' => ['sessionExpiryInterval' => 60],
+            'will'       => [
+                'topic'      => $topic,
+                'payload'    => 'delayed goodbye',
+                'qos'        => 0,
+                'retain'     => false,
+                'properties' => ['willDelayInterval' => 2],
+            ],
+        ]);
+
+        $this->assertSame(0, $connack['reasonCode']);
+
+        $willClient->close();
+
+        // The will must not be published immediately when a will delay is configured.
+        $this->assertNull($subscriber->tryReadPacket(0.4));
+
+        $will = Mqtt5Wire::decodePublish($subscriber->readPacket(5.0));
+
+        $this->assertSame($topic, $will['topic']);
+        $this->assertSame('delayed goodbye', $will['payload']);
+
+        $subscriber->disconnect();
+    }
+
+    /**
+     * @large
+     */
+    public function testBrokerCancelsDelayedWillOnReconnectAndDiscardsWillOnNormalDisconnect(): void
+    {
+        $topic = $this->uniqueTopic('will-lifecycle');
+
+        $subscriber = $this->openConnection();
+        $this->connectClient($subscriber, $this->uniqueClientId('mqtt5-will-lifecycle-subscriber'));
+        $subscriber->send(Mqtt5Wire::subscribe(1, [[$topic, Mqtt5Wire::subscriptionOptions(0)]]));
+
+        $this->assertSame([0x00], Mqtt5Wire::decodeSuback($subscriber->readPacket())['reasonCodes']);
+
+        $clientId   = $this->uniqueClientId('mqtt5-will-lifecycle-client');
+        $willClient = $this->openConnection();
+        $connack    = $this->connectClient($willClient, $clientId, [
+            'properties' => ['sessionExpiryInterval' => 60],
+            'will'       => [
+                'topic'      => $topic,
+                'payload'    => 'should not be published',
+                'qos'        => 0,
+                'retain'     => false,
+                'properties' => ['willDelayInterval' => 2],
+            ],
+        ]);
+
+        $this->assertSame(0, $connack['reasonCode']);
+
+        $willClient->close();
+
+        // Give the broker a moment to observe the dropped socket before reconnecting.
+        usleep(100_000);
+
+        // Reconnect the same client id before the will delay elapses, which cancels the delayed will.
+        $reconnected = $this->openConnection();
+        $this->connectClient($reconnected, $clientId, [
+            'cleanStart' => false,
+            'properties' => ['sessionExpiryInterval' => 60],
+        ]);
+
+        $this->assertNull($subscriber->tryReadPacket(2.5));
+
+        // A normal DISCONNECT discards the will message even when one is configured.
+        $reconnected->disconnect(0x00);
+
+        $this->assertNull($subscriber->tryReadPacket(0.5));
+
+        $subscriber->disconnect();
+    }
+
     public function testBrokerAcceptsMessageExpiryPropertyAndForwardsIt(): void
     {
         $topic = $this->uniqueTopic('expiry');

@@ -14,6 +14,7 @@ use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\MessageContext;
+use PhpMqtt\Client\ServerDisconnect;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -57,6 +58,9 @@ class ClientRuntime
     /** @var \SplObjectStorage<object, null> */
     private \SplObjectStorage $connectedEventHandlers;
 
+    /** @var \SplObjectStorage<object, null> */
+    private \SplObjectStorage $serverDisconnectEventHandlers;
+
     /**
      * ClientRuntime constructor.
      */
@@ -66,10 +70,19 @@ class ClientRuntime
         private LoggerInterface $logger,
     )
     {
-        $this->loopEventHandlers            = new \SplObjectStorage();
-        $this->publishEventHandlers         = new \SplObjectStorage();
-        $this->messageReceivedEventHandlers = new \SplObjectStorage();
-        $this->connectedEventHandlers       = new \SplObjectStorage();
+        $this->loopEventHandlers             = new \SplObjectStorage();
+        $this->publishEventHandlers          = new \SplObjectStorage();
+        $this->messageReceivedEventHandlers  = new \SplObjectStorage();
+        $this->connectedEventHandlers        = new \SplObjectStorage();
+        $this->serverDisconnectEventHandlers = new \SplObjectStorage();
+    }
+
+    /**
+     * Returns the logger used by the runtime.
+     */
+    public function getLogger(): LoggerInterface
+    {
+        return $this->logger;
     }
 
     /**
@@ -440,7 +453,9 @@ class ClientRuntime
 
         $this->bytesSent += $written;
 
-        $this->logger->debug('Sent data over the socket: {data}', ['data' => $data]);
+        // Never log raw packet bytes: MQTT packets may contain credentials, passwords,
+        // will payloads or enhanced authentication data that must not reach log sinks.
+        $this->logger->debug('Sent {bytes} bytes over the socket.', ['bytes' => $written]);
 
         // After writing successfully to the socket, the broker should have received a new message from us.
         // Because we only need to send a ping if no other messages are delivered, we can safely reset the ping timer.
@@ -500,10 +515,12 @@ class ClientRuntime
 
         $this->bytesReceived += strlen($result);
 
+        // Never log raw packet bytes: MQTT packets may contain credentials, passwords,
+        // will payloads or enhanced authentication data that must not reach log sinks.
         if ($withoutBlocking) {
-            $this->logger->debug('Read data from the socket (without blocking): {data}', ['data' => $result]);
+            $this->logger->debug('Read {bytes} bytes from the socket (without blocking).', ['bytes' => strlen($result)]);
         } else {
-            $this->logger->debug('Read data from the socket: {data}', ['data' => $result]);
+            $this->logger->debug('Read {bytes} bytes from the socket.', ['bytes' => strlen($result)]);
         }
 
         return $result;
@@ -747,7 +764,7 @@ class ClientRuntime
     }
 
     /**
-     * Runs all the registered connected event handlers.
+     * Runs all registered connected event handlers.
      * Each event handler is executed in a try-catch block to avoid spilling exceptions.
      */
     public function runConnectedEventHandlers(Client $client, bool $isAutoReconnect): void
@@ -757,6 +774,41 @@ class ClientRuntime
                 call_user_func($handler, $client, $isAutoReconnect);
             } catch (\Throwable $e) {
                 $this->logger->error('Connected hook callback threw exception.', ['exception' => $e]);
+            }
+        }
+    }
+
+    /**
+     * Registers an event handler which is called when the broker sends a DISCONNECT packet.
+     */
+    public function registerServerDisconnectEventHandler(\Closure $callback): void
+    {
+        $this->serverDisconnectEventHandlers->offsetSet($callback);
+    }
+
+    /**
+     * Unregisters a server disconnect event handler.
+     */
+    public function unregisterServerDisconnectEventHandler(?\Closure $callback = null): void
+    {
+        if ($callback === null) {
+            $this->serverDisconnectEventHandlers->removeAll($this->serverDisconnectEventHandlers);
+        } else {
+            $this->serverDisconnectEventHandlers->offsetUnset($callback);
+        }
+    }
+
+    /**
+     * Runs all registered server disconnect event handlers.
+     * Each event handler is executed in a try-catch block to avoid spilling exceptions.
+     */
+    public function runServerDisconnectEventHandlers(Client $client, ServerDisconnect $disconnect): void
+    {
+        foreach ($this->serverDisconnectEventHandlers as $handler) {
+            try {
+                call_user_func($handler, $client, $disconnect);
+            } catch (\Throwable $e) {
+                $this->logger->error('Server disconnect hook callback threw exception.', ['exception' => $e]);
             }
         }
     }

@@ -13,17 +13,22 @@ use PhpMqtt\Client\ReasonCode;
  * Deterministic state machine for the MQTT 5 connection handshake.
  *
  * Only AUTH, CONNACK and DISCONNECT packets are legal while the handshake is
- * in progress. The state machine validates packet ordering and transitioning
- * rules, but leaves encoding, reading and error translation to the protocol
- * driver. Enhanced authentication currently stops at the state transition so
- * that the driver can reject it explicitly until an authentication handler is
- * introduced.
+ * in progress. The state machine validates packet ordering, transitioning
+ * rules and server DISCONNECT properties, but leaves encoding, reading,
+ * authentication callbacks and error translation to the protocol driver.
+ * Enhanced authentication is bounded to {@see self::MAX_AUTH_ROUNDS} broker
+ * AUTH challenges.
  *
  * @internal
  * @package PhpMqtt\Client\Protocol\Mqtt5
  */
 final class ConnectionHandshake
 {
+    /**
+     * Maximum number of broker AUTH challenges accepted during the handshake.
+     */
+    public const MAX_AUTH_ROUNDS = 8;
+
     private ConnectionHandshakeState $state = ConnectionHandshakeState::AWAITING_CONNACK;
 
     private ?ConnAckPacket $connAck = null;
@@ -102,8 +107,7 @@ final class ConnectionHandshake
         }
 
         if ($packet instanceof DisconnectPacket) {
-            $this->state      = ConnectionHandshakeState::DISCONNECTED;
-            $this->disconnect = $packet;
+            $this->acceptDisconnect($packet);
 
             return;
         }
@@ -134,8 +138,48 @@ final class ConnectionHandshake
             throw new ProtocolViolationException('The AUTH authentication method does not match the method requested in CONNECT');
         }
 
+        if ($this->authPacketCount >= self::MAX_AUTH_ROUNDS) {
+            throw new ProtocolViolationException(sprintf(
+                'The connection handshake exceeded the maximum number of %d AUTH rounds',
+                self::MAX_AUTH_ROUNDS
+            ));
+        }
+
         $this->state = ConnectionHandshakeState::AUTHENTICATING;
         $this->authPacketCount++;
+    }
+
+    /**
+     * Validates and accepts a DISCONNECT packet sent by the broker during the handshake.
+     */
+    private function acceptDisconnect(DisconnectPacket $packet): void
+    {
+        if (!$packet->reasonCode->isValidForServerDisconnect()) {
+            throw new ProtocolViolationException(sprintf(
+                'The DISCONNECT reason code [%s] is not valid in a packet sent by the server',
+                $packet->reasonCode->name
+            ));
+        }
+
+        if ($packet->sessionExpiryInterval !== null
+            && $packet->sessionExpiryInterval > $this->options->sessionExpiryInterval
+        ) {
+            throw new ProtocolViolationException(
+                'The DISCONNECT session expiry interval exceeds the session expiry interval requested in CONNECT'
+            );
+        }
+
+        if (($packet->reasonCode === ReasonCode::USE_ANOTHER_SERVER
+                || $packet->reasonCode === ReasonCode::SERVER_MOVED)
+            && $packet->serverReference === null
+        ) {
+            throw new ProtocolViolationException(
+                'A DISCONNECT redirect reason code requires a server reference property'
+            );
+        }
+
+        $this->state      = ConnectionHandshakeState::DISCONNECTED;
+        $this->disconnect = $packet;
     }
 
     /**

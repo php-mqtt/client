@@ -6,6 +6,7 @@ namespace PhpMqtt\Client\Protocol\Mqtt5;
 
 use PhpMqtt\Client\AcknowledgementHandle;
 use PhpMqtt\Client\AcknowledgementResult;
+use PhpMqtt\Client\AuthenticationChallenge;
 use PhpMqtt\Client\ConnectionInfo;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\Repository;
@@ -13,7 +14,8 @@ use PhpMqtt\Client\DisconnectOptions;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
-use PhpMqtt\Client\Exceptions\NotImplementedException;
+use PhpMqtt\Client\Exceptions\EnhancedAuthenticationException;
+use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\PendingMessageAlreadyExistsException;
 use PhpMqtt\Client\Exceptions\PendingMessageNotFoundException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
@@ -33,12 +35,14 @@ use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\ReceivedMessage;
 use PhpMqtt\Client\RetainHandling;
 use PhpMqtt\Client\Runtime\ClientRuntime;
+use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;
 use PhpMqtt\Client\SubscribeRequest;
 use PhpMqtt\Client\Subscription;
 use PhpMqtt\Client\SubscriptionOptions;
 use PhpMqtt\Client\TopicFilterResult;
 use PhpMqtt\Client\UnsubscribeRequest;
+use PhpMqtt\Client\UserProperty;
 use PhpMqtt\Client\WillOptions;
 
 /**
@@ -51,7 +55,9 @@ use PhpMqtt\Client\WillOptions;
  * acknowledgements, QoS 2 pending state and reconnect replay from logical
  * pending state. It also enforces the negotiated receive maximum flow control
  * quota, maximum packet size in both directions, connection-scoped topic
- * aliases in both directions and absolute message-expiry deadlines.
+ * aliases in both directions, absolute message-expiry deadlines, bounded
+ * enhanced authentication and re-authentication, client/server DISCONNECT
+ * handling, will properties and reconnect session recovery.
  *
  * @internal
  * @package PhpMqtt\Client\Protocol\Mqtt5
@@ -63,6 +69,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private ?Repository $repository = null;
 
     private ?Mqtt5Session $session = null;
+
+    private ?Mqtt5ConnectionOptions $connectOptions = null;
+
+    private ?ServerDisconnect $lastServerDisconnect = null;
+
+    private ?\Closure $authenticationHandler = null;
+
+    private bool $hasConnectedBefore = false;
 
     /** @var array<int, AcknowledgementHandle> */
     private array $pendingPublishHandles = [];
@@ -90,6 +104,140 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /**
      * {@inheritDoc}
      */
+    public function setAuthenticationHandler(?callable $handler): void
+    {
+        $this->authenticationHandler = $handler === null ? null : \Closure::fromCallable($handler);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getLastServerDisconnect(): ?ServerDisconnect
+    {
+        return $this->lastServerDisconnect;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function reauthenticate(Session $session, ClientRuntime $runtime): void
+    {
+        $session = $this->getSession($session);
+        $options = $this->connectOptions ?? $runtime->getSettings()->getMqtt5Options();
+
+        if ($options === null || $options->authenticationMethod === null) {
+            throw new ConfigurationInvalidException(
+                'Re-authentication requires an authentication method configured in the CONNECT options.'
+            );
+        }
+
+        $method = $options->authenticationMethod;
+
+        $initialData = $this->authenticationHandler !== null
+            ? $this->invokeAuthenticationHandler($method, null, ReasonCode::REAUTHENTICATE, true, 0, null, [])
+            : $options->authenticationData;
+
+        $encoded = $this->encodeOutboundPacket(
+            $session,
+            new AuthPacket(ReasonCode::REAUTHENTICATE, $method, $initialData)
+        );
+
+        $runtime->writeToSocket($encoded);
+
+        $settings  = $runtime->getSettings();
+        $startedAt = $runtime->now();
+        $rounds    = 0;
+
+        while (true) {
+            $packet = $this->readNextPacket(
+                $runtime,
+                $settings,
+                $startedAt,
+                $this->maximumInboundPacketSize($runtime)
+            );
+
+            if ($packet instanceof AuthPacket) {
+                if ($packet->authenticationMethod !== null && $packet->authenticationMethod !== $method) {
+                    throw new ProtocolViolationException(
+                        'The AUTH authentication method does not match the method used for the connection'
+                    );
+                }
+
+                if ($packet->reasonCode === ReasonCode::SUCCESS) {
+                    return;
+                }
+
+                if ($packet->reasonCode !== ReasonCode::CONTINUE_AUTHENTICATION) {
+                    throw new ProtocolViolationException(sprintf(
+                        'The AUTH reason code [%s] is not valid from the broker during re-authentication',
+                        $packet->reasonCode->name
+                    ));
+                }
+
+                if ($packet->authenticationMethod === null || $packet->authenticationMethod !== $method) {
+                    throw new ProtocolViolationException(
+                        'The AUTH authentication method does not match the method used for the connection'
+                    );
+                }
+
+                $rounds++;
+
+                if ($rounds > ConnectionHandshake::MAX_AUTH_ROUNDS) {
+                    throw new EnhancedAuthenticationException(sprintf(
+                        'The broker exceeded the maximum of %d enhanced authentication rounds during re-authentication.',
+                        ConnectionHandshake::MAX_AUTH_ROUNDS
+                    ));
+                }
+
+                $responseData = $this->invokeAuthenticationHandler(
+                    $method,
+                    $packet->authenticationData,
+                    $packet->reasonCode,
+                    true,
+                    $rounds,
+                    $packet->reasonString,
+                    $packet->userProperties
+                );
+
+                $response = new AuthPacket(ReasonCode::CONTINUE_AUTHENTICATION, $method, $responseData);
+
+                $runtime->writeToSocket($this->encodeOutboundPacket($session, $response));
+
+                continue;
+            }
+
+            if ($packet instanceof DisconnectPacket) {
+                $serverDisconnect = $this->buildServerDisconnect($packet);
+
+                $this->lastServerDisconnect = $serverDisconnect;
+                $this->logServerDisconnect($runtime, $serverDisconnect, 'during re-authentication');
+
+                $session->markDisconnected();
+                $runtime->closeTransport();
+
+                throw new EnhancedAuthenticationException(sprintf(
+                    'The broker closed the connection during re-authentication with reason code [%s].',
+                    $serverDisconnect->reasonCode->name
+                ));
+            }
+
+            if ($packet instanceof ConnAckPacket) {
+                throw new ProtocolViolationException(
+                    'The broker must not send a CONNACK packet during re-authentication'
+                );
+            }
+
+            $this->handleConnectedPacket($session, $runtime, $packet);
+
+            if (!$runtime->isConnected()) {
+                throw new EnhancedAuthenticationException('The connection was closed while re-authenticating.');
+            }
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     */
     public function connect(
         ClientRuntime $runtime,
         Repository $repository,
@@ -99,7 +247,18 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $this->validateConnectionConfiguration($settings, $options);
 
-        $this->repository = $repository;
+        $this->repository           = $repository;
+        $this->connectOptions       = $options;
+        $this->lastServerDisconnect = null;
+
+        if ($options->will !== null
+            && $options->will->willDelayInterval > 0
+            && $options->sessionExpiryInterval === 0
+        ) {
+            $runtime->getLogger()->debug(
+                'The will delay interval is ignored by the broker because the session expiry interval is zero.'
+            );
+        }
 
         $connectPacket = $this->buildConnectPacket($settings, $options);
         $session       = new Mqtt5Session();
@@ -138,7 +297,23 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $runtime->setConnectionKeepAliveInterval($connectionInfo->serverKeepAlive);
 
+        if ($connectionInfo->serverReference !== null) {
+            $runtime->getLogger()->warning(
+                'The broker supplied server reference [{serverReference}]. Automatic redirection is not supported; '
+                    . 'the client never follows server references automatically.',
+                ['serverReference' => $connectionInfo->serverReference]
+            );
+        }
+
+        $isReconnect = $this->hasConnectedBefore;
+
         $this->replayPendingOutgoingMessages($session, $runtime, $repository);
+
+        if ($isReconnect && !$connAck->sessionPresent) {
+            $this->restoreSubscriptionsAfterSessionLoss($session, $runtime, $repository);
+        }
+
+        $this->hasConnectedBefore = true;
 
         return $session;
     }
@@ -148,7 +323,17 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      */
     public function disconnect(Session $session, ClientRuntime $runtime, ?DisconnectOptions $options = null): void
     {
-        $connectOptions = $runtime->getSettings()->getMqtt5Options();
+        $connectOptions = $this->connectOptions ?? $runtime->getSettings()->getMqtt5Options();
+        $settings       = $runtime->getSettings();
+
+        if (($options?->reasonCode ?? ReasonCode::SUCCESS) === ReasonCode::DISCONNECT_WITH_WILL_MESSAGE
+            && $connectOptions?->will === null
+            && !$settings->hasLastWill()
+        ) {
+            throw new ProtocolViolationException(
+                'The DISCONNECT reason code [DISCONNECT_WITH_WILL_MESSAGE] requires a will message configured in CONNECT'
+            );
+        }
 
         if ($options !== null
             && $options->sessionExpiryInterval !== null
@@ -460,6 +645,30 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         int $sleepMicroseconds = 100000,
     ): void
     {
+        try {
+            $this->loopOnceInternal($session, $runtime, $loopStartedAt, $allowSleep, $sleepMicroseconds);
+        } catch (ProtocolViolationException|InvalidMessageException $e) {
+            // A protocol-violating or malformed broker packet makes the connection unusable.
+            // Close it locally before reporting the violation so the client cannot continue
+            // operating on corrupted protocol state.
+            $this->getSession($session)->markDisconnected();
+            $runtime->closeTransport();
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Performs one loop iteration. Protocol violations are handled by {@see self::loopOnce()}.
+     */
+    private function loopOnceInternal(
+        Session $session,
+        ClientRuntime $runtime,
+        float $loopStartedAt,
+        bool $allowSleep = false,
+        int $sleepMicroseconds = 100000,
+    ): void
+    {
         $session                  = $this->getSession($session);
         $maximumInboundPacketSize = $this->maximumInboundPacketSize($runtime);
 
@@ -633,15 +842,37 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         while (!$handshake->getState()->isTerminal()) {
             $packet = $this->readNextPacket($runtime, $settings, $startedAt, $options->maximumPacketSize);
 
+            if ($packet instanceof AuthPacket
+                && $handshake->getAuthPacketCount() >= ConnectionHandshake::MAX_AUTH_ROUNDS
+            ) {
+                throw new EnhancedAuthenticationException(sprintf(
+                    'The broker exceeded the maximum of %d enhanced authentication rounds during the connection handshake.',
+                    ConnectionHandshake::MAX_AUTH_ROUNDS
+                ));
+            }
+
             $handshake->accept($packet);
 
             if ($packet instanceof AuthPacket) {
-                throw new NotImplementedException(
-                    'Enhanced MQTT 5 authentication (AUTH exchange) is not implemented yet.'
+                $this->respondToAuthenticationChallenge(
+                    $runtime,
+                    $options,
+                    $packet->authenticationData,
+                    $packet->reasonString,
+                    $packet->userProperties,
+                    false,
+                    $handshake->getAuthPacketCount()
                 );
+
+                continue;
             }
 
             if ($packet instanceof DisconnectPacket) {
+                $serverDisconnect = $this->buildServerDisconnect($packet);
+
+                $this->lastServerDisconnect = $serverDisconnect;
+                $this->logServerDisconnect($runtime, $serverDisconnect, 'during the handshake');
+
                 $this->throwDisconnectFailure($packet);
             }
         }
@@ -656,6 +887,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         if ($connAck->reasonCode->isError()) {
+            if ($connAck->properties->serverReference !== null) {
+                $runtime->getLogger()->warning(
+                    'The broker rejected the connection and supplied server reference [{serverReference}]. Automatic redirection is not supported.',
+                    ['serverReference' => $connAck->properties->serverReference]
+                );
+            }
+
             $this->throwConnAckFailure($connAck);
         }
 
@@ -780,6 +1018,286 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             sprintf('0x%02X', $reasonCode->value),
             $reasonText ?? $message
         );
+    }
+
+    /**
+     * Sends a client AUTH continuation packet in response to a broker authentication challenge.
+     *
+     * @param UserProperty[] $userProperties
+     *
+     * @throws DataTransferException
+     * @throws EnhancedAuthenticationException
+     */
+    private function respondToAuthenticationChallenge(
+        ClientRuntime $runtime,
+        Mqtt5ConnectionOptions $options,
+        ?string $serverData,
+        ?string $reasonString,
+        array $userProperties,
+        bool $reauthentication,
+        int $round,
+    ): void
+    {
+        if ($options->authenticationMethod === null) {
+            throw new ProtocolViolationException('Received an AUTH packet although enhanced authentication was not requested');
+        }
+
+        $data = $this->invokeAuthenticationHandler(
+            $options->authenticationMethod,
+            $serverData,
+            ReasonCode::CONTINUE_AUTHENTICATION,
+            $reauthentication,
+            $round,
+            $reasonString,
+            $userProperties
+        );
+
+        $response = new AuthPacket(ReasonCode::CONTINUE_AUTHENTICATION, $options->authenticationMethod, $data);
+
+        // The broker's maximum inbound packet size is not known until CONNACK, so encode
+        // with the stateless codec here and send the AUTH response directly.
+        $runtime->writeToSocket($this->codec->encode($response));
+    }
+
+    /**
+     * Invokes the configured enhanced authentication handler without logging authentication data.
+     *
+     * @param UserProperty[] $userProperties
+     *
+     * @throws EnhancedAuthenticationException
+     */
+    private function invokeAuthenticationHandler(
+        string $method,
+        ?string $serverData,
+        ReasonCode $reasonCode,
+        bool $reauthentication,
+        int $round,
+        ?string $reasonString,
+        array $userProperties,
+    ): ?string
+    {
+        if ($this->authenticationHandler === null) {
+            throw new EnhancedAuthenticationException(sprintf(
+                'The broker requested enhanced authentication using method [%s], but no authentication handler is configured.',
+                $method
+            ));
+        }
+
+        $challenge = new AuthenticationChallenge(
+            $method,
+            $serverData,
+            $reasonCode,
+            $reauthentication,
+            $round,
+            $reasonString,
+            $userProperties
+        );
+
+        try {
+            $data = ($this->authenticationHandler)($challenge);
+        } catch (\Throwable $e) {
+            // Deliberately do not include server or client authentication data in the message.
+            throw new EnhancedAuthenticationException(
+                sprintf('The enhanced authentication handler failed for method [%s].', $method),
+                $e
+            );
+        }
+
+        if ($data !== null && !is_string($data)) {
+            throw new EnhancedAuthenticationException(sprintf(
+                'The enhanced authentication handler for method [%s] must return a string or null.',
+                $method
+            ));
+        }
+
+        return $data;
+    }
+
+    /**
+     * Validates a broker DISCONNECT packet and converts it into a public value object.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function buildServerDisconnect(DisconnectPacket $packet): ServerDisconnect
+    {
+        if (!$packet->reasonCode->isValidForServerDisconnect()) {
+            throw new ProtocolViolationException(sprintf(
+                'The DISCONNECT reason code [%s] is not valid in a packet sent by the server',
+                $packet->reasonCode->name
+            ));
+        }
+
+        $connectSessionExpiryInterval = $this->connectOptions?->sessionExpiryInterval ?? 0;
+
+        if ($packet->sessionExpiryInterval !== null
+            && $packet->sessionExpiryInterval > $connectSessionExpiryInterval
+        ) {
+            throw new ProtocolViolationException(
+                'The DISCONNECT session expiry interval exceeds the session expiry interval requested in CONNECT'
+            );
+        }
+
+        if (($packet->reasonCode === ReasonCode::USE_ANOTHER_SERVER
+                || $packet->reasonCode === ReasonCode::SERVER_MOVED)
+            && $packet->serverReference === null
+        ) {
+            throw new ProtocolViolationException(
+                'A DISCONNECT redirect reason code requires a server reference property'
+            );
+        }
+
+        return new ServerDisconnect(
+            $packet->reasonCode,
+            $packet->sessionExpiryInterval,
+            $packet->reasonString,
+            $packet->userProperties,
+            $packet->serverReference
+        );
+    }
+
+    /**
+     * Logs a broker DISCONNECT without any credentials or authentication data.
+     */
+    private function logServerDisconnect(ClientRuntime $runtime, ServerDisconnect $disconnect, string $when): void
+    {
+        $logger  = $runtime->getLogger();
+        $message = sprintf(
+            'The broker sent a DISCONNECT packet %s with reason code [%s].',
+            $when,
+            $disconnect->reasonCode->name
+        );
+
+        if ($disconnect->serverReference === null) {
+            $logger->notice($message);
+
+            return;
+        }
+
+        if ($disconnect->isRedirection()) {
+            $logger->warning(
+                $message . ' Automatic redirection to server reference [{serverReference}] is not supported; '
+                    . 'reconnect manually to the desired broker.',
+                ['serverReference' => $disconnect->serverReference]
+            );
+
+            return;
+        }
+
+        $logger->notice(
+            $message . ' A server reference [{serverReference}] was supplied but is not followed automatically.',
+            ['serverReference' => $disconnect->serverReference]
+        );
+    }
+
+    /**
+     * Handles a DISCONNECT packet received from the broker on an established connection.
+     *
+     * The connection is closed locally and the server disconnect is exposed. Redirects are
+     * never followed automatically.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function handleServerDisconnect(Mqtt5Session $session, ClientRuntime $runtime, DisconnectPacket $packet): void
+    {
+        $serverDisconnect = $this->buildServerDisconnect($packet);
+
+        $this->lastServerDisconnect = $serverDisconnect;
+
+        $this->logServerDisconnect($runtime, $serverDisconnect, 'after the connection was established');
+
+        $session->markDisconnected();
+        $runtime->closeTransport();
+
+        $client = $runtime->getClient();
+
+        if ($client !== null) {
+            $runtime->runServerDisconnectEventHandlers($client, $serverDisconnect);
+        }
+    }
+
+    /**
+     * Restores local subscriptions when a reconnect reports that no broker session is present.
+     *
+     * @throws DataTransferException
+     */
+    private function restoreSubscriptionsAfterSessionLoss(
+        Mqtt5Session $session,
+        ClientRuntime $runtime,
+        Repository $repository,
+    ): void
+    {
+        $pendingFilters = [];
+
+        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
+            if ($pendingMessage instanceof SubscribeRequest) {
+                foreach ($pendingMessage->getSubscriptions() as $subscription) {
+                    $pendingFilters[$subscription->getTopicFilter()] = true;
+                }
+            } elseif ($pendingMessage instanceof UnsubscribeRequest) {
+                foreach ($pendingMessage->getTopicFilters() as $topicFilter) {
+                    $pendingFilters[$topicFilter] = true;
+                }
+            }
+        }
+
+        $subscriptions = [];
+
+        foreach ($repository->getSubscriptions() as $subscription) {
+            if (isset($pendingFilters[$subscription->getTopicFilter()])) {
+                continue;
+            }
+
+            $subscriptions[] = $subscription;
+        }
+
+        if ($subscriptions === []) {
+            return;
+        }
+
+        $groups    = $this->groupSubscriptionsForPackets($subscriptions);
+        $operation = null;
+
+        foreach ($groups as $group) {
+            $session  = $this->getSession($session);
+            $packetId = $repository->newMessageId();
+
+            if ($operation === null) {
+                $handle                          = new AcknowledgementHandle($packetId, MessageType::SUBSCRIBE_ACKNOWLEDGEMENT);
+                $operation                       = new PendingSubscribeOperation($handle, $packetId);
+                $operation->subscriptionsByIndex = $subscriptions;
+            }
+
+            $groupSubs         = $group['subscriptions'];
+            $firstSubscription = $groupSubs[0];
+
+            $topics = [];
+
+            foreach ($groupSubs as $subscription) {
+                $topics[] = new SubscriptionTopic(
+                    $subscription->getTopicFilter(),
+                    $subscription->getQualityOfServiceLevel(),
+                    $subscription->isNoLocal(),
+                    $subscription->isRetainAsPublished(),
+                    $subscription->getRetainHandling()
+                );
+            }
+
+            $packet = new SubscribePacket(
+                $packetId,
+                $topics,
+                $firstSubscription->getSubscriptionIdentifier(),
+                $firstSubscription->getUserProperties()
+            );
+
+            $encoded = $this->encodeOutboundPacket($session, $packet);
+
+            $operation->packetIndices[$packetId]         = $group['indices'];
+            $this->pendingSubscribeOperations[$packetId] = $operation;
+
+            $repository->addPendingOutgoingMessage(new SubscribeRequest($packetId, $groupSubs));
+
+            $runtime->writeToSocket($encoded);
+        }
     }
 
     /**
@@ -1839,22 +2357,35 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         if ($packet instanceof DisconnectPacket) {
-            $session->markDisconnected();
-            $runtime->closeTransport();
+            $this->handleServerDisconnect($session, $runtime, $packet);
 
             return;
         }
 
         if ($packet instanceof AuthPacket) {
-            throw new NotImplementedException('Enhanced MQTT 5 authentication (AUTH exchange) is not implemented yet.');
+            throw new ProtocolViolationException(
+                'The broker must not initiate enhanced authentication after the connection handshake completed'
+            );
         }
 
         if ($packet instanceof ConnAckPacket) {
             throw new ProtocolViolationException('The broker must not send more than one CONNACK packet per connection');
         }
 
-        throw new NotImplementedException(sprintf(
-            'Handling %s packets is not implemented yet.',
+        if ($packet instanceof ConnectPacket) {
+            throw new ProtocolViolationException('The broker must not send a CONNECT packet to a client');
+        }
+
+        if ($packet instanceof SubscribePacket) {
+            throw new ProtocolViolationException('The broker must not send a SUBSCRIBE packet to a client');
+        }
+
+        if ($packet instanceof UnsubscribePacket) {
+            throw new ProtocolViolationException('The broker must not send an UNSUBSCRIBE packet to a client');
+        }
+
+        throw new ProtocolViolationException(sprintf(
+            'The broker sent an unexpected %s packet to the client',
             $packet->getType()->value
         ));
     }

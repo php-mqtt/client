@@ -134,6 +134,16 @@ interface Repository
     public function getSubscriptionsMatchingTopic(string $topicName): array;
 
     /**
+     * Gets all registered subscriptions.
+     *
+     * MQTT 5 clients use this to restore local subscriptions after a reconnect where the
+     * broker reports that no session is present.
+     *
+     * @return Subscription[]
+     */
+    public function getSubscriptions(): array;
+
+    /**
      * Removes the subscription with the given topic filter from the repository.
      *
      * Returns `true` if a topic subscription existed and has been removed.

@@ -16,6 +16,7 @@ use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
+use PhpMqtt\Client\Exceptions\EnhancedAuthenticationException;
 use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\MqttClientException;
 use PhpMqtt\Client\Exceptions\NotImplementedException;
@@ -34,10 +35,12 @@ use Psr\Log\LoggerInterface;
  *
  * The public API, value objects and protocol/transport seams are frozen. The protocol
  * state machine is delegated to an injected or default {@see ProtocolDriver}. The
- * default driver implements the MQTT 5 connection handshake, negotiated session
- * state, publishing and acknowledgement flows, subscribing/unsubscribing with MQTT 5
- * subscription options and reason codes, and typed inbound message delivery. Protocol
- * operations not implemented yet throw a {@see NotImplementedException}.
+ * default driver implements the MQTT 5 connection handshake (including bounded
+ * enhanced authentication and re-authentication), negotiated session state, publishing
+ * and acknowledgement flows, subscribing/unsubscribing with MQTT 5 subscription options
+ * and reason codes, typed inbound message delivery, client and server DISCONNECT
+ * handling, will properties and reconnect session recovery. Protocol operations not
+ * implemented yet throw a {@see NotImplementedException}.
  *
  * Protocol-neutral behavior such as transport handling, buffers, timers, hooks and
  * reconnect scheduling is provided by {@see ClientRuntime}.
@@ -72,6 +75,8 @@ class Mqtt5Client implements ClientContract
      *   - If no repository is given, an in-memory repository is created for you.
      *   - If no logger is given, log messages are dropped. Any PSR-3 logger will work.
      *   - A custom transport, clock and protocol driver can be injected for deterministic tests.
+     *   - An optional enhanced authentication handler receives {@see AuthenticationChallenge} instances
+     *     and returns binary authentication data for AUTH responses. Authentication data is never logged.
      */
     public function __construct(
         private string $host,
@@ -83,6 +88,7 @@ class Mqtt5Client implements ClientContract
         ?Transport $transport = null,
         ?Clock $clock = null,
         ?ProtocolDriver $driver = null,
+        ?callable $authenticationHandler = null,
     )
     {
         $this->clientId   = $clientId ?? $this->generateRandomClientId();
@@ -90,6 +96,10 @@ class Mqtt5Client implements ClientContract
         $this->repository = $repository ?? new MemoryRepository();
         $this->logger     = new Logger($this->host, $this->port, $this->clientId, $logger);
         $this->driver     = $driver ?? new Mqtt5ProtocolDriver($this->clientId);
+
+        if ($authenticationHandler !== null) {
+            $this->driver->setAuthenticationHandler($authenticationHandler);
+        }
 
         $clock     = $clock ?? new SystemClock();
         $transport = $transport ?? new StreamTransport($this->host, $this->port, $this->logger, $clock);
@@ -173,12 +183,21 @@ class Mqtt5Client implements ClientContract
      */
     protected function connectInternal(bool $isAutoReconnect = false): void
     {
+        $previousSession = $this->session;
+
         $this->session = null;
 
         $driver   = $this->getDriver();
         $runtime  = $this->runtime;
         $settings = $runtime->getSettings();
         $options  = $settings->getMqtt5Options() ?? new Mqtt5ConnectionOptions();
+
+        // Automatic reconnects resume a still-valid session (Clean Start 0) and preserve a
+        // session expiry interval overridden by the broker in its previous CONNACK. Manual
+        // connects keep the caller's Clean Start request. Server references are never followed.
+        if ($isAutoReconnect) {
+            $options = $options->forReconnect($previousSession?->getConnectionInfo()?->sessionExpiryInterval);
+        }
 
         $runtime->openTransport();
 
@@ -195,6 +214,85 @@ class Mqtt5Client implements ClientContract
         $runtime->markConnected();
 
         $this->runConnectedEventHandlers($isAutoReconnect);
+    }
+
+    /**
+     * Registers the enhanced authentication handler used for AUTH challenges and re-authentication.
+     *
+     * The handler receives a {@see AuthenticationChallenge} and returns binary authentication
+     * data for the next AUTH packet, or null to omit the authentication data property.
+     * Handler exceptions abort authentication and are reported as
+     * {@see EnhancedAuthenticationException} without logging authentication data.
+     */
+    public function setAuthenticationHandler(?callable $handler): static
+    {
+        $this->getDriver()->setAuthenticationHandler($handler);
+
+        return $this;
+    }
+
+    /**
+     * Performs an MQTT 5 re-authentication exchange on the established connection.
+     *
+     * Re-authentication requires an authentication method configured in the CONNECT options.
+     * The exchange is bounded to a fixed number of broker challenges. On failure the
+     * connection is closed.
+     *
+     * @throws EnhancedAuthenticationException
+     * @throws ProtocolViolationException
+     * @throws DataTransferException
+     */
+    public function reauthenticate(): void
+    {
+        $this->ensureConnected();
+
+        $session = $this->ensureSession();
+
+        try {
+            $this->getDriver()->reauthenticate($session, $this->runtime);
+        } catch (ConfigurationInvalidException $e) {
+            throw $e;
+        } catch (MqttClientException $e) {
+            $session->markDisconnected();
+            $this->runtime->closeTransport();
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Returns the last DISCONNECT packet received from the broker, if any.
+     *
+     * The returned value exposes the reason code, reason string, user properties,
+     * session expiry interval and server reference of a server-initiated disconnect.
+     * Server references are never followed automatically.
+     */
+    public function getLastServerDisconnect(): ?ServerDisconnect
+    {
+        return $this->getDriver()->getLastServerDisconnect();
+    }
+
+    /**
+     * Registers an event handler which is called when the broker sends a DISCONNECT packet.
+     *
+     * The handler receives the MQTT 5 client and a {@see ServerDisconnect} value object.
+     * Multiple event handlers can be registered at the same time.
+     */
+    public function registerServerDisconnectEventHandler(\Closure $callback): static
+    {
+        $this->runtime->registerServerDisconnectEventHandler($callback);
+
+        return $this;
+    }
+
+    /**
+     * Unregisters a server disconnect event handler, or all handlers when null is passed.
+     */
+    public function unregisterServerDisconnectEventHandler(?\Closure $callback = null): static
+    {
+        $this->runtime->unregisterServerDisconnectEventHandler($callback);
+
+        return $this;
     }
 
     /**

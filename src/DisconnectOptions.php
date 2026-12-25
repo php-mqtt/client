@@ -27,9 +27,9 @@ final class DisconnectOptions
         public readonly array $userProperties = [],
     )
     {
-        if (!$this->reasonCode->isValidForDisconnect()) {
+        if (!$this->reasonCode->isValidForClientDisconnect()) {
             throw new \InvalidArgumentException(sprintf(
-                'The reason code [%s] is not valid in a DISCONNECT packet.',
+                'The reason code [%s] is not valid in a DISCONNECT packet sent by the client.',
                 $this->reasonCode->name
             ));
         }

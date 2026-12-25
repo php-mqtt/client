@@ -60,4 +60,28 @@ final class Mqtt5ConnectionOptions
     {
         return new self();
     }
+
+    /**
+     * Returns options for an automatic reconnect attempt.
+     *
+     * Automatic reconnects always use Clean Start 0 so that a non-expired session can be
+     * resumed and pending state can be replayed. If the broker overrode the session expiry
+     * interval in its CONNACK, that negotiated value is preserved for the reconnect attempt.
+     */
+    public function forReconnect(?int $negotiatedSessionExpiryInterval = null): self
+    {
+        return new self(
+            false,
+            $negotiatedSessionExpiryInterval ?? $this->sessionExpiryInterval,
+            $this->receiveMaximum,
+            $this->maximumPacketSize,
+            $this->topicAliasMaximum,
+            $this->requestResponseInformation,
+            $this->requestProblemInformation,
+            $this->userProperties,
+            $this->authenticationMethod,
+            $this->authenticationData,
+            $this->will
+        );
+    }
 }

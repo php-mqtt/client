@@ -14,6 +14,7 @@ use PhpMqtt\Client\Protocol\ProtocolDriver;
 use PhpMqtt\Client\Protocol\Session;
 use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\Runtime\ClientRuntime;
+use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;
 
 /**
@@ -50,6 +51,12 @@ final class FakeProtocolDriver implements ProtocolDriver
     public int $loopOnceCalls = 0;
 
     public bool $disconnectCalled = false;
+
+    public mixed $authenticationHandler = null;
+
+    public bool $reauthenticateCalled = false;
+
+    public ?ServerDisconnect $lastServerDisconnect = null;
 
     public function connect(
         ClientRuntime $runtime,
@@ -118,5 +125,22 @@ final class FakeProtocolDriver implements ProtocolDriver
     ): void {
         $this->calls[] = 'loopOnce';
         $this->loopOnceCalls++;
+    }
+
+    public function setAuthenticationHandler(?callable $handler): void
+    {
+        $this->calls[]              = 'setAuthenticationHandler';
+        $this->authenticationHandler = $handler;
+    }
+
+    public function reauthenticate(Session $session, ClientRuntime $runtime): void
+    {
+        $this->calls[]                 = 'reauthenticate';
+        $this->reauthenticateCalled    = true;
+    }
+
+    public function getLastServerDisconnect(): ?ServerDisconnect
+    {
+        return $this->lastServerDisconnect;
     }
 }

@@ -55,4 +55,22 @@ final class WillOptions
 
         self::validateUserProperties($this->userProperties);
     }
+
+    /**
+     * Returns the will delay interval which is effective for the given session expiry interval.
+     *
+     * MQTT 5.0 ignores the Will Delay Interval when the Session Expiry Interval is zero and
+     * publishes a delayed will at the latest when the session expires. The broker enforces
+     * this; the helper makes the interaction explicit for callers.
+     */
+    public function getEffectiveWillDelayInterval(int $sessionExpiryInterval): int
+    {
+        self::validateRange('session expiry interval', $sessionExpiryInterval, 0, 4_294_967_295);
+
+        if ($sessionExpiryInterval === 0) {
+            return 0;
+        }
+
+        return min($this->willDelayInterval, $sessionExpiryInterval);
+    }
 }

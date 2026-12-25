@@ -8,7 +8,7 @@ use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\DisconnectOptions;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
-use PhpMqtt\Client\Exceptions\NotImplementedException;
+use PhpMqtt\Client\Exceptions\EnhancedAuthenticationException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
@@ -482,9 +482,13 @@ class Mqtt5ConnectionTest extends TestCase
             new Mqtt5ConnectionOptions(cleanStart: true, authenticationMethod: 'SCRAM-SHA-1')
         );
 
-        $this->expectException(NotImplementedException::class);
+        $this->expectException(EnhancedAuthenticationException::class);
 
-        $client->connect($settings);
+        try {
+            $client->connect($settings);
+        } finally {
+            $this->assertFalse($client->isConnected());
+        }
     }
 
     public function testUnexpectedPacketDuringHandshakeIsProtocolViolation(): void
@@ -547,7 +551,11 @@ class Mqtt5ConnectionTest extends TestCase
         $peer = new ScriptedPeer();
         $client = $this->createClient($peer, 'disconnect-options-client');
         $settings = (new ConnectionSettings())->setMqtt5Options(
-            new Mqtt5ConnectionOptions(cleanStart: true, sessionExpiryInterval: 120)
+            new Mqtt5ConnectionOptions(
+                cleanStart: true,
+                sessionExpiryInterval: 120,
+                will: new WillOptions('clients/disconnect-options/offline', 'offline')
+            )
         );
         $client->connect($settings);
 

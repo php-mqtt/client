@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
+use PhpMqtt\Client\AuthenticationChallenge;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\DisconnectOptions;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
@@ -13,6 +14,7 @@ use PhpMqtt\Client\PayloadFormatIndicator;
 use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\RetainHandling;
+use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;
 use PhpMqtt\Client\SubscriptionOptions;
 use PhpMqtt\Client\UserProperty;
@@ -295,6 +297,60 @@ class OptionsTest extends TestCase
         new WillOptions('clients/offline', 'offline', willDelayInterval: -1);
     }
 
+    public function testWillOptionsEffectiveDelayHonorsSessionExpiry(): void
+    {
+        $will = new WillOptions('clients/offline', 'offline', willDelayInterval: 30);
+
+        $this->assertSame(0, $will->getEffectiveWillDelayInterval(0));
+        $this->assertSame(10, $will->getEffectiveWillDelayInterval(10));
+        $this->assertSame(30, $will->getEffectiveWillDelayInterval(30));
+        $this->assertSame(30, $will->getEffectiveWillDelayInterval(120));
+    }
+
+    public function testWillOptionsEffectiveDelayRejectsInvalidSessionExpiry(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        (new WillOptions('clients/offline', 'offline'))->getEffectiveWillDelayInterval(-1);
+    }
+
+    public function testMqtt5ConnectionOptionsForReconnectDisablesCleanStartAndPreservesSessionExpiry(): void
+    {
+        $will    = new WillOptions('clients/offline', 'offline', willDelayInterval: 15);
+        $options = new Mqtt5ConnectionOptions(
+            true,
+            120,
+            20,
+            1024,
+            10,
+            true,
+            false,
+            [new UserProperty('region', 'eu')],
+            'SCRAM-SHA-1',
+            "\x00\x01auth",
+            $will
+        );
+
+        $resumed = $options->forReconnect();
+
+        $this->assertFalse($resumed->cleanStart);
+        $this->assertSame(120, $resumed->sessionExpiryInterval);
+        $this->assertSame(20, $resumed->receiveMaximum);
+        $this->assertSame(1024, $resumed->maximumPacketSize);
+        $this->assertSame(10, $resumed->topicAliasMaximum);
+        $this->assertTrue($resumed->requestResponseInformation);
+        $this->assertFalse($resumed->requestProblemInformation);
+        $this->assertSame($options->userProperties, $resumed->userProperties);
+        $this->assertSame('SCRAM-SHA-1', $resumed->authenticationMethod);
+        $this->assertSame("\x00\x01auth", $resumed->authenticationData);
+        $this->assertSame($will, $resumed->will);
+
+        $negotiated = $options->forReconnect(300);
+
+        $this->assertFalse($negotiated->cleanStart);
+        $this->assertSame(300, $negotiated->sessionExpiryInterval);
+    }
+
     public function testMqtt5ConnectionOptionsDefaults(): void
     {
         $options = new Mqtt5ConnectionOptions();
@@ -449,6 +505,13 @@ class OptionsTest extends TestCase
         new DisconnectOptions(ReasonCode::GRANTED_QOS_1);
     }
 
+    public function testDisconnectOptionsRejectServerOnlyReasonCode(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new DisconnectOptions(ReasonCode::USE_ANOTHER_SERVER);
+    }
+
     public function testDisconnectOptionsRejectInvalidSessionExpiry(): void
     {
         $this->expectException(\InvalidArgumentException::class);
@@ -461,5 +524,58 @@ class OptionsTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
 
         new DisconnectOptions(reasonString: "reason\0");
+    }
+
+    public function testServerDisconnectValueObjectExposesPropertiesAndRedirection(): void
+    {
+        $property = new UserProperty('region', 'eu');
+        $disconnect = new ServerDisconnect(
+            ReasonCode::USE_ANOTHER_SERVER,
+            60,
+            'use another server',
+            [$property],
+            'other.example:1883'
+        );
+
+        $this->assertSame(ReasonCode::USE_ANOTHER_SERVER, $disconnect->reasonCode);
+        $this->assertSame(60, $disconnect->sessionExpiryInterval);
+        $this->assertSame('use another server', $disconnect->reasonString);
+        $this->assertSame('other.example:1883', $disconnect->serverReference);
+        $this->assertTrue($disconnect->isRedirection());
+        $this->assertSame([$property], $disconnect->userProperties);
+
+        $this->assertFalse((new ServerDisconnect(ReasonCode::SERVER_SHUTTING_DOWN))->isRedirection());
+    }
+
+    public function testServerDisconnectRejectsClientOnlyReasonCode(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new ServerDisconnect(ReasonCode::DISCONNECT_WITH_WILL_MESSAGE);
+    }
+
+    public function testAuthenticationChallengeCarriesBinaryDataAndValidatesFields(): void
+    {
+        $challenge = new AuthenticationChallenge(
+            'SCRAM-SHA-1',
+            "\xFFchallenge\x00",
+            ReasonCode::CONTINUE_AUTHENTICATION,
+            false,
+            2,
+            'continue',
+            [new UserProperty('round', '2')]
+        );
+
+        $this->assertSame('SCRAM-SHA-1', $challenge->authenticationMethod);
+        $this->assertSame("\xFFchallenge\x00", $challenge->authenticationData);
+        $this->assertSame(ReasonCode::CONTINUE_AUTHENTICATION, $challenge->reasonCode);
+        $this->assertFalse($challenge->reauthentication);
+        $this->assertSame(2, $challenge->round);
+        $this->assertSame('continue', $challenge->reasonString);
+        $this->assertCount(1, $challenge->userProperties);
+
+        $this->expectException(\InvalidArgumentException::class);
+
+        new AuthenticationChallenge('SCRAM-SHA-1', reasonCode: ReasonCode::SUCCESS);
     }
 }

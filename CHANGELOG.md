@@ -69,6 +69,22 @@
   Overlapping filters fan out once per matching local subscription per PUBLISH and the message-received hook
   runs once per PUBLISH. Corrected the SUBSCRIBE subscription options byte layout to match MQTT 5.0 (No Local
   bit 2, Retain As Published bit 3, Retain Handling bits 4-5).
+- Hardened the MQTT 5 connection lifecycle and security behavior: client DISCONNECT options are validated
+  against client-only reason codes and `DISCONNECT_WITH_WILL_MESSAGE` requires a configured will; broker
+  DISCONNECT packets expose reason code, session expiry interval, reason string, user properties and server
+  reference through `ServerDisconnect`, `Mqtt5Client::getLastServerDisconnect()` and
+  `registerServerDisconnectEventHandler()`, and close the transport. Enhanced authentication and
+  re-authentication use a bounded (8 rounds) `AuthenticationChallenge` handler with binary authentication
+  data, explicit method/round validation and failure semantics (`EnhancedAuthenticationException`);
+  re-authentication is available through `Mqtt5Client::reauthenticate()`. Will properties and will delay
+  interactions with session expiry, normal disconnect and reconnect are implemented and documented, and
+  binary will payloads are never UTF-8 validated. Automatic reconnects use Clean Start 0, preserve a
+  negotiated session expiry override, replay pending state, restore local subscriptions when the broker
+  reports `sessionPresent = false`, and never follow server references: `USE_ANOTHER_SERVER`/`SERVER_MOVED`
+  and CONNACK server references are exposed and logged as unsupported automatic redirection. Malformed and
+  protocol-violating broker packets close the connection before the violation is rethrown. Raw packet bytes
+  (including passwords, will payloads and AUTH data) are no longer written to logs; the runtime logs byte
+  counts only.
 
 ### Testing
 
@@ -82,6 +98,11 @@
   in both directions (including early Remaining-Length rejection), topic alias lifecycle including
   reconnect resets, and message expiry for queued, replayed and pending inbound messages, plus Mosquitto
   integration coverage for topic aliases, receive-maximum bursts, message expiry and outbound packet limits.
+- Added deterministic fake-peer tests for client/server DISCONNECT options and properties, protocol
+  violation handling, multi-round binary AUTH handshakes and re-authentication (including bounded rounds,
+  handler failures and log redaction), binary will payloads, will delay interactions, reconnect Clean Start
+  and negotiated session expiry policy, session loss subscription restoration and server reference
+  non-redirection, plus Mosquitto integration tests for delayed wills and reconnect cancellation.
 - Added MQTT 5 broker feature tests against Mosquitto 2.x and split test suite selection into `Unit`,
   `Feature` (MQTT 3) and `Mqtt5Feature` (MQTT 5) so MQTT 5 coverage is selected explicitly instead of
   being skipped. Updated the GitHub Actions matrix to run MQTT 3 suites on Mosquitto 1.6 and 2.1 and the
