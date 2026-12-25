@@ -51,6 +51,8 @@ class MqttClient implements ClientContract
     private ?float $pingResponseExpectedUntil = null;
     private MessageProcessor $messageProcessor;
     private Repository $repository;
+    private ?\Closure $manualAcknowledgementHandler = null;
+    private bool $acknowledging                     = false;
     private LoggerInterface $logger;
     private bool $interrupted  = false;
     private int $bytesReceived = 0;
@@ -635,6 +637,10 @@ class MqttClient implements ClientContract
      */
     public function loopOnce(float $loopStartedAt, bool $allowSleep = false, int $sleepMicroseconds = 100000): void
     {
+        if ($this->acknowledging) {
+            throw new MqttClientException('Cannot run the loop inside a manual acknowledgement handler.');
+        }
+
         $elapsedTime = microtime(true) - $loopStartedAt;
         $this->runLoopEventHandlers($elapsedTime);
 
@@ -699,6 +705,50 @@ class MqttClient implements ClientContract
     }
 
     /**
+     * Run a synchronous handler before acknowledging incoming QoS 1 messages.
+     * Pass null to restore automatic acknowledgement.
+     *
+     * @param null|\Closure(string, string, bool, \Closure): void $handler
+     */
+    public function setManualAcknowledgementHandler(?\Closure $handler): void
+    {
+        $this->manualAcknowledgementHandler = $handler;
+    }
+
+    private function acknowledgeQoS1(Message $message): void
+    {
+        if ($this->manualAcknowledgementHandler === null) {
+            $this->sendPublishAcknowledgement($message->getMessageId());
+            return;
+        }
+
+        $socket       = $this->socket;
+        $acknowledged = false;
+        $ack          = static function () use (&$acknowledged): void {
+            $acknowledged = true;
+        };
+
+        $this->acknowledging = true;
+        try {
+            ($this->manualAcknowledgementHandler)($message->getTopic(), $message->getContent(), $message->getRetained(), $ack);
+
+            if (!$acknowledged || $socket !== $this->socket) {
+                throw new MqttClientException('QoS 1 delivery was not acknowledged on the original connection.');
+            }
+
+            // Do not retry an acknowledgement on a different connection.
+            $this->writeToSocket($this->messageProcessor->buildPublishAcknowledgementMessage($message->getMessageId()));
+        } catch (\Throwable $e) {
+            // Stop before a later PUBLISH can be acknowledged out of order.
+            $this->buffer = '';
+            $this->closeSocket();
+            throw $e;
+        } finally {
+            $this->acknowledging = false;
+        }
+    }
+
+    /**
      * Handles the given message according to its contents.
      *
      * @throws DataTransferException
@@ -710,7 +760,7 @@ class MqttClient implements ClientContract
         if ($message->getType()->equals(MessageType::PUBLISH())) {
             if ($message->getQualityOfService() === self::QOS_AT_LEAST_ONCE) {
                 // QoS 1.
-                $this->sendPublishAcknowledgement($message->getMessageId());
+                $this->acknowledgeQoS1($message);
             }
 
             if ($message->getQualityOfService() === self::QOS_EXACTLY_ONCE) {

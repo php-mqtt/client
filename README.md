@@ -104,6 +104,28 @@ $mqtt->loop(true);
 $mqtt->disconnect();
 ```
 
+### Manual acknowledgement for incoming QoS 1
+
+By default the client sends PUBACK before invoking subscription callbacks.
+Use a synchronous handler when a message must reach durable storage first.
+
+    $mqtt->setManualAcknowledgementHandler(function (string $topic, string $payload, bool $retained, Closure $ack) use ($inbox) {
+        $inbox->store($topic, $payload);
+        $ack();
+    });
+
+The handler runs once per incoming QoS 1 PUBLISH across all subscriptions.
+Calling $ack() marks the message as accepted. The client sends one PUBACK
+after the handler returns successfully, then invokes normal subscribers.
+Run critical work inside the handler. Keep it short and do not re-enter
+the loop or change connections. Pass null to restore automatic acknowledgement.
+
+If the handler throws or returns without acknowledging, the client closes
+the connection and throws. This can trigger the last will. Reconnect with
+a stable client ID and a persistent broker session for redelivery. A lost
+PUBACK can lead to duplicates, so store a unique application event ID.
+QoS 0 and QoS 2 are unchanged.
+
 ### Client Settings
 
 As shown in the examples above, the `MqttClient` takes the server, port and client id as first, second and third parameter.
