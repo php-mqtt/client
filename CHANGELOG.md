@@ -10,6 +10,25 @@
   (`MQTT_3_1` or `MQTT_3_1_1`) instead of the string constants `MqttClient::MQTT_3_1` / `MqttClient::MQTT_3_1_1`.
   Passing strings is no longer supported and results in a `TypeError`.
 - The minimum PHP version is now `8.1` to support native enums.
+- `\PhpMqtt\Client\MessageType` is now a native backed enum and the `myclabs/php-enum` dependency has been
+  removed. Use enum cases such as `MessageType::PUBLISH` and strict comparisons (`===`) instead of
+  `MessageType::PUBLISH()` and `equals()`. The enum now also covers all MQTT control packet types used by
+  MQTT 5.
+- MQTT 5 connection options are composed into `ConnectionSettings` via `setMqtt5Options()` /
+  `getMqtt5Options()`. Passing MQTT 5 options to the MQTT 3 client is rejected as invalid configuration.
+
+### Additions (MQTT 5 public API foundation, no packet behavior yet)
+
+- Added the `Mqtt5Client` skeleton implementing `Contracts\Client` together with the distinct
+  `Mqtt5ProtocolVersion` enum (`MQTT_5_0`). MQTT 3 and MQTT 5 keep separate version enums.
+- Added immutable, typed MQTT 5 value objects and options: `PublishOptions`, `PublishProperties`,
+  `SubscribeOptions`, `SubscriptionOptions`, `Mqtt5ConnectionOptions`, `WillOptions`, `DisconnectOptions`,
+  `ReceivedMessage`, `MessageContext`, `ConnectionInfo`, `AcknowledgementResult`, `AcknowledgementHandle`,
+  `UserProperty`, `PayloadFormatIndicator`, `RetainHandling` and `ReasonCode`.
+- Added internal protocol seams for subsequent implementation tasks: `Protocol\Packet`, `Protocol\PacketCodec`,
+  `Protocol\ProtocolDriver` and `Protocol\Session`, plus fake packet/codec/driver/session doubles in the test suite.
+- Added unit tests covering option defaults and validation, enum coverage, message/context value objects,
+  acknowledgement completion handles, client contract delegation and protocol seam fakes.
 
 ### Internal Changes
 

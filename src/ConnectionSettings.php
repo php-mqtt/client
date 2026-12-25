@@ -38,6 +38,7 @@ class ConnectionSettings
     private ?string $tlsClientCertificateKeyFile       = null;
     private ?string $tlsClientCertificateKeyPassphrase = null;
     private ?string $tlsAlpn                           = null;
+    private ?Mqtt5ConnectionOptions $mqtt5Options      = null;
 
     /**
      * The username used for authentication when connecting to the broker.
@@ -551,5 +552,29 @@ class ConnectionSettings
     public function getTlsAlpn(): ?string
     {
         return $this->tlsAlpn;
+    }
+
+    /**
+     * The MQTT 5 specific connection options used when connecting with the MQTT 5 client.
+     *
+     * Passing MQTT 5 options to the MQTT 3 client is rejected as invalid configuration.
+     *
+     * @return ConnectionSettings A copy of the original object with the new setting applied.
+     */
+    public function setMqtt5Options(?Mqtt5ConnectionOptions $mqtt5Options): ConnectionSettings
+    {
+        $copy = clone $this;
+
+        $copy->mqtt5Options = $mqtt5Options;
+
+        return $copy;
+    }
+
+    /**
+     * Returns the MQTT 5 specific connection options, if configured.
+     */
+    public function getMqtt5Options(): ?Mqtt5ConnectionOptions
+    {
+        return $this->mqtt5Options;
     }
 }

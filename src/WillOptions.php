@@ -1,0 +1,58 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhpMqtt\Client;
+
+use PhpMqtt\Client\Concerns\ValidatesMqtt5Options;
+
+/**
+ * Immutable options describing the MQTT 5 will message of a client.
+ *
+ * Will properties are kept separate from regular connection properties, as MQTT 5
+ * encodes them in the Will Properties section of the CONNECT packet.
+ *
+ * @package PhpMqtt\Client
+ */
+final class WillOptions
+{
+    use ValidatesMqtt5Options;
+
+    /**
+     * Creates new will options.
+     *
+     * @param UserProperty[] $userProperties
+     */
+    public function __construct(
+        public readonly string $topic,
+        public readonly string $payload,
+        public readonly int $qualityOfService = 0,
+        public readonly bool $retain = false,
+        public readonly int $willDelayInterval = 0,
+        public readonly ?PayloadFormatIndicator $payloadFormatIndicator = null,
+        public readonly ?int $messageExpiryInterval = null,
+        public readonly ?string $contentType = null,
+        public readonly ?string $responseTopic = null,
+        public readonly ?string $correlationData = null,
+        public readonly array $userProperties = [],
+    )
+    {
+        self::validateTopicName('will topic', $this->topic);
+        self::validateRange('will quality of service', $this->qualityOfService, 0, 2);
+        self::validateRange('will delay interval', $this->willDelayInterval, 0, 4_294_967_295);
+
+        if ($this->messageExpiryInterval !== null) {
+            self::validateRange('will message expiry interval', $this->messageExpiryInterval, 0, 4_294_967_295);
+        }
+
+        if ($this->contentType !== null) {
+            self::validateMqttString('will content type', $this->contentType);
+        }
+
+        if ($this->responseTopic !== null) {
+            self::validateTopicName('will response topic', $this->responseTopic);
+        }
+
+        self::validateUserProperties($this->userProperties);
+    }
+}

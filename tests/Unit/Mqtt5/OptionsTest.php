@@ -1,0 +1,465 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Unit\Mqtt5;
+
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\DisconnectOptions;
+use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
+use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\PayloadFormatIndicator;
+use PhpMqtt\Client\PublishOptions;
+use PhpMqtt\Client\ReasonCode;
+use PhpMqtt\Client\RetainHandling;
+use PhpMqtt\Client\SubscribeOptions;
+use PhpMqtt\Client\SubscriptionOptions;
+use PhpMqtt\Client\UserProperty;
+use PhpMqtt\Client\WillOptions;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Tests defaults and validation of the MQTT 5 options value objects.
+ *
+ * @package Tests\Unit\Mqtt5
+ */
+class OptionsTest extends TestCase
+{
+    public function testUserPropertyStoresNameAndValue(): void
+    {
+        $property = new UserProperty('trace-id', 'abc-123');
+
+        $this->assertSame('trace-id', $property->name);
+        $this->assertSame('abc-123', $property->value);
+    }
+
+    public function testUserPropertyRejectsNulCharacters(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new UserProperty("name\0", 'value');
+    }
+
+    public function testUserPropertyRejectsNulCharactersInValue(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new UserProperty('name', "value\0");
+    }
+
+    public function testPublishOptionsDefaults(): void
+    {
+        $options = new PublishOptions();
+
+        $this->assertNull($options->payloadFormatIndicator);
+        $this->assertNull($options->messageExpiryInterval);
+        $this->assertNull($options->contentType);
+        $this->assertNull($options->responseTopic);
+        $this->assertNull($options->correlationData);
+        $this->assertSame([], $options->userProperties);
+        $this->assertNull($options->topicAlias);
+        $this->assertEquals($options, PublishOptions::none());
+    }
+
+    public function testPublishOptionsAcceptAllProperties(): void
+    {
+        $property = new UserProperty('key', 'value');
+        $options  = new PublishOptions(
+            PayloadFormatIndicator::UTF8,
+            30,
+            'application/json',
+            'responses/topic',
+            "\x01\x02binary",
+            [$property],
+            7
+        );
+
+        $this->assertSame(PayloadFormatIndicator::UTF8, $options->payloadFormatIndicator);
+        $this->assertSame(30, $options->messageExpiryInterval);
+        $this->assertSame('application/json', $options->contentType);
+        $this->assertSame('responses/topic', $options->responseTopic);
+        $this->assertSame("\x01\x02binary", $options->correlationData);
+        $this->assertSame([$property], $options->userProperties);
+        $this->assertSame(7, $options->topicAlias);
+    }
+
+    public function testPublishOptionsRejectInvalidMessageExpiry(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new PublishOptions(messageExpiryInterval: -1);
+    }
+
+    public function testPublishOptionsRejectTooLargeMessageExpiry(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new PublishOptions(messageExpiryInterval: 4_294_967_296);
+    }
+
+    public function testPublishOptionsRejectInvalidTopicAlias(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new PublishOptions(topicAlias: 0);
+    }
+
+    public function testPublishOptionsRejectTooLargeTopicAlias(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new PublishOptions(topicAlias: 65536);
+    }
+
+    public function testPublishOptionsRejectWildcardResponseTopic(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new PublishOptions(responseTopic: 'responses/+');
+    }
+
+    public function testPublishOptionsRejectInvalidUserPropertyEntry(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new PublishOptions(userProperties: [['key', 'value']]);
+    }
+
+    public function testSubscriptionOptionsDefaults(): void
+    {
+        $options = new SubscriptionOptions('events/+/temperature');
+
+        $this->assertSame('events/+/temperature', $options->topicFilter);
+        $this->assertSame(0, $options->qualityOfService);
+        $this->assertFalse($options->noLocal);
+        $this->assertFalse($options->retainAsPublished);
+        $this->assertSame(RetainHandling::SEND_ALWAYS, $options->retainHandling);
+        $this->assertNull($options->subscriptionIdentifier);
+        $this->assertSame([], $options->userProperties);
+        $this->assertNull($options->callback);
+    }
+
+    public function testSubscriptionOptionsAcceptAllOptions(): void
+    {
+        $property = new UserProperty('team', 'core');
+        $called   = false;
+        $callback = function () use (&$called): void {
+            $called = true;
+        };
+
+        $options = new SubscriptionOptions(
+            'events/#',
+            2,
+            true,
+            true,
+            RetainHandling::DO_NOT_SEND,
+            42,
+            [$property],
+            $callback
+        );
+
+        $this->assertSame(2, $options->qualityOfService);
+        $this->assertTrue($options->noLocal);
+        $this->assertTrue($options->retainAsPublished);
+        $this->assertSame(RetainHandling::DO_NOT_SEND, $options->retainHandling);
+        $this->assertSame(42, $options->subscriptionIdentifier);
+        $this->assertSame([$property], $options->userProperties);
+        $this->assertInstanceOf(\Closure::class, $options->callback);
+
+        $options->callback->__invoke();
+
+        $this->assertTrue($called);
+    }
+
+    public function testSubscriptionOptionsRejectInvalidQos(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new SubscriptionOptions('events/#', 3);
+    }
+
+    public function testSubscriptionOptionsRejectInvalidSubscriptionIdentifier(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new SubscriptionOptions('events/#', subscriptionIdentifier: 0);
+    }
+
+    public function testSubscriptionOptionsRejectTooLargeSubscriptionIdentifier(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new SubscriptionOptions('events/#', subscriptionIdentifier: 268_435_456);
+    }
+
+    public function testSubscriptionOptionsRejectEmptyTopicFilter(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new SubscriptionOptions('');
+    }
+
+    public function testSubscriptionOptionsRejectInvalidMultiLevelWildcard(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new SubscriptionOptions('events/#/temperature');
+    }
+
+    public function testSubscriptionOptionsRejectInvalidSingleLevelWildcard(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new SubscriptionOptions('events/temp+');
+    }
+
+    public function testSubscriptionOptionsRejectNoLocalOnSharedSubscription(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new SubscriptionOptions('$share/group/events/#', noLocal: true);
+    }
+
+    public function testSubscribeOptionsWrapSubscriptions(): void
+    {
+        $first  = new SubscriptionOptions('events/a');
+        $second = new SubscriptionOptions('events/b', 1);
+
+        $options = new SubscribeOptions([$first, $second]);
+
+        $this->assertSame([$first, $second], $options->subscriptions);
+        $this->assertSame(2, $options->count());
+        $this->assertSame([$first], SubscribeOptions::single($first)->subscriptions);
+    }
+
+    public function testSubscribeOptionsReindexSubscriptions(): void
+    {
+        $first  = new SubscriptionOptions('events/a');
+        $second = new SubscriptionOptions('events/b');
+
+        $options = new SubscribeOptions([5 => $first, 9 => $second]);
+
+        $this->assertSame([$first, $second], $options->subscriptions);
+    }
+
+    public function testSubscribeOptionsRequireAtLeastOneSubscription(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new SubscribeOptions([]);
+    }
+
+    public function testSubscribeOptionsRejectInvalidEntries(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new SubscribeOptions(['events/#']);
+    }
+
+    public function testWillOptionsDefaults(): void
+    {
+        $options = new WillOptions('clients/offline', 'offline');
+
+        $this->assertSame('clients/offline', $options->topic);
+        $this->assertSame('offline', $options->payload);
+        $this->assertSame(0, $options->qualityOfService);
+        $this->assertFalse($options->retain);
+        $this->assertSame(0, $options->willDelayInterval);
+        $this->assertNull($options->payloadFormatIndicator);
+        $this->assertNull($options->messageExpiryInterval);
+        $this->assertNull($options->contentType);
+        $this->assertNull($options->responseTopic);
+        $this->assertNull($options->correlationData);
+        $this->assertSame([], $options->userProperties);
+    }
+
+    public function testWillOptionsValidateTopicAndRanges(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new WillOptions('clients/+/offline', 'offline');
+    }
+
+    public function testWillOptionsRejectInvalidQos(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new WillOptions('clients/offline', 'offline', qualityOfService: 3);
+    }
+
+    public function testWillOptionsRejectInvalidWillDelay(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new WillOptions('clients/offline', 'offline', willDelayInterval: -1);
+    }
+
+    public function testMqtt5ConnectionOptionsDefaults(): void
+    {
+        $options = new Mqtt5ConnectionOptions();
+
+        $this->assertFalse($options->cleanStart);
+        $this->assertSame(0, $options->sessionExpiryInterval);
+        $this->assertSame(65535, $options->receiveMaximum);
+        $this->assertSame(268_435_455, $options->maximumPacketSize);
+        $this->assertSame(0, $options->topicAliasMaximum);
+        $this->assertFalse($options->requestResponseInformation);
+        $this->assertTrue($options->requestProblemInformation);
+        $this->assertSame([], $options->userProperties);
+        $this->assertNull($options->authenticationMethod);
+        $this->assertNull($options->authenticationData);
+        $this->assertNull($options->will);
+        $this->assertEquals($options, Mqtt5ConnectionOptions::defaults());
+    }
+
+    public function testMqtt5ConnectionOptionsAcceptAllOptions(): void
+    {
+        $will = new WillOptions('clients/offline', 'offline');
+        $prop = new UserProperty('region', 'eu');
+
+        $options = new Mqtt5ConnectionOptions(
+            true,
+            3600,
+            20,
+            1024,
+            10,
+            true,
+            false,
+            [$prop],
+            'SCRAM-SHA-1',
+            "\x00\x01auth",
+            $will
+        );
+
+        $this->assertTrue($options->cleanStart);
+        $this->assertSame(3600, $options->sessionExpiryInterval);
+        $this->assertSame(20, $options->receiveMaximum);
+        $this->assertSame(1024, $options->maximumPacketSize);
+        $this->assertSame(10, $options->topicAliasMaximum);
+        $this->assertTrue($options->requestResponseInformation);
+        $this->assertFalse($options->requestProblemInformation);
+        $this->assertSame([$prop], $options->userProperties);
+        $this->assertSame('SCRAM-SHA-1', $options->authenticationMethod);
+        $this->assertSame("\x00\x01auth", $options->authenticationData);
+        $this->assertSame($will, $options->will);
+    }
+
+    public function testMqtt5ConnectionOptionsRejectZeroReceiveMaximum(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new Mqtt5ConnectionOptions(receiveMaximum: 0);
+    }
+
+    public function testMqtt5ConnectionOptionsRejectTooLargeReceiveMaximum(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new Mqtt5ConnectionOptions(receiveMaximum: 65536);
+    }
+
+    public function testMqtt5ConnectionOptionsRejectTooLargeMaximumPacketSize(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new Mqtt5ConnectionOptions(maximumPacketSize: 268_435_456);
+    }
+
+    public function testMqtt5ConnectionOptionsRejectTooLargeTopicAliasMaximum(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new Mqtt5ConnectionOptions(topicAliasMaximum: 65536);
+    }
+
+    public function testMqtt5ConnectionOptionsRejectTooLargeSessionExpiry(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new Mqtt5ConnectionOptions(sessionExpiryInterval: 4_294_967_296);
+    }
+
+    public function testMqtt5ConnectionOptionsRejectAuthDataWithoutMethod(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new Mqtt5ConnectionOptions(authenticationData: 'data');
+    }
+
+    public function testMqtt5ConnectionOptionsRejectEmptyAuthenticationMethod(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new Mqtt5ConnectionOptions(authenticationMethod: '');
+    }
+
+    public function testConnectionSettingsComposeMqtt5OptionsImmutably(): void
+    {
+        $options  = new Mqtt5ConnectionOptions(cleanStart: true);
+        $settings = new ConnectionSettings();
+        $updated  = $settings->setMqtt5Options($options);
+
+        $this->assertNotSame($settings, $updated);
+        $this->assertNull($settings->getMqtt5Options());
+        $this->assertSame($options, $updated->getMqtt5Options());
+        $this->assertNull($updated->setMqtt5Options(null)->getMqtt5Options());
+    }
+
+    public function testMqtt3ClientRejectsMqtt5ConnectionOptions(): void
+    {
+        $client = new Mqtt3Client('localhost', 1883, 'test-client');
+        $settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions());
+
+        $this->expectException(ConfigurationInvalidException::class);
+
+        $client->connect($settings);
+    }
+
+    public function testDisconnectOptionsDefaults(): void
+    {
+        $options = new DisconnectOptions();
+
+        $this->assertSame(ReasonCode::SUCCESS, $options->reasonCode);
+        $this->assertNull($options->sessionExpiryInterval);
+        $this->assertNull($options->reasonString);
+        $this->assertSame([], $options->userProperties);
+    }
+
+    public function testDisconnectOptionsAcceptAllOptions(): void
+    {
+        $property = new UserProperty('reason', 'maintenance');
+        $options  = new DisconnectOptions(
+            ReasonCode::DISCONNECT_WITH_WILL_MESSAGE,
+            60,
+            'shutting down',
+            [$property]
+        );
+
+        $this->assertSame(ReasonCode::DISCONNECT_WITH_WILL_MESSAGE, $options->reasonCode);
+        $this->assertSame(60, $options->sessionExpiryInterval);
+        $this->assertSame('shutting down', $options->reasonString);
+        $this->assertSame([$property], $options->userProperties);
+    }
+
+    public function testDisconnectOptionsRejectNonDisconnectReasonCode(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new DisconnectOptions(ReasonCode::GRANTED_QOS_1);
+    }
+
+    public function testDisconnectOptionsRejectInvalidSessionExpiry(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new DisconnectOptions(sessionExpiryInterval: -1);
+    }
+
+    public function testDisconnectOptionsRejectNulReasonString(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new DisconnectOptions(reasonString: "reason\0");
+    }
+}

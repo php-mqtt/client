@@ -1,0 +1,476 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PhpMqtt\Client;
+
+use PhpMqtt\Client\Concerns\GeneratesRandomClientIds;
+use PhpMqtt\Client\Concerns\OffersHooks;
+use PhpMqtt\Client\Concerns\ValidatesConfiguration;
+use PhpMqtt\Client\Concerns\ValidatesMqtt5Options;
+use PhpMqtt\Client\Contracts\Client as ClientContract;
+use PhpMqtt\Client\Contracts\Clock;
+use PhpMqtt\Client\Contracts\Repository;
+use PhpMqtt\Client\Contracts\Transport;
+use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
+use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
+use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
+use PhpMqtt\Client\Exceptions\DataTransferException;
+use PhpMqtt\Client\Exceptions\InvalidMessageException;
+use PhpMqtt\Client\Exceptions\MqttClientException;
+use PhpMqtt\Client\Exceptions\NotImplementedException;
+use PhpMqtt\Client\Exceptions\ProtocolViolationException;
+use PhpMqtt\Client\Protocol\ProtocolDriver;
+use PhpMqtt\Client\Protocol\Session;
+use PhpMqtt\Client\Repositories\MemoryRepository;
+use PhpMqtt\Client\Runtime\ClientRuntime;
+use PhpMqtt\Client\Runtime\SystemClock;
+use PhpMqtt\Client\Transport\StreamTransport;
+use Psr\Log\LoggerInterface;
+
+/**
+ * An MQTT 5 client implementing protocol version 5.0.
+ *
+ * The public API, value objects and protocol/transport seams are frozen. The protocol
+ * state machine is delegated to an injected {@see ProtocolDriver}; until a driver is
+ * provided, operations requiring MQTT 5 packet behavior throw a {@see NotImplementedException}.
+ *
+ * Protocol-neutral behavior such as transport handling, buffers, timers, hooks and
+ * reconnect scheduling is provided by {@see ClientRuntime}.
+ *
+ * @package PhpMqtt\Client
+ */
+class Mqtt5Client implements ClientContract
+{
+    use GeneratesRandomClientIds;
+    use OffersHooks;
+    use ValidatesConfiguration;
+    use ValidatesMqtt5Options;
+
+    public const QOS_AT_MOST_ONCE        = 0;
+    public const QOS_AT_LEAST_ONCE       = 1;
+    public const QOS_EXACTLY_ONCE        = 2;
+    public const SOCKET_READ_BUFFER_SIZE = ClientRuntime::SOCKET_READ_BUFFER_SIZE;
+
+    private string $clientId;
+    private Mqtt5ProtocolVersion $protocol;
+    private Repository $repository;
+    private LoggerInterface $logger;
+    private ClientRuntime $runtime;
+    private ?ProtocolDriver $driver;
+    private ?Session $session = null;
+
+    /**
+     * Constructs a new MQTT 5 client which subsequently supports publishing and subscribing.
+     *
+     * Notes:
+     *   - If no client id is given, a random one is generated.
+     *   - If no repository is given, an in-memory repository is created for you.
+     *   - If no logger is given, log messages are dropped. Any PSR-3 logger will work.
+     *   - A custom transport, clock and protocol driver can be injected for deterministic tests.
+     */
+    public function __construct(
+        private string $host,
+        private int $port = 1883,
+        ?string $clientId = null,
+        Mqtt5ProtocolVersion $protocol = Mqtt5ProtocolVersion::MQTT_5_0,
+        ?Repository $repository = null,
+        ?LoggerInterface $logger = null,
+        ?Transport $transport = null,
+        ?Clock $clock = null,
+        ?ProtocolDriver $driver = null,
+    )
+    {
+        $this->clientId   = $clientId ?? $this->generateRandomClientId();
+        $this->protocol   = $protocol;
+        $this->repository = $repository ?? new MemoryRepository();
+        $this->logger     = new Logger($this->host, $this->port, $this->clientId, $logger);
+        $this->driver     = $driver;
+
+        $clock     = $clock ?? new SystemClock();
+        $transport = $transport ?? new StreamTransport($this->host, $this->port, $this->logger, $clock);
+
+        $this->runtime = new ClientRuntime($transport, $clock, $this->logger);
+        $this->runtime->setReconnectHandler(function (bool $isAutoReconnect): void {
+            $this->connectInternal($isAutoReconnect);
+        });
+    }
+
+    /**
+     * Returns the shared client runtime.
+     */
+    protected function getRuntime(): ClientRuntime
+    {
+        return $this->runtime;
+    }
+
+    /**
+     * Returns the MQTT 5 protocol version used by this client.
+     */
+    public function getProtocolVersion(): Mqtt5ProtocolVersion
+    {
+        return $this->protocol;
+    }
+
+    /**
+     * Returns the negotiated connection information after a successful CONNACK, if connected.
+     */
+    public function getConnectionInfo(): ?ConnectionInfo
+    {
+        if ($this->session === null) {
+            return null;
+        }
+
+        return $this->session->getConnectionInfo();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function connect(?ConnectionSettings $settings = null, bool $useCleanSession = false): void
+    {
+        if ($this->runtime->isConnected()) {
+            $this->runtime->closeTransport();
+        }
+
+        $this->logger->debug('Connecting to broker.');
+
+        $settings = $settings ?? new ConnectionSettings();
+
+        $this->ensureConnectionSettingsAreValid($settings);
+
+        $options = $settings->getMqtt5Options();
+
+        if ($options === null) {
+            // Only map the legacy clean session flag when no explicit MQTT 5 options were provided.
+            $options = new Mqtt5ConnectionOptions($useCleanSession);
+        }
+
+        $settings = $settings->setMqtt5Options($options);
+
+        $this->runtime->setSettings($settings);
+
+        $this->connectInternal(false);
+    }
+
+    /**
+     * Connect to the MQTT broker using the configured settings.
+     *
+     * @throws ConnectingToBrokerFailedException
+     */
+    protected function connectInternal(bool $isAutoReconnect = false): void
+    {
+        $driver   = $this->getDriver();
+        $runtime  = $this->runtime;
+        $settings = $runtime->getSettings();
+        $options  = $settings->getMqtt5Options() ?? new Mqtt5ConnectionOptions();
+
+        $runtime->openTransport();
+
+        try {
+            $session = $driver->connect($runtime, $this->repository, $settings, $options);
+        } catch (\Throwable $e) {
+            $runtime->closeTransport();
+
+            throw $e;
+        }
+
+        $this->session = $session;
+
+        $runtime->markConnected();
+
+        $this->runConnectedEventHandlers($isAutoReconnect);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function disconnect(): void
+    {
+        $this->disconnectWithOptions();
+    }
+
+    /**
+     * Sends a DISCONNECT packet with the given MQTT 5 options and closes the connection.
+     *
+     * @throws DataTransferException
+     */
+    public function disconnectWithOptions(?DisconnectOptions $options = null): void
+    {
+        $this->ensureConnected();
+
+        $this->getDriver()->disconnect($this->ensureSession(), $this->runtime, $options);
+
+        $this->session?->markDisconnected();
+
+        $this->runtime->shutdownTransport();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function isConnected(): bool
+    {
+        return $this->runtime->isConnected();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function publish(string $topic, string $message, int $qualityOfService = 0, bool $retain = false): void
+    {
+        $this->publishWithOptions($topic, $message, $qualityOfService, $retain);
+    }
+
+    /**
+     * Publishes a message with MQTT 5 publish options and an optional acknowledgement completion callback.
+     *
+     * The returned handle is null for QoS 0 messages, because they are not acknowledged by the broker.
+     *
+     * @param callable(AcknowledgementResult): void|null $onAcknowledged
+     * @throws DataTransferException
+     * @throws ProtocolViolationException
+     */
+    public function publishWithOptions(
+        string $topic,
+        string $message,
+        int $qualityOfService = 0,
+        bool $retain = false,
+        ?PublishOptions $options = null,
+        ?callable $onAcknowledged = null,
+    ): ?AcknowledgementHandle
+    {
+        $this->ensureConnected();
+        self::validateTopicName('topic', $topic);
+        self::validateRange('quality of service', $qualityOfService, 0, 2);
+
+        $handle = $this->getDriver()->publish(
+            $this->ensureSession(),
+            $this->runtime,
+            $topic,
+            $message,
+            $qualityOfService,
+            $retain,
+            $options
+        );
+
+        if ($handle !== null && $onAcknowledged !== null) {
+            $handle->onComplete($onAcknowledged);
+        }
+
+        return $handle;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = self::QOS_AT_MOST_ONCE): void
+    {
+        $options = SubscribeOptions::single(new SubscriptionOptions($topicFilter, $qualityOfService, callback: $callback));
+
+        $this->subscribeWithOptions($options);
+    }
+
+    /**
+     * Subscribes to all topic filters described by the given MQTT 5 subscribe options.
+     *
+     * @param callable(AcknowledgementResult): void|null $onAcknowledged
+     * @throws DataTransferException
+     * @throws ProtocolViolationException
+     */
+    public function subscribeWithOptions(SubscribeOptions $options, ?callable $onAcknowledged = null): ?AcknowledgementHandle
+    {
+        $this->ensureConnected();
+
+        $handle = $this->getDriver()->subscribe($this->ensureSession(), $this->runtime, $options);
+
+        if ($handle !== null && $onAcknowledged !== null) {
+            $handle->onComplete($onAcknowledged);
+        }
+
+        return $handle;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function unsubscribe(string $topicFilter): void
+    {
+        $this->unsubscribeWithOptions([$topicFilter]);
+    }
+
+    /**
+     * Unsubscribes from the given topic filters and returns an optional acknowledgement handle.
+     *
+     * @param string[] $topicFilters
+     * @param callable(AcknowledgementResult): void|null $onAcknowledged
+     * @throws DataTransferException
+     * @throws ProtocolViolationException
+     */
+    public function unsubscribeWithOptions(array $topicFilters, ?callable $onAcknowledged = null): ?AcknowledgementHandle
+    {
+        $this->ensureConnected();
+
+        $topicFilters = array_values($topicFilters);
+
+        if ($topicFilters === []) {
+            throw new \InvalidArgumentException('At least one topic filter is required to unsubscribe.');
+        }
+
+        foreach ($topicFilters as $topicFilter) {
+            if (!is_string($topicFilter)) {
+                throw new \InvalidArgumentException('All topic filters must be strings.');
+            }
+
+            self::validateTopicFilter('topic filter', $topicFilter);
+        }
+
+        $handle = $this->getDriver()->unsubscribe($this->ensureSession(), $this->runtime, $topicFilters);
+
+        if ($handle !== null && $onAcknowledged !== null) {
+            $handle->onComplete($onAcknowledged);
+        }
+
+        return $handle;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function interrupt(): void
+    {
+        $this->runtime->interrupt();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function loop(bool $allowSleep = true, bool $exitWhenQueuesEmpty = false, ?int $queueWaitLimit = null): void
+    {
+        $this->logger->debug('Starting client loop to process incoming messages and acknowledgements.');
+
+        $loopStartedAt = $this->runtime->now();
+
+        while (true) {
+            if ($this->runtime->consumeInterrupt()) {
+                break;
+            }
+
+            $this->loopOnce($loopStartedAt, $allowSleep);
+
+            if ($exitWhenQueuesEmpty && $this->repository->countSubscriptions() === 0) {
+                if ($this->allQueuesAreEmpty()) {
+                    break;
+                }
+
+                if ($queueWaitLimit !== null && ($this->runtime->now() - $loopStartedAt) > $queueWaitLimit) {
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function loopOnce(float $loopStartedAt, bool $allowSleep = false, int $sleepMicroseconds = 100000): void
+    {
+        $this->ensureConnected();
+
+        $elapsedTime = $this->runtime->now() - $loopStartedAt;
+        $this->runLoopEventHandlers($elapsedTime);
+
+        $this->getDriver()->loopOnce($this->ensureSession(), $this->runtime, $loopStartedAt, $allowSleep, $sleepMicroseconds);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getHost(): string
+    {
+        return $this->host;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getPort(): int
+    {
+        return $this->port;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getClientId(): string
+    {
+        return $this->clientId;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getReceivedBytes(): int
+    {
+        return $this->runtime->getReceivedBytes();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getSentBytes(): int
+    {
+        return $this->runtime->getSentBytes();
+    }
+
+    /**
+     * Determines whether all pending queues are empty.
+     */
+    protected function allQueuesAreEmpty(): bool
+    {
+        return $this->repository->countPendingOutgoingMessages() === 0
+            && $this->repository->countPendingIncomingMessages() === 0;
+    }
+
+    /**
+     * Ensures the client is connected to a broker (or at least thinks it is).
+     *
+     * @throws ClientNotConnectedToBrokerException
+     */
+    protected function ensureConnected(): void
+    {
+        $this->runtime->ensureConnected();
+    }
+
+    /**
+     * Returns the active protocol driver or throws if none was configured yet.
+     *
+     * @throws NotImplementedException
+     */
+    protected function getDriver(): ProtocolDriver
+    {
+        if ($this->driver === null) {
+            throw new NotImplementedException(
+                'The MQTT 5 protocol driver is not available yet. Inject a ProtocolDriver implementation to use protocol operations.'
+            );
+        }
+
+        return $this->driver;
+    }
+
+    /**
+     * Returns the active protocol session or throws if the client is not connected.
+     *
+     * @throws ClientNotConnectedToBrokerException
+     */
+    protected function ensureSession(): Session
+    {
+        if ($this->session === null) {
+            throw new ClientNotConnectedToBrokerException(
+                'The client is not connected to a broker. The requested operation is impossible at this point.'
+            );
+        }
+
+        return $this->session;
+    }
+}

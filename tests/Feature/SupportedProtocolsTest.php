@@ -6,6 +6,8 @@ namespace Tests\Feature;
 
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt3ProtocolVersion;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Mqtt5ProtocolVersion;
 use Tests\TestCase;
 
 /**
@@ -41,5 +43,26 @@ class SupportedProtocolsTest extends TestCase
         $this->expectException(\TypeError::class);
 
         new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', '5');
+    }
+
+    public function test_client_does_not_accept_mqtt_5_protocol_version_enum_for_mqtt_3(): void
+    {
+        $this->expectException(\TypeError::class);
+
+        new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', Mqtt5ProtocolVersion::MQTT_5_0);
+    }
+
+    public function test_mqtt_5_client_supports_mqtt_5_0_protocol(): void
+    {
+        $client = new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', Mqtt5ProtocolVersion::MQTT_5_0);
+
+        $this->assertInstanceOf(Mqtt5Client::class, $client);
+    }
+
+    public function test_mqtt_5_client_does_not_accept_mqtt_3_protocol_version_enum(): void
+    {
+        $this->expectException(\TypeError::class);
+
+        new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', Mqtt3ProtocolVersion::MQTT_3_1_1);
     }
 }

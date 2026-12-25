@@ -533,7 +533,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         $topic       = substr($data, 2, $topicLength);
         $content     = substr($data, ($topicLength + 2));
 
-        $message = new Message(MessageType::PUBLISH(), $qualityOfServiceLevel, $retained);
+        $message = new Message(MessageType::PUBLISH, $qualityOfServiceLevel, $retained);
 
         if ($qualityOfServiceLevel > self::QOS_AT_MOST_ONCE) {
             if (strlen($content) < 2) {
@@ -574,7 +574,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         $messageId = $this->decodeMessageId($this->pop($data, 2));
 
-        return (new Message(MessageType::PUBLISH_ACKNOWLEDGEMENT()))
+        return (new Message(MessageType::PUBLISH_ACKNOWLEDGEMENT))
             ->setMessageId($messageId);
     }
 
@@ -595,7 +595,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         $messageId = $this->decodeMessageId($this->pop($data, 2));
 
-        return (new Message(MessageType::PUBLISH_RECEIPT()))
+        return (new Message(MessageType::PUBLISH_RECEIPT))
             ->setMessageId($messageId);
     }
 
@@ -616,7 +616,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         $messageId = $this->decodeMessageId($this->pop($data, 2));
 
-        return (new Message(MessageType::PUBLISH_RELEASE()))
+        return (new Message(MessageType::PUBLISH_RELEASE))
             ->setMessageId($messageId);
     }
 
@@ -637,7 +637,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         $messageId = $this->decodeMessageId($this->pop($data, 2));
 
-        return (new Message(MessageType::PUBLISH_COMPLETE()))
+        return (new Message(MessageType::PUBLISH_COMPLETE))
             ->setMessageId($messageId);
     }
 
@@ -668,7 +668,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             }
         }
 
-        return (new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT()))
+        return (new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
             ->setMessageId($messageId)
             ->setAcknowledgedQualityOfServices($acknowledgements);
     }
@@ -690,7 +690,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         $messageId = $this->decodeMessageId($this->pop($data, 2));
 
-        return (new Message(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT()))
+        return (new Message(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT))
             ->setMessageId($messageId);
     }
 
@@ -699,7 +699,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     protected function parseAndValidatePingRequestMessage(): Message
     {
-        return new Message(MessageType::PING_REQUEST());
+        return new Message(MessageType::PING_REQUEST);
     }
 
     /**
@@ -707,6 +707,6 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     protected function parseAndValidatePingAcknowledgementMessage(): Message
     {
-        return new Message(MessageType::PING_RESPONSE());
+        return new Message(MessageType::PING_RESPONSE);
     }
 }

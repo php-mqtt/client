@@ -122,6 +122,11 @@ class Mqtt3Client implements ClientContract
         $settings = $settings ?? new ConnectionSettings();
 
         $this->ensureConnectionSettingsAreValid($settings);
+
+        if ($settings->getMqtt5Options() !== null) {
+            throw new ConfigurationInvalidException('MQTT 5 connection options cannot be used with the MQTT 3 client.');
+        }
+
         $this->runtime->setSettings($settings);
 
         // Because a clean session would make reconnects inherently more complex since all subscriptions would need to be replayed after reconnecting,
@@ -581,7 +586,7 @@ class Mqtt3Client implements ClientContract
     protected function handleMessage(Message $message): void
     {
         // PUBLISH (incoming)
-        if ($message->getType()->equals(MessageType::PUBLISH())) {
+        if ($message->getType() === MessageType::PUBLISH) {
             if ($message->getQualityOfService() === self::QOS_EXACTLY_ONCE) {
                 // QoS 2, part 1.
                 try {
@@ -620,7 +625,7 @@ class Mqtt3Client implements ClientContract
 
         // PUBACK (outgoing, QoS 1)
         // Receiving an acknowledgement allows us to remove the published message from the retry queue.
-        if ($message->getType()->equals(MessageType::PUBLISH_ACKNOWLEDGEMENT())) {
+        if ($message->getType() === MessageType::PUBLISH_ACKNOWLEDGEMENT) {
             $result = $this->repository->removePendingOutgoingMessage($message->getMessageId());
             if ($result === false) {
                 $this->logger->notice('Received publish acknowledgement from the broker for already acknowledged message.', [
@@ -632,7 +637,7 @@ class Mqtt3Client implements ClientContract
 
         // PUBREC (outgoing, QoS 2, part 1)
         // Receiving a receipt allows us to mark the published message as received.
-        if ($message->getType()->equals(MessageType::PUBLISH_RECEIPT())) {
+        if ($message->getType() === MessageType::PUBLISH_RECEIPT) {
             try {
                 $result = $this->repository->markPendingOutgoingPublishedMessageAsReceived($message->getMessageId());
             } catch (PendingMessageNotFoundException) {
@@ -653,7 +658,7 @@ class Mqtt3Client implements ClientContract
 
         // PUBREL (incoming, QoS 2, part 2)
         // When the broker tells us we can release the received published message, we deliver it to subscribed callbacks.
-        if ($message->getType()->equals(MessageType::PUBLISH_RELEASE())) {
+        if ($message->getType() === MessageType::PUBLISH_RELEASE) {
             $pendingMessage = $this->repository->getPendingIncomingMessage($message->getMessageId());
             if (!$pendingMessage || !$pendingMessage instanceof PublishedMessage) {
                 $this->logger->notice('Received publish release from the broker for already released message.', [
@@ -686,7 +691,7 @@ class Mqtt3Client implements ClientContract
         // PUBCOMP (outgoing, QoS 2 part 3)
         // Receiving a completion allows us to remove a published message from the retry queue.
         // At this point, the publish process is complete.
-        if ($message->getType()->equals(MessageType::PUBLISH_COMPLETE())) {
+        if ($message->getType() === MessageType::PUBLISH_COMPLETE) {
             $result = $this->repository->removePendingOutgoingMessage($message->getMessageId());
             if ($result === false) {
                 $this->logger->notice('Received publish completion from the broker for already acknowledged message.', [
@@ -697,7 +702,7 @@ class Mqtt3Client implements ClientContract
         }
 
         // SUBACK
-        if ($message->getType()->equals(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT())) {
+        if ($message->getType() === MessageType::SUBSCRIBE_ACKNOWLEDGEMENT) {
             $pendingMessage = $this->repository->getPendingOutgoingMessage($message->getMessageId());
             if (!$pendingMessage || !$pendingMessage instanceof SubscribeRequest) {
                 $this->logger->notice('Received subscribe acknowledgement from the broker for already acknowledged request.', [
@@ -738,7 +743,7 @@ class Mqtt3Client implements ClientContract
         }
 
         // UNSUBACK
-        if ($message->getType()->equals(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT())) {
+        if ($message->getType() === MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT) {
             $pendingMessage = $this->repository->getPendingOutgoingMessage($message->getMessageId());
             if (!$pendingMessage || !$pendingMessage instanceof UnsubscribeRequest) {
                 $this->logger->notice('Received unsubscribe acknowledgement from the broker for already acknowledged request.', [
@@ -756,14 +761,14 @@ class Mqtt3Client implements ClientContract
         }
 
         // PINGREQ
-        if ($message->getType()->equals(MessageType::PING_REQUEST())) {
+        if ($message->getType() === MessageType::PING_REQUEST) {
             // Respond with PINGRESP.
             $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPingResponseMessage());
             return;
         }
 
         // PINGRESP
-        if ($message->getType()->equals(MessageType::PING_RESPONSE())) {
+        if ($message->getType() === MessageType::PING_RESPONSE) {
             // Set the ping response expectation to null, so we know the broker responded.
             $this->logger->debug('Received ping response from the broker.');
             $this->runtime->clearPingResponseExpectation();

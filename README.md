@@ -40,7 +40,75 @@ contract is now `PhpMqtt\Client\Contracts\Client`.
 - Optional `Transport` and `Clock` constructor arguments allow deterministic tests with fake
   transports and clocks. The protocol-neutral runtime lives in `Runtime\ClientRuntime`.
 
-No MQTT 5 protocol behavior is included in this rename.
+- `\PhpMqtt\Client\MessageType` is now a native enum. Replace `MessageType::PUBLISH()` with
+  `MessageType::PUBLISH` and `$type->equals(...)` with `$type === ...`. The `myclabs/php-enum` dependency
+  has been removed. The enum covers the MQTT control packet types used by both protocol families.
+
+No MQTT 5 packet behavior is included in this rename.
+
+## MQTT 5 Public API and Protocol Seams
+
+The MQTT 5 public API and value objects are defined in preparation for the MQTT 5 protocol
+implementation. No MQTT 5 packets are sent or received yet: operations on `Mqtt5Client` require an
+injected `Protocol\ProtocolDriver` and otherwise throw `Exceptions\NotImplementedException`.
+
+### Versioning
+
+- `Mqtt5Client` accepts the distinct `Mqtt5ProtocolVersion` enum (`Mqtt5ProtocolVersion::MQTT_5_0`).
+- `Mqtt3Client` keeps `Mqtt3ProtocolVersion` (`MQTT_3_1`, `MQTT_3_1_1`). The version enums are separate
+  by protocol family; there is intentionally no shared public `ProtocolVersion` enum.
+
+### Public value objects
+
+All option and message types are immutable with `readonly` properties and validate their inputs on
+construction (throwing `InvalidArgumentException` for invalid ranges, topic syntax, wildcard use or
+invalid user property entries).
+
+- `PublishOptions`: payload format indicator, message expiry interval, content type, response topic,
+  correlation data, user properties and topic alias.
+- `PublishProperties`: typed properties of a received PUBLISH packet, including subscription identifiers.
+- `SubscribeOptions` / `SubscriptionOptions`: a subscribe request is a list of per-subscription options;
+  each subscription carries its topic filter, callback, QoS, no local, retain as published, retain
+  handling, subscription identifier and user properties.
+- `Mqtt5ConnectionOptions`: clean start, session expiry interval, receive maximum, maximum packet size,
+  topic alias maximum, request response/problem information, user properties, authentication method/data
+  and optional will options. It is composed into shared `ConnectionSettings` with `setMqtt5Options()`;
+  `Mqtt3Client` rejects MQTT 5 options as invalid configuration.
+- `WillOptions`: will topic, payload, QoS, retain, will delay interval and typed will properties.
+- `DisconnectOptions`: reason code, optional session expiry override, reason string and user properties.
+- `ReceivedMessage` / `MessageContext`: received topic, payload, QoS, DUP, retain, packet identifier,
+  typed `PublishProperties`, and the subscription identifiers and matched wildcards of the matching
+  subscription.
+- `ConnectionInfo`: negotiated CONNACK capabilities and effective defaults (session present, reason code,
+  assigned client identifier, server keep alive, receive maximum, maximum packet size/QoS, retain,
+  topic alias maximum, wildcard/shared/subscription identifier availability, session expiry, server
+  reference, authentication data, reason string and user properties).
+- `ReasonCode`, `PayloadFormatIndicator`, `RetainHandling`: native MQTT 5 enums. `ReasonCode` exposes
+  `isSuccess()`, `isError()` and `isValidForDisconnect()`.
+- `AcknowledgementResult` / `AcknowledgementHandle`: asynchronous broker acknowledgements are reported
+  through a handle settled by the protocol driver. `onComplete()` callbacks run exactly once with the
+  final result, including negative acknowledgements; callbacks registered after settlement run immediately.
+- `UserProperty`: name/value pair preserving multiple entries with the same name.
+
+### Internal protocol seams (for implementation tasks)
+
+The following interfaces live in `PhpMqtt\Client\Protocol`, are marked `@internal` and are intentionally
+not part of the supported public API:
+
+- `Packet`: typed packet marker exposing `getType(): MessageType`.
+- `PacketCodec`: stateless encoder/decoder between typed packets and full wire bytes, including
+  `tryDecode()` with required-byte reporting for incomplete buffers. Packet/direction specific property
+  and reason code validation belongs here; connection state must not.
+- `ProtocolDriver`: MQTT 5 state machine seam called by `Mqtt5Client` for connect handshake,
+  disconnect, publish, subscribe, unsubscribe and loop iterations. It returns acknowledgement handles
+  instead of blocking the synchronous loop and works on an already opened transport.
+- `Session`: per-connection state seam for negotiated `ConnectionInfo`, packet identifier allocation,
+  connection state and connection-scoped state such as topic aliases. Sessions are rebuilt on reconnect.
+
+The shared `Contracts\Transport` / `Contracts\Clock` seams remain injectable through the `Mqtt5Client`
+constructor. Deterministic test doubles live in `tests/Fakes` (`FakeTransport`, `FakeClock`,
+`FakePacket`, `FakePacketCodec`, `FakeProtocolDriver`, `FakeSession`) and unit tests cover both the
+public value objects and the seam contracts.
 
 ## Usage
 
