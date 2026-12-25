@@ -481,6 +481,7 @@ class PropertyValidationTest extends TestCase
             ReasonCode::PROTOCOL_ERROR,
             ReasonCode::IMPLEMENTATION_SPECIFIC_ERROR,
             ReasonCode::NOT_AUTHORIZED,
+            ReasonCode::BAD_AUTHENTICATION_METHOD,
             ReasonCode::SERVER_BUSY,
             ReasonCode::SERVER_SHUTTING_DOWN,
             ReasonCode::KEEP_ALIVE_TIMEOUT,

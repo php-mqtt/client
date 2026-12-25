@@ -125,6 +125,7 @@ enum ReasonCode: int
             self::PROTOCOL_ERROR,
             self::IMPLEMENTATION_SPECIFIC_ERROR,
             self::NOT_AUTHORIZED,
+            self::BAD_AUTHENTICATION_METHOD,
             self::SERVER_BUSY,
             self::SERVER_SHUTTING_DOWN,
             self::KEEP_ALIVE_TIMEOUT,

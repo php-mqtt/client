@@ -460,8 +460,7 @@ class Mqtt5PublishTest extends TestCase
             static fn ($packet): bool => $packet->connectionIndex === 2
         ));
 
-        $this->assertCount(1, $publishesOnReconnect);
-        $this->assertSame('events/trigger', $publishesOnReconnect[0]->decoded['topic']);
+        $this->assertCount(0, $publishesOnReconnect);
 
         $peer->sendPubComp($handle->packetIdentifier);
         $client->loopOnce(0.0);

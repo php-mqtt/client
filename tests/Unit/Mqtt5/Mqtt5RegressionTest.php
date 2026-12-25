@@ -125,7 +125,7 @@ class Mqtt5RegressionTest extends TestCase
         $client->loopOnce(0.0);
     }
 
-    public function testEarlyPublishBeforeSubAckAndUnknownIdentifierAreStillDelivered(): void
+    public function testEarlyPublishBeforeSubAckIsDeliveredAndUnknownIdentifierIsRejected(): void
     {
         $peer                    = new ScriptedPeer();
         $peer->autoAckSubscribe  = false;
@@ -156,10 +156,9 @@ class Mqtt5RegressionTest extends TestCase
         $this->assertTrue($handle->isSettled());
 
         $peer->sendPublish('events/late', 'bad-identifier', properties: ['subscriptionIdentifier' => [99]]);
-        $client->loopOnce(0.0);
 
-        $this->assertSame([['events/early', 'before-suback'], ['events/late', 'bad-identifier']], $delivered);
-        $this->assertTrue($client->isConnected());
+        $this->expectException(ProtocolViolationException::class);
+        $client->loopOnce(0.0);
     }
 
     public function testFreshDriverRestoresPendingSubscribeAndUnsubscribeFromRepository(): void
@@ -525,26 +524,18 @@ class Mqtt5RegressionTest extends TestCase
         $this->assertFalse($client->isConnected());
     }
 
-    public function testInboundPublishAboveMaximumQosSendsDisconnectReason9B(): void
+    public function testInboundPublishIsAcceptedEvenWhenServerMaximumQosIsLower(): void
     {
         $peer = new ScriptedPeer();
         $peer->connackProperties = ['maximumQos' => 0];
         $client = $this->createClient($peer);
         $client->connect();
 
-        $peer->sendPublish('events/too-high', 'payload', qos: 1, packetId: 1);
+        $peer->sendPublish('events/from-server', 'payload', qos: 1, packetId: 1);
+        $client->loopOnce(0.0);
 
-        try {
-            $client->loopOnce(0.0);
-            $this->fail('Expected a maximum QoS violation.');
-        } catch (ProtocolViolationException) {
-            // Expected.
-        }
-
-        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
-        $this->assertCount(1, $disconnects);
-        $this->assertSame(ReasonCode::QOS_NOT_SUPPORTED->value, $disconnects[0]->decoded['reasonCode']);
-        $this->assertFalse($client->isConnected());
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBACK));
+        $this->assertTrue($client->isConnected());
     }
 
     public function testServerDisconnectSessionExpiryIntervalIsAlwaysRejected(): void

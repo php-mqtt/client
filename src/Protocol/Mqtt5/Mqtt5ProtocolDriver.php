@@ -85,6 +85,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /** @var array<int, PendingSubscribeOperation> */
     private array $pendingSubscribeOperations = [];
 
+    /** @var array<int, true> */
+    private array $knownSubscriptionIdentifiers = [];
+
     /** @var array<int, array{handle: AcknowledgementHandle, filters: string[]}> */
     private array $pendingUnsubscribes = [];
 
@@ -253,9 +256,16 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $this->validateConnectionConfiguration($settings, $options);
 
-        $this->repository           = $repository;
-        $this->connectOptions       = $options;
-        $this->lastServerDisconnect = null;
+        $this->repository                   = $repository;
+        $this->connectOptions               = $options;
+        $this->lastServerDisconnect         = null;
+        $this->knownSubscriptionIdentifiers = [];
+
+        foreach ($repository->getSubscriptions() as $subscription) {
+            if ($subscription->getSubscriptionIdentifier() !== null) {
+                $this->knownSubscriptionIdentifiers[$subscription->getSubscriptionIdentifier()] = true;
+            }
+        }
 
         if ($options->will !== null
             && $options->will->willDelayInterval > 0
@@ -409,17 +419,25 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $this->assertOutboundTopicAliasAllowed($session, $options?->topicAlias);
 
+        $pendingTopic = $topic;
+
         if ($topic === '') {
             if ($options?->topicAlias === null) {
                 throw new ProtocolViolationException('An empty topic name requires a topic alias');
             }
 
-            if ($session->resolveOutboundTopicAlias($options->topicAlias) === null) {
+            $resolvedTopic = $session->resolveOutboundTopicAlias($options->topicAlias);
+
+            if ($resolvedTopic === null) {
                 throw new ProtocolViolationException(sprintf(
                     'The outbound topic alias [%d] has not been established on this connection.',
                     $options->topicAlias
                 ));
             }
+
+            // Topic alias mappings are connection-scoped. Store the full topic with the
+            // pending message so reconnect replay can re-establish the alias mapping.
+            $pendingTopic = $resolvedTopic;
         }
 
         $packetId       = null;
@@ -429,7 +447,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         if ($qualityOfService > 0) {
             $packetId = $repository->newMessageId();
 
-            $pendingMessage = new PublishedMessage($packetId, $topic, $message, $qualityOfService, $retain, $options);
+            $pendingMessage = new PublishedMessage($packetId, $pendingTopic, $message, $qualityOfService, $retain, $options);
             $pendingMessage->setLastSentAt($runtime->currentDateTime());
 
             if ($options?->messageExpiryInterval !== null) {
@@ -504,6 +522,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 $subscriptionOptions->retainAsPublished,
                 $subscriptionOptions->retainHandling
             );
+
+            if ($subscriptionOptions->subscriptionIdentifier !== null) {
+                $this->knownSubscriptionIdentifiers[$subscriptionOptions->subscriptionIdentifier] = true;
+            }
         }
 
         $repository = $this->getRepository();
@@ -784,7 +806,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      */
     private function hasLocalSessionState(): bool
     {
-        if ($this->hasConnectedBefore) {
+        if ($this->hasConnectedBefore && ($this->connectOptions?->sessionExpiryInterval ?? 0) > 0) {
             return true;
         }
 
@@ -901,6 +923,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $handshake->accept($packet);
 
             if ($packet instanceof AuthPacket) {
+                if ($options->requestProblemInformation === false
+                    && ($packet->reasonString !== null || $packet->userProperties !== [])
+                ) {
+                    throw new ProtocolViolationException(
+                        'The broker sent Reason String or User Properties on AUTH although Request Problem Information was zero.'
+                    );
+                }
+
                 $this->respondToAuthenticationChallenge(
                     $runtime,
                     $options,
@@ -1353,6 +1383,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         foreach ($subscriptions as $subscription) {
             $repository->addSubscription($subscription);
         }
+
+        $this->knownSubscriptionIdentifiers = [];
+
+        foreach ($subscriptions as $subscription) {
+            if ($subscription->getSubscriptionIdentifier() !== null) {
+                $this->knownSubscriptionIdentifiers[$subscription->getSubscriptionIdentifier()] = true;
+            }
+        }
     }
 
     /**
@@ -1627,15 +1665,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 throw $e;
             }
 
-            // QoS 1/2 messages were replayed from logical pending state while connecting.
-            // QoS 0 messages have no pending state, so send the freshly encoded packet once.
             if ($packet->qualityOfService === 0) {
-                $session = $this->getSessionFromDriver();
-
-                $this->assertOutboundTopicAliasAllowed($session, $packet->properties->topicAlias);
-
-                $runtime->writeToSocket($this->encodeOutboundPacket($session, $packet));
+                // QoS 0 has no retry semantics. Reconnect may restore the client, but the
+                // ambiguous QoS 0 PUBLISH is not sent again.
+                return;
             }
+
+            // QoS 1/2 messages were replayed from logical pending state while connecting.
+            return;
         }
     }
 
@@ -2170,21 +2207,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $topic = $this->resolveIncomingTopic($session, $packet);
 
-        $connectionInfo = $session->getConnectionInfo();
-
-        if ($connectionInfo !== null && $packet->qualityOfService > $connectionInfo->maximumQos) {
-            $this->failWithDisconnect(
-                $session,
-                $runtime,
-                ReasonCode::QOS_NOT_SUPPORTED,
-                sprintf(
-                    'The broker sent a QoS %d PUBLISH although Maximum QoS is %d.',
-                    $packet->qualityOfService,
-                    $connectionInfo->maximumQos
-                )
-            );
-        }
-
         if ($packet->qualityOfService > 0) {
             $repository = $this->getRepository();
             $existing   = $repository->getPendingIncomingMessage((int) $packet->packetId);
@@ -2216,7 +2238,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             // malformed QoS 2 delivery is never acknowledged as accepted. Snapshot the resolved
             // subscriptions so later local unsubscribe/resubscribe activity cannot invalidate
             // the already accepted QoS 2 exchange.
-            $matchingSubscriptions = $this->matchingSubscriptionsForMessage($message);
+            $matchingSubscriptions = $this->matchingSubscriptionsForMessage($message, $session, $runtime);
 
             $expiresAt = null;
             $expiry    = $packet->properties->messageExpiryInterval;
@@ -2244,7 +2266,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             return;
         }
 
-        $this->deliverIncomingMessage($runtime, $message);
+        $this->deliverIncomingMessage($runtime, $message, null, $session);
 
         if ($packet->qualityOfService === 1) {
             $encoded = $this->encodeOutboundPacket($session, new PubAckPacket((int) $packet->packetId, ReasonCode::SUCCESS));
@@ -2451,18 +2473,55 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      *
      * @return Subscription[]
      */
-    private function matchingSubscriptionsForMessage(ReceivedMessage $message): array
+    private function matchingSubscriptionsForMessage(
+        ReceivedMessage $message,
+        ?Mqtt5Session $session = null,
+        ?ClientRuntime $runtime = null,
+    ): array
     {
-        return array_values($this->getRepository()->getSubscriptionsMatchingTopic($message->topic));
+        $matching        = $this->getRepository()->getSubscriptionsMatchingTopic($message->topic);
+        $wireIdentifiers = $message->properties->subscriptionIdentifiers;
+
+        if ($wireIdentifiers !== []) {
+            $known = $this->knownSubscriptionIdentifiers;
+
+            foreach ($matching as $subscription) {
+                if ($subscription->getSubscriptionIdentifier() !== null) {
+                    $known[$subscription->getSubscriptionIdentifier()] = true;
+                }
+            }
+
+            foreach ($wireIdentifiers as $identifier) {
+                if (!isset($known[$identifier])) {
+                    $messageText = sprintf(
+                        'The broker sent subscription identifier [%d] which does not belong to an active or historical subscription.',
+                        $identifier
+                    );
+
+                    if ($session !== null && $runtime !== null) {
+                        $this->failWithDisconnect($session, $runtime, ReasonCode::PROTOCOL_ERROR, $messageText);
+                    }
+
+                    throw new ProtocolViolationException($messageText);
+                }
+            }
+        }
+
+        return array_values($matching);
     }
 
     /**
      * Delivers a received message to matching subscriptions and message received hooks.
      */
-    private function deliverIncomingMessage(ClientRuntime $runtime, ReceivedMessage $message, ?array $matching = null): void
+    private function deliverIncomingMessage(
+        ClientRuntime $runtime,
+        ReceivedMessage $message,
+        ?array $matching = null,
+        ?Mqtt5Session $session = null,
+    ): void
     {
         $seenFilters = [];
-        $matching  ??= $this->matchingSubscriptionsForMessage($message);
+        $matching  ??= $this->matchingSubscriptionsForMessage($message, $session, $runtime);
 
         foreach ($matching as $subscriber) {
             $topicFilter = $subscriber->getTopicFilter();

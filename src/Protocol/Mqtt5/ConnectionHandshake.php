@@ -212,6 +212,12 @@ final class ConnectionHandshake
             );
         }
 
+        if ($packet->properties->assignedClientIdentifier === '') {
+            throw new ProtocolViolationException(
+                'The broker assigned an empty client identifier'
+            );
+        }
+
         $this->state   = ConnectionHandshakeState::COMPLETED;
         $this->connAck = $packet;
     }

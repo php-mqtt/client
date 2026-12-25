@@ -163,12 +163,6 @@ class Mqtt5Client implements ClientContract
             $options = new Mqtt5ConnectionOptions($useCleanSession);
         }
 
-        if ($this->clientId === '' && !$options->cleanStart) {
-            throw new ConfigurationInvalidException(
-                'An empty MQTT 5 client identifier requires Clean Start to be enabled.'
-            );
-        }
-
         $settings = $settings->setMqtt5Options($options);
 
         // A user-requested clean start discards any persisted session state, including pending

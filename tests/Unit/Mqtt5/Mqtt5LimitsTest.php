@@ -601,13 +601,12 @@ class Mqtt5LimitsTest extends TestCase
             static fn ($packet): bool => $packet->connectionIndex === 2
         ));
 
-        $this->assertCount(3, $replayed);
+        $this->assertCount(2, $replayed);
         $this->assertSame('events/first', $replayed[0]->decoded['topic']);
         $this->assertTrue($replayed[0]->decoded['dup']);
         $this->assertSame(6, $replayed[0]->decoded['properties']['messageExpiryInterval']);
         $this->assertSame('events/second', $replayed[1]->decoded['topic']);
         $this->assertSame(0, $replayed[1]->decoded['properties']['messageExpiryInterval']);
-        $this->assertSame('events/trigger', $replayed[2]->decoded['topic']);
         $this->assertSame(2, $repository->countPendingOutgoingMessages());
     }
 
@@ -709,10 +708,9 @@ class Mqtt5LimitsTest extends TestCase
             static fn ($packet): bool => $packet->connectionIndex === 2
         ));
 
-        $this->assertCount(2, $replayed);
+        $this->assertCount(1, $replayed);
         $this->assertSame('events/first', $replayed[0]->decoded['topic']);
         $this->assertTrue($replayed[0]->decoded['dup']);
-        $this->assertSame(0, $replayed[1]->decoded['qos']);
 
         $peer->sendPubAck($first->packetIdentifier);
         $client->loopOnce(0.0);
