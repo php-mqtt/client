@@ -157,10 +157,10 @@ infrastructure (`Transport\StreamTransport`, `Runtime\ClientRuntime`), and both 
 
 Legend:
 
-- **Supported** — implemented and covered by unit tests; broker flows are covered by Mosquitto 2.x
+- **Supported**: implemented and covered by unit tests; broker flows are covered by Mosquitto 2.x
   integration tests where noted.
-- **Partial** — implemented with the boundary described in the notes.
-- **Not supported** — not implemented; see [Unsupported and deferred MQTT 5 features](#unsupported-and-deferred-mqtt-5-features).
+- **Partial**: implemented with the boundary described in the notes.
+- **Not supported**: not implemented; see [Unsupported and deferred MQTT 5 features](#unsupported-and-deferred-mqtt-5-features).
 
 | Feature area | Status | Notes |
 | --- | --- | --- |

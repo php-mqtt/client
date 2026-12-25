@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — planned `v3.0.0` (MQTT 5 support)
+## Unreleased: planned `v3.0.0` (MQTT 5 support)
 
 This is the next major release after the 2.x line (latest 2.x release: `2.4.0`). It adds the MQTT 5.0
 client, renames the MQTT 3 client, replaces the protocol version string constants with native enums,
