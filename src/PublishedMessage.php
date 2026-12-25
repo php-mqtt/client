@@ -14,6 +14,10 @@ class PublishedMessage extends PendingMessage
 {
     private bool $received = false;
 
+    private bool $sent = false;
+
+    private ?float $expiresAt = null;
+
     /**
      * Creates a new published message object.
      */
@@ -89,5 +93,37 @@ class PublishedMessage extends PendingMessage
         $this->received = true;
 
         return $result;
+    }
+
+    /**
+     * Determines whether the message has been transmitted at least once.
+     */
+    public function hasBeenSent(): bool
+    {
+        return $this->sent;
+    }
+
+    /**
+     * Marks the published message as transmitted at least once.
+     */
+    public function markAsSent(): void
+    {
+        $this->sent = true;
+    }
+
+    /**
+     * Returns the absolute message-expiry deadline as Unix timestamp with microseconds, if any.
+     */
+    public function getExpiresAt(): ?float
+    {
+        return $this->expiresAt;
+    }
+
+    /**
+     * Sets the absolute message-expiry deadline as Unix timestamp with microseconds.
+     */
+    public function setExpiresAt(?float $expiresAt): void
+    {
+        $this->expiresAt = $expiresAt;
     }
 }

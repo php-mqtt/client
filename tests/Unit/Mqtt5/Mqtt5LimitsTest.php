@@ -1,0 +1,745 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Unit\Mqtt5;
+
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Exceptions\ProtocolViolationException;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\PendingIncomingPublish;
+use PhpMqtt\Client\PublishOptions;
+use PhpMqtt\Client\ReasonCode;
+use PhpMqtt\Client\Repositories\MemoryRepository;
+use PhpMqtt\Client\Subscription;
+use PHPUnit\Framework\TestCase;
+use Tests\Fakes\FakeClock;
+use Tests\Harness\FakePeerTransport;
+use Tests\Harness\Mqtt5Wire;
+use Tests\Harness\ScriptedPeer;
+
+/**
+ * Tests MQTT 5 flow control, packet-size limits, topic aliases and message expiry with a fake peer.
+ *
+ * @package Tests\Unit\Mqtt5
+ */
+class Mqtt5LimitsTest extends TestCase
+{
+    public function testQoS1PublishesAreLimitedByServerReceiveMaximumAndDrainInOrder(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $peer->connackProperties = ['receiveMaximum' => 2];
+
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository);
+
+        $this->connectClient($client);
+
+        $first  = $client->publishWithOptions('events/first', 'one', 1);
+        $second = $client->publishWithOptions('events/second', 'two', 1);
+        $third  = $client->publishWithOptions('events/third', 'three', 1);
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+        $this->assertNotNull($third);
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+
+        $this->assertCount(2, $publishes);
+
+        // QoS 0 publishes do not consume receive maximum credits.
+        $this->assertNull($client->publishWithOptions('events/qos0', 'fire and forget', 0));
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+
+        $this->assertCount(3, $publishes);
+        $this->assertSame(0, $publishes[2]->decoded['qos']);
+
+        // Each acknowledgement releases one credit and drains the next queued publish in order.
+        $peer->sendPubAck($first->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $qos1Publishes = array_values(array_filter(
+            $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH),
+            static fn ($packet): bool => $packet->decoded['qos'] === 1
+        ));
+
+        $this->assertCount(3, $qos1Publishes);
+        $this->assertSame(['events/first', 'events/second', 'events/third'], array_map(
+            static fn ($packet): string => $packet->decoded['topic'],
+            $qos1Publishes
+        ));
+        $this->assertSame([1, 2, 3], array_map(
+            static fn ($packet): int => $packet->decoded['packetId'],
+            $qos1Publishes
+        ));
+        $this->assertTrue($first->isSettled());
+        $this->assertFalse($second->isSettled());
+        $this->assertFalse($third->isSettled());
+
+        $peer->sendPubAck($second->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $this->assertTrue($second->isSettled());
+        $this->assertFalse($third->isSettled());
+
+        $peer->sendPubAck($third->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $this->assertTrue($third->isSettled());
+        $this->assertSame(4, count($peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH)));
+    }
+
+    public function testQoS2CreditIsHeldUntilPubCompAndReleasedOnNegativePubRec(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $peer->connackProperties = ['receiveMaximum' => 1];
+
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository);
+
+        $this->connectClient($client);
+
+        $first  = $client->publishWithOptions('events/first', 'one', 2);
+        $second = $client->publishWithOptions('events/second', 'two', 2);
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+
+        // PUBREC keeps the credit held until the QoS 2 flow completes.
+        $peer->sendPubRec($first->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL));
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+        $this->assertFalse($second->isSettled());
+
+        $peer->sendPubComp($first->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $this->assertTrue($first->isSettled());
+        $this->assertCount(2, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+
+        // A negative PUBREC is a terminal acknowledgement and releases the credit as well.
+        $peer->sendPubRec($second->packetIdentifier, ReasonCode::NOT_AUTHORIZED->value);
+        $client->loopOnce(0.0);
+
+        $this->assertTrue($second->isSettled());
+        $this->assertSame(ReasonCode::NOT_AUTHORIZED, $second->getResult()?->reasonCode);
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL));
+
+        $third = $client->publishWithOptions('events/third', 'three', 1);
+        $this->assertNotNull($third);
+        $this->assertCount(3, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+    }
+
+    public function testNegativePubAckReleasesCreditAndDrainsQueuedPublish(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $peer->connackProperties = ['receiveMaximum' => 1];
+
+        $client = $this->createClient($peer);
+        $this->connectClient($client);
+
+        $first  = $client->publishWithOptions('events/first', 'one', 1);
+        $second = $client->publishWithOptions('events/second', 'two', 1);
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+
+        $peer->sendPubAck($first->packetIdentifier, ReasonCode::NOT_AUTHORIZED->value);
+        $client->loopOnce(0.0);
+
+        $this->assertTrue($first->isSettled());
+        $this->assertTrue($first->getResult()?->isError() ?? false);
+        $this->assertCount(2, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+        $this->assertFalse($second->isSettled());
+    }
+
+    public function testNonPublishPacketsDoNotConsumeReceiveMaximumCredits(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $peer->connackProperties = ['receiveMaximum' => 1];
+
+        $clock  = new FakeClock(1_700_000_000.0);
+        $client = $this->createClient($peer, null, $clock);
+
+        $client->connect((new ConnectionSettings())
+            ->setKeepAliveInterval(5)
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true)));
+
+        $first = $client->publishWithOptions('events/first', 'one', 1);
+        $this->assertNotNull($first);
+
+        $clock->advance(5);
+        $client->loopOnce(0.0);
+
+        $this->assertContains(Mqtt5Wire::PINGREQ, $peer->receivedTypes());
+
+        // An inbound QoS 1 publish triggers an outbound PUBACK, which must not consume a credit.
+        $peer->sendPublish('inbound/topic', 'hello', qos: 1, packetId: 9);
+        $client->loopOnce(0.0);
+
+        $this->assertContains(Mqtt5Wire::PUBACK, $peer->receivedTypes());
+
+        $second = $client->publishWithOptions('events/second', 'two', 1);
+        $this->assertNotNull($second);
+
+        $qos1Publishes = array_values(array_filter(
+            $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH),
+            static fn ($packet): bool => $packet->decoded['qos'] === 1
+        ));
+
+        $this->assertCount(1, $qos1Publishes);
+        $this->assertSame('events/first', $qos1Publishes[0]->decoded['topic']);
+    }
+
+    public function testOutboundPacketSizeBoundaryIncludesFixedHeader(): void
+    {
+        $payload = str_repeat('x', 10);
+        $raw     = Mqtt5Wire::publish('a/b', $payload);
+
+        $peer = new ScriptedPeer();
+        $peer->connackProperties = ['maximumPacketSize' => strlen($raw)];
+
+        $client = $this->createClient($peer);
+        $this->connectClient($client);
+
+        $this->assertNull($client->publishWithOptions('a/b', $payload, 0));
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+        $this->assertCount(1, $publishes);
+        $this->assertSame(strlen($raw), strlen($publishes[0]->raw));
+
+        try {
+            $client->publishWithOptions('a/b', $payload . 'x', 0);
+            $this->fail('Expected a protocol violation exception.');
+        } catch (ProtocolViolationException $e) {
+            $this->assertStringContainsString('maximum packet size', $e->getMessage());
+        }
+
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+    }
+
+    public function testQoS1PublishExceedingMaximumPacketSizeLeavesNoPendingState(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackProperties = ['maximumPacketSize' => 32];
+
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository);
+
+        $this->connectClient($client);
+
+        try {
+            $client->publishWithOptions('a/b', str_repeat('x', 100), 1);
+            $this->fail('Expected a protocol violation exception.');
+        } catch (ProtocolViolationException) {
+            $this->assertSame(0, $repository->countPendingOutgoingMessages());
+            $this->assertSame([], $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+        }
+    }
+
+    public function testInboundPacketExceedingMaximumPacketSizeIsRejectedAtRemainingLength(): void
+    {
+        $peer = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $this->connectClient($client, new Mqtt5ConnectionOptions(cleanStart: true, maximumPacketSize: 100));
+
+        $raw = Mqtt5Wire::publish('t', str_repeat('x', 300));
+
+        // Only the fixed header with the complete remaining length is delivered; the body never arrives.
+        $this->assertNotSame(0, ord($raw[1]) & 0x80);
+        $peer->sendRaw(substr($raw, 0, 3));
+
+        try {
+            $client->loopOnce(0.0);
+            $this->fail('Expected a protocol violation exception.');
+        } catch (ProtocolViolationException $e) {
+            $this->assertStringContainsString('maximum packet size', $e->getMessage());
+        }
+    }
+
+    public function testInboundPacketExactlyAtMaximumPacketSizeIsAccepted(): void
+    {
+        $raw = Mqtt5Wire::publish('t', 'exact');
+
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $this->connectClient($client, new Mqtt5ConnectionOptions(
+            cleanStart: true,
+            maximumPacketSize: strlen($raw)
+        ));
+
+        $received = [];
+        $client->registerMessageReceivedEventHandler(static function (
+            Mqtt5Client $mqtt,
+            string $topic,
+            string $message
+        ) use (&$received): void {
+            $received[] = [$topic, $message];
+        });
+
+        $peer->sendRaw($raw);
+        $client->loopOnce(0.0);
+
+        $this->assertSame([['t', 'exact']], $received);
+    }
+
+    public function testInboundTopicAliasResolvesBeforeMatchingCallbacksAndQoS2Storage(): void
+    {
+        $peer       = new ScriptedPeer();
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository);
+
+        $this->connectClient($client, new Mqtt5ConnectionOptions(cleanStart: true, topicAliasMaximum: 4));
+
+        $delivered = [];
+
+        $repository->addSubscription(new Subscription('sensors/+', 2, static function (
+            string $topic,
+            string $message,
+            bool $retained,
+            array $wildcards
+        ) use (&$delivered): void {
+            $delivered[] = [$topic, $message, $wildcards];
+        }));
+
+        $peer->sendPublishWithAlias(1, 'sensors/temp', '21.5', qos: 1, packetId: 3);
+        $client->loopOnce(0.0);
+
+        $peer->sendPublish('', '22.0', qos: 1, packetId: 4, properties: ['topicAlias' => 1]);
+        $client->loopOnce(0.0);
+
+        $this->assertSame([
+            ['sensors/temp', '21.5', ['temp']],
+            ['sensors/temp', '22.0', ['temp']],
+        ], $delivered);
+
+        // QoS 2 PUBLISH packets with an empty topic resolve the alias before pending storage.
+        $peer->sendPublish('', '23.0', qos: 2, packetId: 5, properties: ['topicAlias' => 1]);
+        $client->loopOnce(0.0);
+
+        $pending = $repository->getPendingIncomingMessage(5);
+        $this->assertInstanceOf(PendingIncomingPublish::class, $pending);
+        $this->assertSame('sensors/temp', $pending->getMessage()->topic);
+
+        $peer->sendPubRel(5);
+        $client->loopOnce(0.0);
+
+        $this->assertSame(['sensors/temp', '23.0', ['temp']], $delivered[2]);
+        $this->assertCount(2, $peer->receivedPacketsOfType(Mqtt5Wire::PUBACK));
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBREC));
+    }
+
+    public function testInboundTopicAliasOverNegotiatedMaximumIsAProtocolError(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $this->connectClient($client, new Mqtt5ConnectionOptions(cleanStart: true, topicAliasMaximum: 2));
+
+        $peer->sendPublish('sensors/temp', '21.5', properties: ['topicAlias' => 3]);
+
+        $this->expectException(ProtocolViolationException::class);
+        $client->loopOnce(0.0);
+    }
+
+    public function testInboundUnknownTopicAliasIsAProtocolError(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $this->connectClient($client, new Mqtt5ConnectionOptions(cleanStart: true, topicAliasMaximum: 2));
+
+        $peer->sendPublish('', '21.5', properties: ['topicAlias' => 1]);
+
+        $this->expectException(ProtocolViolationException::class);
+        $client->loopOnce(0.0);
+    }
+
+    public function testInboundZeroTopicAliasIsAProtocolError(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $this->connectClient($client, new Mqtt5ConnectionOptions(cleanStart: true, topicAliasMaximum: 2));
+
+        $peer->sendRaw(Mqtt5Wire::publish('sensors/temp', '21.5', properties: ['topicAlias' => 0]));
+
+        $this->expectException(ProtocolViolationException::class);
+        $client->loopOnce(0.0);
+    }
+
+    public function testOutboundTopicAliasMustNotExceedNegotiatedMaximum(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackProperties = ['topicAliasMaximum' => 2];
+
+        $client = $this->createClient($peer);
+        $this->connectClient($client);
+
+        $client->publishWithOptions('sensors/temp', '21.5', 0, false, new PublishOptions(topicAlias: 2));
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+        $this->assertCount(1, $publishes);
+        $this->assertSame(2, $publishes[0]->decoded['properties']['topicAlias']);
+
+        try {
+            $client->publishWithOptions('sensors/temp', '22.0', 0, false, new PublishOptions(topicAlias: 3));
+            $this->fail('Expected a protocol violation exception.');
+        } catch (ProtocolViolationException $e) {
+            $this->assertStringContainsString('topic alias', $e->getMessage());
+        }
+
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+    }
+
+    public function testOutboundTopicAliasWithoutBrokerMaximumIsAProtocolError(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $this->connectClient($client);
+
+        $this->expectException(ProtocolViolationException::class);
+        $client->publishWithOptions('sensors/temp', '21.5', 0, false, new PublishOptions(topicAlias: 1));
+    }
+
+    public function testInboundTopicAliasesAreResetOnReconnect(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackProperties = ['topicAliasMaximum' => 2];
+
+        $client = $this->createClient($peer);
+
+        $client->connect((new ConnectionSettings())
+            ->setReconnectAutomatically(true)
+            ->setMaxReconnectAttempts(1)
+            ->setKeepAliveInterval(1000)
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(
+                cleanStart: false,
+                sessionExpiryInterval: 60,
+                topicAliasMaximum: 2
+            )));
+
+        $peer->sendPublishWithAlias(1, 'sensors/temp', '21.5');
+        $client->loopOnce(0.0);
+
+        $peer->dropConnection();
+
+        // Trigger an automatic reconnect with a QoS 0 publish.
+        $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
+        $this->assertSame(2, $peer->connectionCount());
+
+        // The alias mapping from the previous connection is gone, so an empty-topic publish is invalid.
+        $peer->sendPublish('', '22.0', properties: ['topicAlias' => 1]);
+
+        $this->expectException(ProtocolViolationException::class);
+        $client->loopOnce(0.0);
+    }
+
+    public function testOutboundTopicAliasMaximumIsRenegotiatedOnReconnect(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackProperties = ['topicAliasMaximum' => 2];
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackProperties = ['topicAliasMaximum' => 0];
+        });
+
+        $client = $this->createClient($peer);
+
+        $client->connect((new ConnectionSettings())
+            ->setReconnectAutomatically(true)
+            ->setMaxReconnectAttempts(1)
+            ->setKeepAliveInterval(1000)
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(
+                cleanStart: false,
+                sessionExpiryInterval: 60,
+                topicAliasMaximum: 2
+            )));
+
+        $client->publishWithOptions('sensors/temp', '21.5', 0, false, new PublishOptions(topicAlias: 2));
+
+        $peer->dropConnection();
+        $client->publishWithOptions('events/trigger', 'go', 0);
+        $this->assertSame(2, $peer->connectionCount());
+
+        $this->expectException(ProtocolViolationException::class);
+        $client->publishWithOptions('sensors/temp', '22.0', 0, false, new PublishOptions(topicAlias: 1));
+    }
+
+    public function testQueuedPublishExpiresWhileWaitingForCredit(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $peer->connackProperties = ['receiveMaximum' => 1];
+
+        $clock      = new FakeClock(1_700_000_000.0);
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository, $clock);
+
+        $this->connectClient($client);
+
+        $first = $client->publishWithOptions('events/first', 'one', 1);
+        $second = $client->publishWithOptions(
+            'events/second',
+            'two',
+            1,
+            false,
+            new PublishOptions(messageExpiryInterval: 5)
+        );
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+
+        $clock->advance(5);
+        $client->loopOnce(0.0);
+
+        $this->assertTrue($second->isSettled());
+        $this->assertTrue($second->getResult()?->isError() ?? false);
+        $this->assertSame(ReasonCode::UNSPECIFIED_ERROR, $second->getResult()?->reasonCode);
+        $this->assertSame(1, $repository->countPendingOutgoingMessages());
+
+        $peer->sendPubAck($first->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $this->assertTrue($first->isSettled());
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+    }
+
+    public function testQueuedPublishSendsReducedRemainingMessageExpiry(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $peer->connackProperties = ['receiveMaximum' => 1];
+
+        $clock  = new FakeClock(1_700_000_000.0);
+        $client = $this->createClient($peer, null, $clock);
+
+        $this->connectClient($client);
+
+        $first = $client->publishWithOptions('events/first', 'one', 1);
+        $client->publishWithOptions(
+            'events/second',
+            'two',
+            1,
+            false,
+            new PublishOptions(messageExpiryInterval: 10)
+        );
+
+        $this->assertNotNull($first);
+
+        $clock->advance(4);
+        $peer->sendPubAck($first->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+        $this->assertCount(2, $publishes);
+        $this->assertSame('events/second', $publishes[1]->decoded['topic']);
+        $this->assertSame(6, $publishes[1]->decoded['properties']['messageExpiryInterval']);
+    }
+
+    public function testReconnectReplaySkipsExpiredPendingPublishAndReducesRemainingExpiry(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+
+        $clock      = new FakeClock(1_700_000_000.0);
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository, $clock);
+
+        $client->connect((new ConnectionSettings())
+            ->setReconnectAutomatically(true)
+            ->setMaxReconnectAttempts(1)
+            ->setKeepAliveInterval(1000)
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: false, sessionExpiryInterval: 60)));
+
+        $first  = $client->publishWithOptions(
+            'events/first',
+            'one',
+            1,
+            false,
+            new PublishOptions(messageExpiryInterval: 10)
+        );
+        $second = $client->publishWithOptions(
+            'events/second',
+            'two',
+            1,
+            false,
+            new PublishOptions(messageExpiryInterval: 3)
+        );
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+
+        $peer->dropConnection();
+        $clock->advance(4);
+
+        $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
+        $this->assertSame(2, $peer->connectionCount());
+
+        $this->assertTrue($second->isSettled());
+        $this->assertSame(ReasonCode::UNSPECIFIED_ERROR, $second->getResult()?->reasonCode);
+        $this->assertFalse($first->isSettled());
+
+        $replayed = array_values(array_filter(
+            $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH),
+            static fn ($packet): bool => $packet->connectionIndex === 2
+        ));
+
+        $this->assertCount(2, $replayed);
+        $this->assertSame('events/first', $replayed[0]->decoded['topic']);
+        $this->assertTrue($replayed[0]->decoded['dup']);
+        $this->assertSame(6, $replayed[0]->decoded['properties']['messageExpiryInterval']);
+        $this->assertSame('events/trigger', $replayed[1]->decoded['topic']);
+        $this->assertSame(1, $repository->countPendingOutgoingMessages());
+    }
+
+    public function testInboundQoS2PendingMessageExpiresBeforePubRelDelivery(): void
+    {
+        $peer       = new ScriptedPeer();
+        $repository = new MemoryRepository();
+        $clock      = new FakeClock(1_700_000_000.0);
+        $client     = $this->createClient($peer, $repository, $clock);
+
+        $this->connectClient($client);
+
+        $delivered = [];
+
+        $repository->addSubscription(new Subscription('events/#', 2, static function (
+            string $topic,
+            string $message
+        ) use (&$delivered): void {
+            $delivered[] = [$topic, $message];
+        }));
+
+        $peer->sendPublish('events/expiring', 'payload', qos: 2, packetId: 9, properties: ['messageExpiryInterval' => 5]);
+        $client->loopOnce(0.0);
+
+        $this->assertSame([], $delivered);
+        $this->assertSame(1, $repository->countPendingIncomingMessages());
+
+        $clock->advance(5);
+        $peer->sendPubRel(9);
+        $client->loopOnce(0.0);
+
+        $this->assertSame([], $delivered);
+        $this->assertSame(0, $repository->countPendingIncomingMessages());
+
+        $pubcomps = $peer->receivedPacketsOfType(Mqtt5Wire::PUBCOMP);
+        $this->assertCount(1, $pubcomps);
+        $this->assertSame(ReasonCode::SUCCESS->value, $pubcomps[0]->decoded['reasonCode']);
+    }
+
+    public function testInboundQoS2PendingMessageIsDeliveredBeforeExpiry(): void
+    {
+        $peer       = new ScriptedPeer();
+        $repository = new MemoryRepository();
+        $clock      = new FakeClock(1_700_000_000.0);
+        $client     = $this->createClient($peer, $repository, $clock);
+
+        $this->connectClient($client);
+
+        $delivered = [];
+
+        $repository->addSubscription(new Subscription('events/#', 2, static function (
+            string $topic,
+            string $message
+        ) use (&$delivered): void {
+            $delivered[] = [$topic, $message];
+        }));
+
+        $peer->sendPublish('events/expiring', 'payload', qos: 2, packetId: 9, properties: ['messageExpiryInterval' => 5]);
+        $client->loopOnce(0.0);
+
+        $clock->advance(4);
+        $peer->sendPubRel(9);
+        $client->loopOnce(0.0);
+
+        $this->assertSame([['events/expiring', 'payload']], $delivered);
+        $this->assertSame(0, $repository->countPendingIncomingMessages());
+    }
+
+    public function testReconnectReplayRespectsReceiveMaximum(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $peer->connackProperties = ['receiveMaximum' => 1];
+
+        $client = $this->createClient($peer);
+
+        $client->connect((new ConnectionSettings())
+            ->setReconnectAutomatically(true)
+            ->setMaxReconnectAttempts(1)
+            ->setKeepAliveInterval(1000)
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: false, sessionExpiryInterval: 60)));
+
+        $first  = $client->publishWithOptions('events/first', 'one', 1);
+        $second = $client->publishWithOptions('events/second', 'two', 1);
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+
+        $peer->dropConnection();
+        $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
+        $this->assertSame(2, $peer->connectionCount());
+
+        $replayed = array_values(array_filter(
+            $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH),
+            static fn ($packet): bool => $packet->connectionIndex === 2
+        ));
+
+        $this->assertCount(2, $replayed);
+        $this->assertSame('events/first', $replayed[0]->decoded['topic']);
+        $this->assertTrue($replayed[0]->decoded['dup']);
+        $this->assertSame(0, $replayed[1]->decoded['qos']);
+
+        $peer->sendPubAck($first->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $secondReplay = array_values(array_filter(
+            $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH),
+            static fn ($packet): bool => $packet->connectionIndex === 2 && $packet->decoded['topic'] === 'events/second'
+        ));
+
+        $this->assertCount(1, $secondReplay);
+        $this->assertFalse($secondReplay[0]->decoded['dup']);
+        $this->assertFalse($second->isSettled());
+    }
+
+    private function createClient(
+        ScriptedPeer $peer,
+        ?MemoryRepository $repository = null,
+        ?FakeClock $clock = null,
+    ): Mqtt5Client
+    {
+        return new Mqtt5Client(
+            'localhost',
+            1883,
+            'limits-client',
+            repository: $repository ?? new MemoryRepository(),
+            transport: new FakePeerTransport($peer),
+            clock: $clock ?? new FakeClock(1_700_000_000.0)
+        );
+    }
+
+    private function connectClient(Mqtt5Client $client, ?Mqtt5ConnectionOptions $options = null): void
+    {
+        $client->connect((new ConnectionSettings())->setMqtt5Options(
+            $options ?? new Mqtt5ConnectionOptions(cleanStart: true)
+        ));
+    }
+}

@@ -46,6 +46,14 @@
   MQTT 5 never retransmits pending publishes on active-connection timers; automatic reconnects
   replay logical pending state from the repository by rebuilding PUBLISH/PUBREL packets instead
   of replaying raw bytes. MQTT 3 timer-based retransmission remains unchanged.
+- Enforced MQTT 5 negotiated connection limits and connection-scoped state: the server Receive Maximum is
+  used as a credit quota for concurrent unacknowledged QoS 1/2 PUBLISH packets (with queued publishes
+  drained in order on PUBACK, PUBCOMP and negative acknowledgements; other packets do not consume credits),
+  Maximum Packet Size is enforced on the complete control packet including fixed header outbound and as
+  soon as the Remaining Length is decoded inbound, topic aliases are validated and resolved against both
+  negotiated maxima before topic matching, callbacks and QoS 2 pending storage (and reset on every
+  disconnect/reconnect), and absolute message-expiry deadlines drop expired queued or replayed publishes
+  and expired pending inbound QoS 2 messages while sending reduced remaining intervals.
 
 ### Testing
 
@@ -55,6 +63,10 @@
   AUTH and server DISCONNECT packets, topic aliases, connection drops and reconnect scripts.
 - Extended `Tests\Fakes\FakeClock` with `setNow()`, `advanceMilliseconds()`, `advanceMicroseconds()` and
   `totalSleptMicroseconds()` so retry, keep-alive, message-expiry and will-delay tests never sleep for real.
+- Added deterministic fake-peer tests for Receive Maximum quotas and credit release, packet-size boundaries
+  in both directions (including early Remaining-Length rejection), topic alias lifecycle including
+  reconnect resets, and message expiry for queued, replayed and pending inbound messages, plus Mosquitto
+  integration coverage for topic aliases, receive-maximum bursts, message expiry and outbound packet limits.
 - Added MQTT 5 broker feature tests against Mosquitto 2.x and split test suite selection into `Unit`,
   `Feature` (MQTT 3) and `Mqtt5Feature` (MQTT 5) so MQTT 5 coverage is selected explicitly instead of
   being skipped. Updated the GitHub Actions matrix to run MQTT 3 suites on Mosquitto 1.6 and 2.1 and the

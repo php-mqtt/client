@@ -15,7 +15,11 @@ class PendingIncomingPublish extends PendingMessage
     /**
      * Creates a new pending incoming publish object.
      */
-    public function __construct(int $messageId, private ReceivedMessage $message)
+    public function __construct(
+        int $messageId,
+        private ReceivedMessage $message,
+        private ?float $expiresAt = null,
+    )
     {
         parent::__construct($messageId);
     }
@@ -26,5 +30,29 @@ class PendingIncomingPublish extends PendingMessage
     public function getMessage(): ReceivedMessage
     {
         return $this->message;
+    }
+
+    /**
+     * Returns the absolute message-expiry deadline as Unix timestamp with microseconds, if any.
+     */
+    public function getExpiresAt(): ?float
+    {
+        return $this->expiresAt;
+    }
+
+    /**
+     * Sets the absolute message-expiry deadline as Unix timestamp with microseconds.
+     */
+    public function setExpiresAt(?float $expiresAt): void
+    {
+        $this->expiresAt = $expiresAt;
+    }
+
+    /**
+     * Determines whether the message expiry deadline has passed at the given time.
+     */
+    public function isExpiredAt(float $now): bool
+    {
+        return $this->expiresAt !== null && $now >= $this->expiresAt;
     }
 }

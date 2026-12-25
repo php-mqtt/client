@@ -39,8 +39,11 @@ use PhpMqtt\Client\WillOptions;
  * Implements the MQTT 5 CONNECT/CONNACK connection handshake, negotiated
  * connection state, publishing with QoS 0/1/2 acknowledgement flows,
  * negative acknowledgements, QoS 2 pending state and reconnect replay from
- * logical pending state. Subscribing and unsubscribing are added in later
- * protocol implementation steps and currently fail explicitly.
+ * logical pending state. It also enforces the negotiated receive maximum flow
+ * control quota, maximum packet size in both directions, connection-scoped
+ * topic aliases in both directions and absolute message-expiry deadlines.
+ * Subscribing and unsubscribing are added in later protocol implementation
+ * steps and currently fail explicitly.
  *
  * @internal
  * @package PhpMqtt\Client\Protocol\Mqtt5
@@ -50,6 +53,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private PacketCodec $codec;
 
     private ?Repository $repository = null;
+
+    private ?Mqtt5Session $session = null;
 
     /** @var array<int, AcknowledgementHandle> */
     private array $pendingPublishHandles = [];
@@ -84,6 +89,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $connectPacket = $this->buildConnectPacket($settings, $options);
         $session       = new Mqtt5Session();
+        $session->setInboundTopicAliasMaximum($options->topicAliasMaximum);
+
+        $this->session = $session;
 
         $runtime->setBuffer('');
 
@@ -116,7 +124,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $runtime->setConnectionKeepAliveInterval($connectionInfo->serverKeepAlive);
 
-        $this->replayPendingOutgoingMessages($runtime, $repository);
+        $this->replayPendingOutgoingMessages($session, $runtime, $repository);
 
         return $session;
     }
@@ -145,7 +153,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $options?->userProperties ?? []
         );
 
-        $runtime->writeToSocket($this->codec->encode($packet));
+        $runtime->writeToSocket($this->encodeOutboundPacket($this->getSession($session), $packet));
     }
 
     /**
@@ -162,27 +170,28 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     ): ?AcknowledgementHandle
     {
         $repository = $this->getRepository();
+        $session    = $this->getSession($session);
 
-        $packetId = null;
-        $handle   = null;
+        $this->assertOutboundTopicAliasAllowed($session, $options?->topicAlias);
+
+        $packetId       = null;
+        $pendingMessage = null;
+        $handle         = null;
 
         if ($qualityOfService > 0) {
             $packetId = $repository->newMessageId();
 
             $pendingMessage = new PublishedMessage($packetId, $topic, $message, $qualityOfService, $retain, $options);
             $pendingMessage->setLastSentAt($runtime->currentDateTime());
-            $repository->addPendingOutgoingMessage($pendingMessage);
+
+            if ($options?->messageExpiryInterval !== null) {
+                $pendingMessage->setExpiresAt($runtime->now() + $options->messageExpiryInterval);
+            }
 
             $handle = new AcknowledgementHandle(
                 $packetId,
                 $qualityOfService === 1 ? MessageType::PUBLISH_ACKNOWLEDGEMENT : MessageType::PUBLISH_COMPLETE
             );
-
-            $this->pendingPublishHandles[$packetId] = $handle;
-        }
-
-        if (($client = $runtime->getClient()) !== null) {
-            $runtime->runPublishEventHandlers($client, $topic, $message, $packetId, $qualityOfService, $retain);
         }
 
         $packet = new PublishPacket(
@@ -195,7 +204,27 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $this->buildPublishProperties($options)
         );
 
-        $this->writePublishPacket($runtime, $packet);
+        // Validate the outbound packet size before adding pending state or firing hooks.
+        $encoded = $this->encodeOutboundPacket($session, $packet);
+
+        if ($pendingMessage !== null && $handle !== null) {
+            $repository->addPendingOutgoingMessage($pendingMessage);
+            $this->pendingPublishHandles[$pendingMessage->getMessageId()] = $handle;
+        }
+
+        if (($client = $runtime->getClient()) !== null) {
+            $runtime->runPublishEventHandlers($client, $topic, $message, $packetId, $qualityOfService, $retain);
+        }
+
+        if ($qualityOfService === 0) {
+            $this->writePublishPacket($runtime, $encoded, $packet);
+        } elseif ($this->hasPublishCredit($session)) {
+            $pendingMessage->markAsSent();
+            $session->markPublishInFlight($pendingMessage->getMessageId());
+            $this->registerOutboundTopicAlias($session, $packet);
+
+            $this->writePublishPacket($runtime, $encoded, $packet);
+        }
 
         return $handle;
     }
@@ -235,10 +264,25 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         int $sleepMicroseconds = 100000,
     ): void
     {
-        $received = $runtime->readAllAvailableDataFromSocket(true);
+        $session                  = $this->getSession($session);
+        $maximumInboundPacketSize = $this->maximumInboundPacketSize($runtime);
 
-        if ($received !== '') {
-            $runtime->appendToBuffer($received);
+        while (true) {
+            $chunk = $runtime->readFromSocketWithAutoReconnect(ClientRuntime::SOCKET_READ_BUFFER_SIZE, true);
+
+            if ($chunk === '') {
+                break;
+            }
+
+            $runtime->appendToBuffer($chunk);
+
+            $this->assertBufferedInboundPacketSize($runtime, $maximumInboundPacketSize);
+
+            $session = $this->getSession($session);
+
+            if (strlen($chunk) < ClientRuntime::SOCKET_READ_BUFFER_SIZE) {
+                break;
+            }
         }
 
         if ($runtime->bufferLength() > 0) {
@@ -251,6 +295,15 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             return;
         }
 
+        $session = $this->getSession($session);
+
+        $this->expireQueuedPublishes($session, $runtime);
+        $this->flushPendingOutgoingMessages($this->getSession($session), $runtime);
+
+        if (!$runtime->isConnected()) {
+            return;
+        }
+
         $runtime->handlePingTimeout();
 
         if (!$runtime->isConnected()) {
@@ -258,9 +311,26 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         if ($runtime->shouldSendPing()) {
-            $runtime->writeToSocketWithAutoReconnect($this->codec->encode(new PingReqPacket()));
+            $encoded = $this->encodeOutboundPacket($this->getSession($session), new PingReqPacket());
+            $runtime->writeToSocketWithAutoReconnect($encoded);
             $runtime->expectPingResponse();
         }
+    }
+
+    /**
+     * Returns the active MQTT 5 session, preferring the most recent connection attempt.
+     */
+    private function getSession(Session $session): Mqtt5Session
+    {
+        if ($this->session !== null) {
+            return $this->session;
+        }
+
+        if ($session instanceof Mqtt5Session) {
+            return $session;
+        }
+
+        throw new \LogicException('The MQTT 5 protocol driver does not have an active session.');
     }
 
     /**
@@ -365,7 +435,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $startedAt = $runtime->now();
 
         while (!$handshake->getState()->isTerminal()) {
-            $packet = $this->readNextPacket($runtime, $settings, $startedAt);
+            $packet = $this->readNextPacket($runtime, $settings, $startedAt, $options->maximumPacketSize);
 
             $handshake->accept($packet);
 
@@ -401,13 +471,22 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      *
      * @throws ConnectingToBrokerFailedException
      */
-    private function readNextPacket(ClientRuntime $runtime, ConnectionSettings $settings, float $startedAt): Packet
+    private function readNextPacket(
+        ClientRuntime $runtime,
+        ConnectionSettings $settings,
+        float $startedAt,
+        int $maximumPacketSize,
+    ): Packet
     {
         while (true) {
             $packet        = null;
             $requiredBytes = -1;
 
-            if ($this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes)) {
+            $decoded = $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
+
+            $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumPacketSize);
+
+            if ($decoded) {
                 $runtime->consumeBuffer($requiredBytes);
 
                 /** @var Packet $packet */
@@ -545,7 +624,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /**
      * Maps the public publish options to typed MQTT 5 publish properties.
      */
-    private function buildPublishProperties(?PublishOptions $options): PublishProperties
+    private function buildPublishProperties(
+        ?PublishOptions $options,
+        ?int $messageExpiryInterval = null,
+        bool $omitTopicAlias = false,
+    ): PublishProperties
     {
         if ($options === null) {
             return new PublishProperties();
@@ -553,13 +636,110 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         return new PublishProperties(
             $options->payloadFormatIndicator,
-            $options->messageExpiryInterval,
+            $messageExpiryInterval ?? $options->messageExpiryInterval,
             $options->contentType,
             $options->responseTopic,
             $options->correlationData,
             $options->userProperties,
-            $options->topicAlias
+            $omitTopicAlias ? null : $options->topicAlias
         );
+    }
+
+    /**
+     * Ensures the outbound topic alias is permitted by the negotiated broker maximum.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function assertOutboundTopicAliasAllowed(Mqtt5Session $session, ?int $topicAlias): void
+    {
+        if ($topicAlias === null) {
+            return;
+        }
+
+        if ($topicAlias < 1) {
+            throw new ProtocolViolationException('The topic alias must not be zero');
+        }
+
+        $maximum = $session->getConnectionInfo()?->topicAliasMaximum ?? 0;
+
+        if ($topicAlias > $maximum) {
+            throw new ProtocolViolationException(sprintf(
+                'The topic alias [%d] exceeds the maximum topic alias [%d] negotiated by the broker',
+                $topicAlias,
+                $maximum
+            ));
+        }
+    }
+
+    /**
+     * Records a client-to-broker topic alias mapping for the active connection.
+     */
+    private function registerOutboundTopicAlias(Mqtt5Session $session, PublishPacket $packet): void
+    {
+        if ($packet->properties->topicAlias !== null) {
+            $session->registerOutboundTopicAlias($packet->properties->topicAlias, $packet->topic);
+        }
+    }
+
+    /**
+     * Encodes an outbound packet and enforces the negotiated maximum packet size including fixed header.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function encodeOutboundPacket(Mqtt5Session $session, Packet $packet): string
+    {
+        $encoded = $this->codec->encode($packet);
+        $maximum = $session->getConnectionInfo()?->maximumPacketSize;
+
+        if ($maximum !== null && strlen($encoded) > $maximum) {
+            throw new ProtocolViolationException(sprintf(
+                'The outbound %s packet size [%d] exceeds the maximum packet size [%d] negotiated by the broker',
+                $packet->getType()->value,
+                strlen($encoded),
+                $maximum
+            ));
+        }
+
+        return $encoded;
+    }
+
+    /**
+     * Enforces the client's maximum inbound packet size as soon as the remaining length is known.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function assertInboundPacketSizeWithinLimit(int $requiredBytes, int $maximumPacketSize): void
+    {
+        if ($requiredBytes > 0 && $requiredBytes > $maximumPacketSize) {
+            throw new ProtocolViolationException(sprintf(
+                'The incoming packet size [%d] exceeds the maximum packet size [%d]',
+                $requiredBytes,
+                $maximumPacketSize
+            ));
+        }
+    }
+
+    /**
+     * Returns the maximum inbound packet size configured for the active connection.
+     */
+    private function maximumInboundPacketSize(ClientRuntime $runtime): int
+    {
+        return $runtime->getSettings()->getMqtt5Options()?->maximumPacketSize ?? 268_435_455;
+    }
+
+    /**
+     * Validates the packet currently at the start of the receive buffer without buffering its body.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function assertBufferedInboundPacketSize(ClientRuntime $runtime, int $maximumPacketSize): void
+    {
+        $packet        = null;
+        $requiredBytes = -1;
+
+        $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
+
+        $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumPacketSize);
     }
 
     /**
@@ -567,10 +747,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      *
      * @throws DataTransferException
      */
-    private function writePublishPacket(ClientRuntime $runtime, PublishPacket $packet): void
+    private function writePublishPacket(ClientRuntime $runtime, string $encoded, PublishPacket $packet): void
     {
         try {
-            $runtime->writeToSocket($this->codec->encode($packet));
+            $runtime->writeToSocket($encoded);
         } catch (DataTransferException $e) {
             if (!$runtime->getSettings()->shouldReconnectAutomatically()) {
                 throw $e;
@@ -585,45 +765,249 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             // QoS 1/2 messages were replayed from logical pending state while connecting.
             // QoS 0 messages have no pending state, so send the freshly encoded packet once.
             if ($packet->qualityOfService === 0) {
-                $runtime->writeToSocket($this->codec->encode($packet));
+                $session = $this->getSessionFromDriver();
+
+                $this->assertOutboundTopicAliasAllowed($session, $packet->properties->topicAlias);
+
+                $runtime->writeToSocket($this->encodeOutboundPacket($session, $packet));
             }
         }
+    }
+
+    /**
+     * Determines whether the session can start another outgoing QoS 1/2 publish.
+     */
+    private function hasPublishCredit(Mqtt5Session $session): bool
+    {
+        $maximum = $session->getConnectionInfo()?->receiveMaximum ?? 65535;
+
+        return $session->countInFlightPublishes() < $maximum;
     }
 
     /**
      * Replays pending outgoing messages from logical repository state after connecting.
      *
      * QoS 2 messages which already received PUBREC are replayed as PUBREL, all other
-     * QoS 1/2 messages are encoded again as duplicate PUBLISH packets.
+     * QoS 1/2 messages are encoded again as duplicate PUBLISH packets. Replay respects
+     * the negotiated receive maximum and message-expiry deadlines.
      *
      * @throws DataTransferException
      */
-    private function replayPendingOutgoingMessages(ClientRuntime $runtime, Repository $repository): void
+    private function replayPendingOutgoingMessages(Mqtt5Session $session, ClientRuntime $runtime, Repository $repository): void
     {
+        $this->flushPendingOutgoingMessages($session, $runtime, false);
+    }
+
+    /**
+     * Starts queued or pending QoS 1/2 publishes while the server receive maximum allows it.
+     *
+     * @throws DataTransferException
+     */
+    private function flushPendingOutgoingMessages(Mqtt5Session $session, ClientRuntime $runtime, bool $allowReconnect = true): void
+    {
+        $repository = $this->getRepository();
+
         foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
             if (!$pendingMessage instanceof PublishedMessage) {
                 continue;
             }
 
-            if ($pendingMessage->getQualityOfServiceLevel() === 2 && $pendingMessage->hasBeenReceived()) {
-                $runtime->writeToSocket($this->codec->encode(new PubRelPacket($pendingMessage->getMessageId())));
-            } else {
-                $packet = new PublishPacket(
-                    $pendingMessage->getTopicName(),
-                    $pendingMessage->getMessage(),
-                    $pendingMessage->getQualityOfServiceLevel(),
-                    true,
-                    $pendingMessage->wantsToBeRetained(),
-                    $pendingMessage->getMessageId(),
-                    $this->buildPublishProperties($pendingMessage->getPublishOptions())
-                );
+            $session  = $this->getSession($session);
+            $packetId = $pendingMessage->getMessageId();
 
-                $runtime->writeToSocket($this->codec->encode($packet));
+            if ($session->isPublishInFlight($packetId)) {
+                continue;
+            }
+
+            if (!$this->hasPublishCredit($session)) {
+                break;
+            }
+
+            $now = $runtime->now();
+
+            if ($pendingMessage->getQualityOfServiceLevel() === 2 && $pendingMessage->hasBeenReceived()) {
+                $encoded = $this->encodeOutboundPacket($session, new PubRelPacket($packetId));
+
+                $session->markPublishInFlight($packetId);
+
+                if (!$this->writeFlushedPacket($runtime, $encoded, $allowReconnect)) {
+                    return;
+                }
+
+                $pendingMessage->setLastSentAt($runtime->currentDateTime());
+                $pendingMessage->incrementSendingAttempts();
+
+                continue;
+            }
+
+            if ($this->isPendingPublishExpired($pendingMessage, $now)) {
+                $this->discardExpiredPublish($session, $packetId);
+
+                continue;
+            }
+
+            $options    = $pendingMessage->getPublishOptions();
+            $properties = $this->buildPublishProperties(
+                $options,
+                $this->effectiveExpiryInterval($pendingMessage, $now),
+                $this->shouldOmitTopicAliasOnReplay($session, $options)
+            );
+
+            $packet = new PublishPacket(
+                $pendingMessage->getTopicName(),
+                $pendingMessage->getMessage(),
+                $pendingMessage->getQualityOfServiceLevel(),
+                $pendingMessage->hasBeenSent(),
+                $pendingMessage->wantsToBeRetained(),
+                $packetId,
+                $properties
+            );
+
+            $encoded = $this->codec->encode($packet);
+            $maximum = $session->getConnectionInfo()?->maximumPacketSize;
+
+            if ($maximum !== null && strlen($encoded) > $maximum) {
+                $repository->removePendingOutgoingMessage($packetId);
+                $this->settlePublishHandle($packetId, new AcknowledgementResult(
+                    ReasonCode::PACKET_TOO_LARGE,
+                    'The pending message exceeds the maximum packet size negotiated by the broker.',
+                    [],
+                    $packetId
+                ));
+
+                continue;
+            }
+
+            $pendingMessage->markAsSent();
+            $this->registerOutboundTopicAlias($session, $packet);
+            $session->markPublishInFlight($packetId);
+
+            if (!$this->writeFlushedPacket($runtime, $encoded, $allowReconnect)) {
+                return;
             }
 
             $pendingMessage->setLastSentAt($runtime->currentDateTime());
             $pendingMessage->incrementSendingAttempts();
         }
+    }
+
+    /**
+     * Writes a queued packet, reconnecting if configured. Returns false when a reconnect took over.
+     *
+     * @throws DataTransferException
+     */
+    private function writeFlushedPacket(ClientRuntime $runtime, string $encoded, bool $allowReconnect = true): bool
+    {
+        try {
+            $runtime->writeToSocket($encoded);
+
+            return true;
+        } catch (DataTransferException $e) {
+            if (!$allowReconnect || !$runtime->getSettings()->shouldReconnectAutomatically()) {
+                throw $e;
+            }
+
+            try {
+                $runtime->reconnect();
+            } catch (ConnectingToBrokerFailedException) {
+                throw $e;
+            }
+
+            return false;
+        }
+    }
+
+    /**
+     * Discards queued outgoing messages whose absolute message-expiry deadline has passed.
+     */
+    private function expireQueuedPublishes(Mqtt5Session $session, ClientRuntime $runtime): void
+    {
+        $now = $runtime->now();
+
+        foreach ($this->getRepository()->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
+            if (!$pendingMessage instanceof PublishedMessage) {
+                continue;
+            }
+
+            $packetId = $pendingMessage->getMessageId();
+
+            if ($session->isPublishInFlight($packetId)) {
+                continue;
+            }
+
+            if ($pendingMessage->getQualityOfServiceLevel() === 2 && $pendingMessage->hasBeenReceived()) {
+                continue;
+            }
+
+            if ($this->isPendingPublishExpired($pendingMessage, $now)) {
+                $this->discardExpiredPublish($session, $packetId);
+            }
+        }
+    }
+
+    /**
+     * Determines whether the absolute message-expiry deadline of a pending publish has passed.
+     */
+    private function isPendingPublishExpired(PublishedMessage $message, float $now): bool
+    {
+        $expiresAt = $message->getExpiresAt();
+
+        return $expiresAt !== null && $now >= $expiresAt;
+    }
+
+    /**
+     * Returns the remaining message-expiry interval in whole seconds, if the message expires.
+     */
+    private function effectiveExpiryInterval(PublishedMessage $message, float $now): ?int
+    {
+        $expiresAt = $message->getExpiresAt();
+
+        if ($expiresAt === null) {
+            return null;
+        }
+
+        $original  = $message->getPublishOptions()?->messageExpiryInterval;
+        $remaining = $expiresAt - $now;
+
+        if ($remaining <= 0) {
+            return 0;
+        }
+
+        $seconds = (int) ceil($remaining);
+
+        return $original !== null ? min($original, $seconds) : $seconds;
+    }
+
+    /**
+     * Determines whether a replayed topic alias exceeds the newly negotiated broker maximum.
+     */
+    private function shouldOmitTopicAliasOnReplay(Mqtt5Session $session, ?PublishOptions $options): bool
+    {
+        $topicAlias = $options?->topicAlias;
+
+        if ($topicAlias === null) {
+            return false;
+        }
+
+        $maximum = $session->getConnectionInfo()?->topicAliasMaximum ?? 0;
+
+        return $topicAlias > $maximum;
+    }
+
+    /**
+     * Removes and settles an expired queued publish.
+     */
+    private function discardExpiredPublish(Mqtt5Session $session, int $packetId): void
+    {
+        $this->getRepository()->removePendingOutgoingMessage($packetId);
+        $session->releasePublishCredit($packetId);
+
+        $this->settlePublishHandle($packetId, new AcknowledgementResult(
+            ReasonCode::UNSPECIFIED_ERROR,
+            'The message expired before it could be sent.',
+            [],
+            $packetId
+        ));
     }
 
     /**
@@ -633,8 +1017,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      */
     private function writePubRelPacket(ClientRuntime $runtime, int $packetId): void
     {
+        $encoded = $this->encodeOutboundPacket($this->getSessionFromDriver(), new PubRelPacket($packetId));
+
         try {
-            $runtime->writeToSocket($this->codec->encode(new PubRelPacket($packetId)));
+            $runtime->writeToSocket($encoded);
         } catch (DataTransferException $e) {
             if (!$runtime->getSettings()->shouldReconnectAutomatically()) {
                 throw $e;
@@ -649,9 +1035,23 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
+     * Returns the active session tracked by the driver.
+     *
+     * @throws \LogicException
+     */
+    private function getSessionFromDriver(): Mqtt5Session
+    {
+        if ($this->session === null) {
+            throw new \LogicException('The MQTT 5 protocol driver does not have an active session.');
+        }
+
+        return $this->session;
+    }
+
+    /**
      * Handles an incoming PUBACK for an outgoing QoS 1 PUBLISH.
      */
-    private function handlePubAck(PubAckPacket $packet): void
+    private function handlePubAck(Mqtt5Session $session, ClientRuntime $runtime, PubAckPacket $packet): void
     {
         $repository = $this->getRepository();
         $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
@@ -661,7 +1061,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         $repository->removePendingOutgoingMessage($packet->packetId);
+        $session->releasePublishCredit($packet->packetId);
         $this->settlePublishHandle($packet->packetId, $this->buildAcknowledgementResult($packet));
+        $this->flushPendingOutgoingMessages($this->getSession($session), $runtime);
     }
 
     /**
@@ -669,7 +1071,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      *
      * @throws DataTransferException
      */
-    private function handlePubRec(ClientRuntime $runtime, PubRecPacket $packet): void
+    private function handlePubRec(Mqtt5Session $session, ClientRuntime $runtime, PubRecPacket $packet): void
     {
         $repository = $this->getRepository();
         $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
@@ -680,7 +1082,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($packet->reasonCode->isError()) {
             $repository->removePendingOutgoingMessage($packet->packetId);
+            $session->releasePublishCredit($packet->packetId);
             $this->settlePublishHandle($packet->packetId, $this->buildAcknowledgementResult($packet));
+            $this->flushPendingOutgoingMessages($this->getSession($session), $runtime);
 
             return;
         }
@@ -700,7 +1104,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /**
      * Handles an incoming PUBCOMP for an outgoing QoS 2 PUBLISH.
      */
-    private function handlePubComp(PubCompPacket $packet): void
+    private function handlePubComp(Mqtt5Session $session, ClientRuntime $runtime, PubCompPacket $packet): void
     {
         $repository = $this->getRepository();
         $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
@@ -710,18 +1114,68 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         $repository->removePendingOutgoingMessage($packet->packetId);
+        $session->releasePublishCredit($packet->packetId);
         $this->settlePublishHandle($packet->packetId, $this->buildAcknowledgementResult($packet));
+        $this->flushPendingOutgoingMessages($this->getSession($session), $runtime);
+    }
+
+    /**
+     * Resolves the effective topic name of an incoming PUBLISH using connection-scoped topic aliases.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function resolveIncomingTopic(Mqtt5Session $session, PublishPacket $packet): string
+    {
+        $topicAlias = $packet->properties->topicAlias;
+
+        if ($topicAlias === null) {
+            return $packet->topic;
+        }
+
+        if ($topicAlias < 1) {
+            throw new ProtocolViolationException('The topic alias must not be zero');
+        }
+
+        $maximum = $session->getInboundTopicAliasMaximum();
+
+        if ($topicAlias > $maximum) {
+            throw new ProtocolViolationException(sprintf(
+                'The topic alias [%d] exceeds the maximum topic alias [%d] accepted by the client',
+                $topicAlias,
+                $maximum
+            ));
+        }
+
+        if ($packet->topic !== '') {
+            $session->registerInboundTopicAlias($topicAlias, $packet->topic);
+
+            return $packet->topic;
+        }
+
+        $resolved = $session->resolveInboundTopicAlias($topicAlias);
+
+        if ($resolved === null) {
+            throw new ProtocolViolationException(sprintf(
+                'The topic alias [%d] is not established on this connection',
+                $topicAlias
+            ));
+        }
+
+        return $resolved;
     }
 
     /**
      * Handles an incoming PUBLISH packet including its QoS acknowledgement flow.
      *
      * @throws DataTransferException
+     * @throws ProtocolViolationException
      */
-    private function handleIncomingPublish(ClientRuntime $runtime, PublishPacket $packet): void
+    private function handleIncomingPublish(Mqtt5Session $session, ClientRuntime $runtime, PublishPacket $packet): void
     {
+        $topic = $this->resolveIncomingTopic($session, $packet);
+
         $message = new ReceivedMessage(
-            $packet->topic,
+            $topic,
             $packet->payload,
             $packet->qualityOfService,
             $packet->duplicate,
@@ -731,15 +1185,23 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         );
 
         if ($packet->qualityOfService === 2) {
+            $expiresAt = null;
+            $expiry    = $packet->properties->messageExpiryInterval;
+
+            if ($expiry !== null) {
+                $expiresAt = $runtime->now() + $expiry;
+            }
+
             try {
                 $this->getRepository()->addPendingIncomingMessage(
-                    new PendingIncomingPublish((int) $packet->packetId, $message)
+                    new PendingIncomingPublish((int) $packet->packetId, $message, $expiresAt)
                 );
             } catch (PendingMessageAlreadyExistsException) {
                 // A duplicate QoS 2 PUBLISH is acknowledged again without replacing stored state.
             }
 
-            $runtime->writeToSocket($this->codec->encode(new PubRecPacket((int) $packet->packetId, ReasonCode::SUCCESS)));
+            $encoded = $this->encodeOutboundPacket($session, new PubRecPacket((int) $packet->packetId, ReasonCode::SUCCESS));
+            $runtime->writeToSocket($encoded);
 
             return;
         }
@@ -747,7 +1209,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $this->deliverIncomingMessage($runtime, $message);
 
         if ($packet->qualityOfService === 1) {
-            $runtime->writeToSocket($this->codec->encode(new PubAckPacket((int) $packet->packetId, ReasonCode::SUCCESS)));
+            $encoded = $this->encodeOutboundPacket($session, new PubAckPacket((int) $packet->packetId, ReasonCode::SUCCESS));
+            $runtime->writeToSocket($encoded);
         }
     }
 
@@ -756,19 +1219,23 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      *
      * @throws DataTransferException
      */
-    private function handlePubRel(ClientRuntime $runtime, PubRelPacket $packet): void
+    private function handlePubRel(Mqtt5Session $session, ClientRuntime $runtime, PubRelPacket $packet): void
     {
         $repository = $this->getRepository();
         $pending    = $repository->getPendingIncomingMessage($packet->packetId);
         $reasonCode = ReasonCode::PACKET_IDENTIFIER_NOT_FOUND;
 
         if ($pending instanceof PendingIncomingPublish) {
-            $this->deliverIncomingMessage($runtime, $pending->getMessage());
+            if (!$pending->isExpiredAt($runtime->now())) {
+                $this->deliverIncomingMessage($runtime, $pending->getMessage());
+            }
+
             $repository->removePendingIncomingMessage($packet->packetId);
             $reasonCode = ReasonCode::SUCCESS;
         }
 
-        $runtime->writeToSocket($this->codec->encode(new PubCompPacket($packet->packetId, $reasonCode)));
+        $encoded = $this->encodeOutboundPacket($session, new PubCompPacket($packet->packetId, $reasonCode));
+        $runtime->writeToSocket($encoded);
     }
 
     /**
@@ -837,19 +1304,26 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      * @throws DataTransferException
      * @throws ProtocolViolationException
      */
-    private function processBuffer(Session $session, ClientRuntime $runtime): void
+    private function processBuffer(Mqtt5Session $session, ClientRuntime $runtime): void
     {
+        $maximumInboundPacketSize = $this->maximumInboundPacketSize($runtime);
+
         while (true) {
             $packet        = null;
             $requiredBytes = -1;
 
-            if (!$this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes)) {
+            $decoded = $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
+
+            $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumInboundPacketSize);
+
+            if (!$decoded) {
                 return;
             }
 
             $runtime->consumeBuffer($requiredBytes);
 
             /** @var Packet $packet */
+            $session = $this->getSession($session);
             $this->handleConnectedPacket($session, $runtime, $packet);
         }
     }
@@ -860,34 +1334,34 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      * @throws DataTransferException
      * @throws ProtocolViolationException
      */
-    private function handleConnectedPacket(Session $session, ClientRuntime $runtime, Packet $packet): void
+    private function handleConnectedPacket(Mqtt5Session $session, ClientRuntime $runtime, Packet $packet): void
     {
         if ($packet instanceof PublishPacket) {
-            $this->handleIncomingPublish($runtime, $packet);
+            $this->handleIncomingPublish($session, $runtime, $packet);
 
             return;
         }
 
         if ($packet instanceof PubAckPacket) {
-            $this->handlePubAck($packet);
+            $this->handlePubAck($session, $runtime, $packet);
 
             return;
         }
 
         if ($packet instanceof PubRecPacket) {
-            $this->handlePubRec($runtime, $packet);
+            $this->handlePubRec($session, $runtime, $packet);
 
             return;
         }
 
         if ($packet instanceof PubRelPacket) {
-            $this->handlePubRel($runtime, $packet);
+            $this->handlePubRel($session, $runtime, $packet);
 
             return;
         }
 
         if ($packet instanceof PubCompPacket) {
-            $this->handlePubComp($packet);
+            $this->handlePubComp($session, $runtime, $packet);
 
             return;
         }
