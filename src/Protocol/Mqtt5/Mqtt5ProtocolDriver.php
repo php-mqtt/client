@@ -17,6 +17,8 @@ use PhpMqtt\Client\Exceptions\NotImplementedException;
 use PhpMqtt\Client\Exceptions\PendingMessageAlreadyExistsException;
 use PhpMqtt\Client\Exceptions\PendingMessageNotFoundException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
+use PhpMqtt\Client\Exceptions\UnsupportedFeatureException;
+use PhpMqtt\Client\MessageContext;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\PendingIncomingPublish;
@@ -29,8 +31,14 @@ use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\PublishProperties;
 use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\ReceivedMessage;
+use PhpMqtt\Client\RetainHandling;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\SubscribeOptions;
+use PhpMqtt\Client\SubscribeRequest;
+use PhpMqtt\Client\Subscription;
+use PhpMqtt\Client\SubscriptionOptions;
+use PhpMqtt\Client\TopicFilterResult;
+use PhpMqtt\Client\UnsubscribeRequest;
 use PhpMqtt\Client\WillOptions;
 
 /**
@@ -38,12 +46,12 @@ use PhpMqtt\Client\WillOptions;
  *
  * Implements the MQTT 5 CONNECT/CONNACK connection handshake, negotiated
  * connection state, publishing with QoS 0/1/2 acknowledgement flows,
- * negative acknowledgements, QoS 2 pending state and reconnect replay from
- * logical pending state. It also enforces the negotiated receive maximum flow
- * control quota, maximum packet size in both directions, connection-scoped
- * topic aliases in both directions and absolute message-expiry deadlines.
- * Subscribing and unsubscribing are added in later protocol implementation
- * steps and currently fail explicitly.
+ * subscribing and unsubscribing with MQTT 5 properties and reason codes,
+ * inbound message delivery with typed message context, negative
+ * acknowledgements, QoS 2 pending state and reconnect replay from logical
+ * pending state. It also enforces the negotiated receive maximum flow control
+ * quota, maximum packet size in both directions, connection-scoped topic
+ * aliases in both directions and absolute message-expiry deadlines.
  *
  * @internal
  * @package PhpMqtt\Client\Protocol\Mqtt5
@@ -58,6 +66,12 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
     /** @var array<int, AcknowledgementHandle> */
     private array $pendingPublishHandles = [];
+
+    /** @var array<int, PendingSubscribeOperation> */
+    private array $pendingSubscribeOperations = [];
+
+    /** @var array<int, array{handle: AcknowledgementHandle, filters: string[]}> */
+    private array $pendingUnsubscribes = [];
 
     /**
      * Creates a new MQTT 5 protocol driver.
@@ -172,6 +186,24 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $repository = $this->getRepository();
         $session    = $this->getSession($session);
 
+        $connectionInfo = $session->getConnectionInfo();
+
+        if ($connectionInfo !== null) {
+            if ($qualityOfService > $connectionInfo->maximumQos) {
+                throw new UnsupportedFeatureException(sprintf(
+                    'The broker supports a maximum QoS of %d, but QoS %d was requested.',
+                    $connectionInfo->maximumQos,
+                    $qualityOfService
+                ));
+            }
+
+            if ($retain && !$connectionInfo->retainAvailable) {
+                throw new UnsupportedFeatureException(
+                    'The broker does not support retained messages, but a retained publish was requested.'
+                );
+            }
+        }
+
         $this->assertOutboundTopicAliasAllowed($session, $options?->topicAlias);
 
         $packetId       = null;
@@ -238,7 +270,74 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         SubscribeOptions $options,
     ): ?AcknowledgementHandle
     {
-        throw new NotImplementedException('Subscribing to MQTT 5 topics is not implemented yet.');
+        $session        = $this->getSession($session);
+        $connectionInfo = $session->getConnectionInfo();
+
+        $subscriptions = [];
+        foreach ($options->subscriptions as $index => $subscriptionOptions) {
+            $this->assertSubscriptionSupported($connectionInfo, $subscriptionOptions);
+
+            $subscriptions[$index] = new Subscription(
+                $subscriptionOptions->topicFilter,
+                $subscriptionOptions->qualityOfService,
+                $subscriptionOptions->callback,
+                $subscriptionOptions->subscriptionIdentifier,
+                $subscriptionOptions->userProperties,
+                $subscriptionOptions->noLocal,
+                $subscriptionOptions->retainAsPublished,
+                $subscriptionOptions->retainHandling
+            );
+        }
+
+        $repository = $this->getRepository();
+        $groups     = $this->groupSubscriptionsForPackets($subscriptions);
+
+        $handle    = null;
+        $operation = null;
+
+        foreach ($groups as $group) {
+            $session  = $this->getSession($session);
+            $packetId = $repository->newMessageId();
+
+            if ($handle === null) {
+                $handle                          = new AcknowledgementHandle($packetId, MessageType::SUBSCRIBE_ACKNOWLEDGEMENT);
+                $operation                       = new PendingSubscribeOperation($handle, $packetId);
+                $operation->subscriptionsByIndex = $subscriptions;
+            }
+
+            $indices           = $group['indices'];
+            $groupSubs         = $group['subscriptions'];
+            $firstSubscription = $groupSubs[0];
+
+            $topics = [];
+            foreach ($groupSubs as $subscription) {
+                $topics[] = new SubscriptionTopic(
+                    $subscription->getTopicFilter(),
+                    $subscription->getQualityOfServiceLevel(),
+                    $subscription->isNoLocal(),
+                    $subscription->isRetainAsPublished(),
+                    $subscription->getRetainHandling()
+                );
+            }
+
+            $packet = new SubscribePacket(
+                $packetId,
+                $topics,
+                $firstSubscription->getSubscriptionIdentifier(),
+                $firstSubscription->getUserProperties()
+            );
+
+            $encoded = $this->encodeOutboundPacket($session, $packet);
+
+            $operation->packetIndices[$packetId]         = $indices;
+            $this->pendingSubscribeOperations[$packetId] = $operation;
+
+            $repository->addPendingOutgoingMessage(new SubscribeRequest($packetId, $groupSubs));
+
+            $this->writeFlushedPacket($runtime, $encoded);
+        }
+
+        return $handle;
     }
 
     /**
@@ -250,7 +349,104 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         array $topicFilters,
     ): ?AcknowledgementHandle
     {
-        throw new NotImplementedException('Unsubscribing from MQTT 5 topics is not implemented yet.');
+        $session    = $this->getSession($session);
+        $repository = $this->getRepository();
+        $packetId   = $repository->newMessageId();
+        $handle     = new AcknowledgementHandle($packetId, MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT);
+
+        $encoded = $this->encodeOutboundPacket($session, new UnsubscribePacket($packetId, array_values($topicFilters)));
+
+        $repository->addPendingOutgoingMessage(new UnsubscribeRequest($packetId, $topicFilters));
+        $this->pendingUnsubscribes[$packetId] = [
+            'handle'  => $handle,
+            'filters' => array_values($topicFilters),
+        ];
+
+        $this->writeFlushedPacket($runtime, $encoded);
+
+        return $handle;
+    }
+
+    /**
+     * Checks the negotiated broker capabilities against a requested subscription.
+     *
+     * @throws UnsupportedFeatureException
+     */
+    private function assertSubscriptionSupported(
+        ?ConnectionInfo $connectionInfo,
+        SubscriptionOptions $options,
+    ): void
+    {
+        if ($connectionInfo === null) {
+            return;
+        }
+
+        if ($options->qualityOfService > $connectionInfo->maximumQos) {
+            throw new UnsupportedFeatureException(sprintf(
+                'The broker supports a maximum QoS of %d, but QoS %d was requested for topic filter [%s].',
+                $connectionInfo->maximumQos,
+                $options->qualityOfService,
+                $options->topicFilter
+            ));
+        }
+
+        if (str_starts_with($options->topicFilter, '$share/') && !$connectionInfo->sharedSubscriptionAvailable) {
+            throw new UnsupportedFeatureException(sprintf(
+                'The broker does not support shared subscriptions, but [%s] was requested.',
+                $options->topicFilter
+            ));
+        }
+
+        if ((str_contains($options->topicFilter, '+') || str_contains($options->topicFilter, '#'))
+            && !$connectionInfo->wildcardSubscriptionAvailable
+        ) {
+            throw new UnsupportedFeatureException(sprintf(
+                'The broker does not support wildcard subscriptions, but [%s] was requested.',
+                $options->topicFilter
+            ));
+        }
+
+        if ($options->subscriptionIdentifier !== null && !$connectionInfo->subscriptionIdentifiersAvailable) {
+            throw new UnsupportedFeatureException(
+                'The broker does not support subscription identifiers, but a subscription identifier was requested.'
+            );
+        }
+
+        if ($options->retainHandling !== RetainHandling::DO_NOT_SEND && !$connectionInfo->retainAvailable) {
+            throw new UnsupportedFeatureException(
+                'The broker does not support retained messages; retain handling must be DO_NOT_SEND.'
+            );
+        }
+    }
+
+    /**
+     * Groups subscriptions into SUBSCRIBE packets by packet-level subscription identifier and user properties.
+     *
+     * @param array<int, Subscription> $subscriptions
+     *
+     * @return array<int, array{indices: int[], subscriptions: Subscription[]}>
+     */
+    private function groupSubscriptionsForPackets(array $subscriptions): array
+    {
+        $groups = [];
+
+        foreach ($subscriptions as $index => $subscription) {
+            $userProperties = array_map(
+                static fn ($property): array => [$property->name, $property->value],
+                $subscription->getUserProperties()
+            );
+
+            $key = serialize([$subscription->getSubscriptionIdentifier(), $userProperties]);
+
+            if (!isset($groups[$key])) {
+                $groups[$key] = ['indices' => [], 'subscriptions' => []];
+            }
+
+            $groups[$key]['indices'][]       = $index;
+            $groups[$key]['subscriptions'][] = $subscription;
+        }
+
+        return array_values($groups);
     }
 
     /**
@@ -796,6 +992,51 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function replayPendingOutgoingMessages(Mqtt5Session $session, ClientRuntime $runtime, Repository $repository): void
     {
         $this->flushPendingOutgoingMessages($session, $runtime, false);
+
+        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
+            if ($pendingMessage instanceof SubscribeRequest) {
+                $encoded = $this->encodeOutboundPacket($session, $this->buildSubscribePacketFromRequest($pendingMessage));
+            } elseif ($pendingMessage instanceof UnsubscribeRequest) {
+                $encoded = $this->encodeOutboundPacket($session, new UnsubscribePacket(
+                    $pendingMessage->getMessageId(),
+                    $pendingMessage->getTopicFilters()
+                ));
+            } else {
+                continue;
+            }
+
+            $runtime->writeToSocket($encoded);
+            $pendingMessage->setLastSentAt($runtime->currentDateTime());
+            $pendingMessage->incrementSendingAttempts();
+        }
+    }
+
+    /**
+     * Rebuilds a SUBSCRIBE packet from a pending logical subscribe request.
+     */
+    private function buildSubscribePacketFromRequest(SubscribeRequest $request): SubscribePacket
+    {
+        $subscriptions = $request->getSubscriptions();
+        $topics        = [];
+
+        foreach ($subscriptions as $subscription) {
+            $topics[] = new SubscriptionTopic(
+                $subscription->getTopicFilter(),
+                $subscription->getQualityOfServiceLevel(),
+                $subscription->isNoLocal(),
+                $subscription->isRetainAsPublished(),
+                $subscription->getRetainHandling()
+            );
+        }
+
+        $firstSubscription = $subscriptions[0] ?? null;
+
+        return new SubscribePacket(
+            $request->getMessageId(),
+            $topics,
+            $firstSubscription?->getSubscriptionIdentifier(),
+            $firstSubscription?->getUserProperties() ?? []
+        );
     }
 
     /**
@@ -1239,14 +1480,180 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
+     * Handles an incoming SUBACK for a pending SUBSCRIBE request.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function handleSubAck(SubAckPacket $packet): void
+    {
+        $operation = $this->pendingSubscribeOperations[$packet->packetId] ?? null;
+
+        if ($operation === null) {
+            return;
+        }
+
+        $indices = $operation->packetIndices[$packet->packetId] ?? [];
+
+        if (count($packet->reasonCodes) !== count($indices)) {
+            throw new ProtocolViolationException(sprintf(
+                'The broker responded with %d SUBACK reason codes, but %d subscriptions were requested in the packet.',
+                count($packet->reasonCodes),
+                count($indices)
+            ));
+        }
+
+        $repository = $this->getRepository();
+
+        foreach ($indices as $position => $index) {
+            $reasonCode   = $packet->reasonCodes[$position];
+            $subscription = $operation->subscriptionsByIndex[$index];
+
+            $operation->reasonCodesByIndex[$index] = $reasonCode;
+
+            if ($reasonCode->isError()) {
+                continue;
+            }
+
+            $subscription->setQualityOfServiceLevel($reasonCode->value);
+            $repository->addSubscription($subscription);
+        }
+
+        $repository->removePendingOutgoingMessage($packet->packetId);
+        unset($operation->packetIndices[$packet->packetId], $this->pendingSubscribeOperations[$packet->packetId]);
+
+        if ($operation->packetIndices !== []) {
+            return;
+        }
+
+        $filterResults = [];
+
+        foreach ($operation->subscriptionsByIndex as $index => $subscription) {
+            $filterResults[] = new TopicFilterResult(
+                $subscription->getTopicFilter(),
+                $operation->reasonCodesByIndex[$index]
+            );
+        }
+
+        if (!$operation->handle->isSettled()) {
+            $operation->handle->settle(new AcknowledgementResult(
+                $this->aggregateFilterReasonCode($operation->reasonCodesByIndex),
+                $packet->reasonString,
+                $packet->userProperties,
+                $operation->firstPacketId,
+                $filterResults
+            ));
+        }
+    }
+
+    /**
+     * Handles an incoming UNSUBACK for a pending UNSUBSCRIBE request.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function handleUnsubAck(UnsubAckPacket $packet): void
+    {
+        $pending = $this->pendingUnsubscribes[$packet->packetId] ?? null;
+
+        if ($pending === null) {
+            return;
+        }
+
+        $filters = $pending['filters'];
+
+        if (count($packet->reasonCodes) !== count($filters)) {
+            throw new ProtocolViolationException(sprintf(
+                'The broker responded with %d UNSUBACK reason codes, but %d topic filters were requested.',
+                count($packet->reasonCodes),
+                count($filters)
+            ));
+        }
+
+        $repository    = $this->getRepository();
+        $filterResults = [];
+        $reasonCodes   = [];
+
+        foreach ($filters as $index => $topicFilter) {
+            $reasonCode          = $packet->reasonCodes[$index];
+            $reasonCodes[$index] = $reasonCode;
+            $filterResults[]     = new TopicFilterResult($topicFilter, $reasonCode);
+
+            if ($reasonCode->isError()) {
+                continue;
+            }
+
+            $repository->removeSubscription($topicFilter);
+        }
+
+        $repository->removePendingOutgoingMessage($packet->packetId);
+        unset($this->pendingUnsubscribes[$packet->packetId]);
+
+        if (!$pending['handle']->isSettled()) {
+            $pending['handle']->settle(new AcknowledgementResult(
+                $this->aggregateFilterReasonCode($reasonCodes),
+                $packet->reasonString,
+                $packet->userProperties,
+                $packet->packetId,
+                $filterResults
+            ));
+        }
+    }
+
+    /**
+     * Aggregates per-topic-filter reason codes into a single operation-level reason code.
+     *
+     * The first error reason code wins. If all filters succeeded with the same reason code,
+     * that code is used; otherwise the aggregate code is SUCCESS.
+     *
+     * @param array<int, ReasonCode> $reasonCodes
+     */
+    private function aggregateFilterReasonCode(array $reasonCodes): ReasonCode
+    {
+        $firstCode = null;
+
+        foreach ($reasonCodes as $reasonCode) {
+            if ($reasonCode->isError()) {
+                return $reasonCode;
+            }
+
+            $firstCode ??= $reasonCode;
+        }
+
+        if ($firstCode === null) {
+            return ReasonCode::SUCCESS;
+        }
+
+        foreach ($reasonCodes as $reasonCode) {
+            if ($reasonCode !== $firstCode) {
+                return ReasonCode::SUCCESS;
+            }
+        }
+
+        return $firstCode;
+    }
+
+    /**
      * Delivers a received message to matching subscriptions and message received hooks.
      */
     private function deliverIncomingMessage(ClientRuntime $runtime, ReceivedMessage $message): void
     {
+        $seenFilters = [];
+
         foreach ($this->getRepository()->getSubscriptionsMatchingTopic($message->topic) as $subscriber) {
+            $topicFilter = $subscriber->getTopicFilter();
+
+            // Each matching subscription receives a given PUBLISH at most once, even if a
+            // custom repository returns the same filter multiple times.
+            if (isset($seenFilters[$topicFilter])) {
+                continue;
+            }
+
+            $seenFilters[$topicFilter] = true;
+
             if ($subscriber->getCallback() === null) {
                 continue;
             }
+
+            $context = $this->buildMessageContext($message, $subscriber);
 
             try {
                 call_user_func(
@@ -1254,7 +1661,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                     $message->topic,
                     $message->payload,
                     $message->retain,
-                    $subscriber->getMatchedWildcards($message->topic)
+                    $subscriber->getMatchedWildcards($message->topic),
+                    $context
                 );
             } catch (\Throwable) {
                 // Subscriber exceptions must not prevent acknowledgement of an incoming publish.
@@ -1262,14 +1670,56 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         if (($client = $runtime->getClient()) !== null) {
+            $hookContext = new MessageContext(
+                $message,
+                $message->properties->subscriptionIdentifiers,
+                [],
+                null,
+                $message->retain
+            );
+
             $runtime->runMessageReceivedEventHandlers(
                 $client,
                 $message->topic,
                 $message->payload,
                 $message->qualityOfService,
-                $message->retain
+                $message->retain,
+                $hookContext
             );
         }
+    }
+
+    /**
+     * Builds the typed delivery context for one matching subscription.
+     *
+     * Subscription identifiers are attributed to a delivery only when the subscription has
+     * an identifier and the PUBLISH either carries that identifier or carries none. This
+     * prevents identifiers belonging to overlapping subscriptions from being misattributed.
+     */
+    private function buildMessageContext(ReceivedMessage $message, Subscription $subscription): MessageContext
+    {
+        $subscriptionIdentifier = $subscription->getSubscriptionIdentifier();
+        $wireIdentifiers        = $message->properties->subscriptionIdentifiers;
+        $identifiers            = [];
+
+        if ($subscriptionIdentifier !== null
+            && ($wireIdentifiers === [] || in_array($subscriptionIdentifier, $wireIdentifiers, true))
+        ) {
+            $identifiers = [$subscriptionIdentifier];
+        }
+
+        $retainAsPublished = $subscription->isRetainAsPublished();
+
+        return new MessageContext(
+            $message,
+            $identifiers,
+            $subscription->getMatchedWildcards($message->topic),
+            $subscription->getTopicFilter(),
+            $message->retain && !$retainAsPublished,
+            $retainAsPublished,
+            $subscription->getRetainHandling(),
+            $subscriptionIdentifier
+        );
     }
 
     /**
@@ -1362,6 +1812,18 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($packet instanceof PubCompPacket) {
             $this->handlePubComp($session, $runtime, $packet);
+
+            return;
+        }
+
+        if ($packet instanceof SubAckPacket) {
+            $this->handleSubAck($packet);
+
+            return;
+        }
+
+        if ($packet instanceof UnsubAckPacket) {
+            $this->handleUnsubAck($packet);
 
             return;
         }

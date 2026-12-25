@@ -109,7 +109,8 @@ trait OffersHooks
      *
      * The message received event handler is passed the MQTT client as first, the topic as
      * second and the message as third parameter. As fourth parameter, the QoS level will be
-     * passed and the retained flag as fifth.
+     * passed and the retained flag as fifth. MQTT 5 clients append a {@see \PhpMqtt\Client\MessageContext}
+     * as an optional sixth parameter with typed properties and subscription metadata.
      *
      * Multiple event handlers can be registered at the same time.
      */

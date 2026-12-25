@@ -936,10 +936,10 @@ final class Mqtt5PacketCodec implements PacketCodec
                 throw new ProtocolViolationException('The no local option must not be set for a shared subscription');
             }
 
-            $options = ($subscription->noLocal ? 0x20 : 0)
-                | ($subscription->retainAsPublished ? 0x10 : 0)
-                | ($subscription->retainHandling->value << 2)
-                | $subscription->qualityOfService;
+            $options = $subscription->qualityOfService
+                | ($subscription->noLocal ? 0x04 : 0)
+                | ($subscription->retainAsPublished ? 0x08 : 0)
+                | ($subscription->retainHandling->value << 4);
 
             $payload .= Wire::encodeUtf8String($subscription->topicFilter, 'subscription topic filter')
                 . chr($options);
@@ -980,13 +980,13 @@ final class Mqtt5PacketCodec implements PacketCodec
                 throw new ProtocolViolationException('The subscription quality of service must not be 3');
             }
 
-            $retainHandlingValue = ($options >> 2) & 0x03;
+            $retainHandlingValue = ($options >> 4) & 0x03;
 
             if ($retainHandlingValue === 3) {
                 throw new ProtocolViolationException('The subscription retain handling must not be 3');
             }
 
-            $noLocal = ($options & 0x20) !== 0;
+            $noLocal = ($options & 0x04) !== 0;
 
             if ($noLocal && str_starts_with($topicFilter, '$share/')) {
                 throw new ProtocolViolationException('The no local option must not be set for a shared subscription');
@@ -996,7 +996,7 @@ final class Mqtt5PacketCodec implements PacketCodec
                 $topicFilter,
                 $qualityOfService,
                 $noLocal,
-                ($options & 0x10) !== 0,
+                ($options & 0x08) !== 0,
                 RetainHandling::from($retainHandlingValue)
             );
         }

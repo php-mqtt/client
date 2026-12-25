@@ -54,6 +54,21 @@
   negotiated maxima before topic matching, callbacks and QoS 2 pending storage (and reset on every
   disconnect/reconnect), and absolute message-expiry deadlines drop expired queued or replayed publishes
   and expired pending inbound QoS 2 messages while sending reduced remaining intervals.
+- Implemented MQTT 5 subscriptions and inbound message delivery: SUBSCRIBE packets with per-subscription
+  No Local, Retain As Published and Retain Handling options, packet-level subscription identifiers and user
+  properties (mixed requests are split into packets by identifier/user properties), and UNSUBSCRIBE with
+  per-filter UNSUBACK handling. Subscriptions are only recorded after a successful SUBACK with the granted QoS.
+  SUBACK/UNSUBACK reason codes are exposed per topic filter through `TopicFilterResult` entries on
+  `AcknowledgementResult::$filterResults`; negative acknowledgements are reported without adding (or while
+  removing) the affected local subscriptions. Negotiated broker capabilities are enforced explicitly with
+  `UnsupportedFeatureException` for Maximum QoS, Retain Available, wildcard/shared subscriptions and
+  subscription identifiers. Pending subscribe/unsubscribe requests are replayed from logical state after
+  reconnect. Inbound PUBLISH delivery passes a typed `MessageContext` as fifth callback argument and sixth
+  message-received hook argument with typed properties, matched wildcards, attributed subscription identifiers
+  and raw/delivered retain metadata, while existing four- and five-argument callbacks remain compatible.
+  Overlapping filters fan out once per matching local subscription per PUBLISH and the message-received hook
+  runs once per PUBLISH. Corrected the SUBSCRIBE subscription options byte layout to match MQTT 5.0 (No Local
+  bit 2, Retain As Published bit 3, Retain Handling bits 4-5).
 
 ### Testing
 

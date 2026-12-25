@@ -299,7 +299,7 @@ class GoldenVectorTest extends TestCase
             . '0b05'
             . '2600016b000176'
             . '0003612f2301'
-            . '0003622f2b36';
+            . '0003622f2b1e';
 
         $this->assertGolden($hex, $packet);
         $this->assertEquals($packet, $this->codec->decode($this->hex($hex)));

@@ -508,8 +508,8 @@ class MalformedPacketTest extends TestCase
             "\x00\x07\x00",                                                    // empty payload
             "\x00\x07\x00" . $this->bytes('a/#/b') . "\x00",                    // invalid filter
             "\x00\x07\x00" . $this->bytes('a') . "\x03",                        // QoS 3
-            "\x00\x07\x00" . $this->bytes('a') . "\x0C",                        // retain handling 3
-            "\x00\x07\x00" . $this->bytes('$share/g/t') . "\x20",               // no local on shared
+            "\x00\x07\x00" . $this->bytes('a') . "\x30",                        // retain handling 3
+            "\x00\x07\x00" . $this->bytes('$share/g/t') . "\x04",               // no local on shared
             "\x00\x07\x02\x0B\x00" . $this->bytes('a') . "\x00",                // subscription id 0
             "\x00\x07\x04\x0B\x01\x0B\x01" . $this->bytes('a') . "\x00",        // duplicate subscription id
             "\x00\x07\x05\x11\x00\x00\x00\x01" . $this->bytes('a') . "\x00",    // session expiry not allowed

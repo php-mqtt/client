@@ -34,10 +34,10 @@ use Psr\Log\LoggerInterface;
  *
  * The public API, value objects and protocol/transport seams are frozen. The protocol
  * state machine is delegated to an injected or default {@see ProtocolDriver}. The
- * default driver implements the MQTT 5 connection handshake and negotiated session
- * state; the default driver implements the MQTT 5 connection handshake,
- * publishing and acknowledgement flows. Protocol operations not implemented
- * yet throw a {@see NotImplementedException}.
+ * default driver implements the MQTT 5 connection handshake, negotiated session
+ * state, publishing and acknowledgement flows, subscribing/unsubscribing with MQTT 5
+ * subscription options and reason codes, and typed inbound message delivery. Protocol
+ * operations not implemented yet throw a {@see NotImplementedException}.
  *
  * Protocol-neutral behavior such as transport handling, buffers, timers, hooks and
  * reconnect scheduling is provided by {@see ClientRuntime}.
@@ -289,6 +289,14 @@ class Mqtt5Client implements ClientContract
     /**
      * Subscribes to all topic filters described by the given MQTT 5 subscribe options.
      *
+     * Subscription callbacks continue to receive the legacy four arguments (topic, payload,
+     * retained flag and matched wildcards) and additionally receive a {@see MessageContext}
+     * as fifth argument with typed properties, subscription identifiers and per-subscription
+     * retain metadata.
+     *
+     * The acknowledgement result contains one {@see TopicFilterResult} per topic filter in
+     * request order, including negative SUBACK reason codes.
+     *
      * @param callable(AcknowledgementResult): void|null $onAcknowledged
      * @throws DataTransferException
      * @throws ProtocolViolationException
@@ -316,6 +324,9 @@ class Mqtt5Client implements ClientContract
 
     /**
      * Unsubscribes from the given topic filters and returns an optional acknowledgement handle.
+     *
+     * The acknowledgement result contains one {@see TopicFilterResult} per topic filter in
+     * request order, including negative UNSUBACK reason codes.
      *
      * @param string[] $topicFilters
      * @param callable(AcknowledgementResult): void|null $onAcknowledged

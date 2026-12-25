@@ -13,6 +13,7 @@ use PhpMqtt\Client\PayloadFormatIndicator;
 use PhpMqtt\Client\PublishProperties;
 use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\ReceivedMessage;
+use PhpMqtt\Client\RetainHandling;
 use PhpMqtt\Client\UserProperty;
 use PHPUnit\Framework\TestCase;
 
@@ -163,11 +164,41 @@ class MessagesTest extends TestCase
         $this->assertSame('events/+/temperature', $context->topicFilter);
     }
 
+    public function testMessageContextExposesDeliveredRetainAndSubscriptionMetadata(): void
+    {
+        $message = new ReceivedMessage('events/room1/temperature', '21.5', 1, false, true, 8);
+        $context = new MessageContext($message, [7], ['room1'], 'events/+/temperature', true, true, RetainHandling::DO_NOT_SEND, 7);
+
+        $this->assertTrue($context->isRetained());
+        $this->assertTrue($context->isRawRetained());
+        $this->assertTrue($context->isDeliveredRetained());
+        $this->assertTrue($context->isRetainAsPublished());
+        $this->assertSame(RetainHandling::DO_NOT_SEND, $context->getRetainHandling());
+        $this->assertSame(7, $context->getSubscriptionIdentifier());
+        $this->assertSame([7], $context->getSubscriptionIdentifiers());
+        $this->assertSame(['room1'], $context->getMatchedWildcards());
+        $this->assertSame('events/+/temperature', $context->getTopicFilter());
+
+        $defaultContext = new MessageContext($message, [], [], null, null, true);
+
+        $this->assertTrue($defaultContext->isRawRetained());
+        $this->assertFalse($defaultContext->isDeliveredRetained());
+        $this->assertNull($defaultContext->getRetainHandling());
+        $this->assertNull($defaultContext->getSubscriptionIdentifier());
+    }
+
     public function testMessageContextRejectsInvalidSubscriptionIdentifier(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
         new MessageContext(new ReceivedMessage('events', 'payload'), [0]);
+    }
+
+    public function testMessageContextRejectsInvalidDedicatedSubscriptionIdentifier(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new MessageContext(new ReceivedMessage('events', 'payload'), [], [], null, null, false, null, 0);
     }
 
     public function testMessageContextRejectsNonStringMatchedWildcard(): void

@@ -13,6 +13,7 @@ use PhpMqtt\Client\Contracts\Transport;
 use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
+use PhpMqtt\Client\MessageContext;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -696,12 +697,26 @@ class ClientRuntime
     /**
      * Runs all the registered message received event handlers with the given parameters.
      * Each event handler is executed in a try-catch block to avoid spilling exceptions.
+     *
+     * MQTT 5 clients may pass an optional {@see \PhpMqtt\Client\MessageContext} as sixth
+     * argument. Existing handlers declaring five parameters keep working unchanged.
      */
-    public function runMessageReceivedEventHandlers(Client $client, string $topic, string $message, int $qualityOfService, bool $retained): void
+    public function runMessageReceivedEventHandlers(
+        Client $client,
+        string $topic,
+        string $message,
+        int $qualityOfService,
+        bool $retained,
+        ?MessageContext $context = null,
+    ): void
     {
         foreach ($this->messageReceivedEventHandlers as $handler) {
             try {
-                call_user_func($handler, $client, $topic, $message, $qualityOfService, $retained);
+                if ($context !== null) {
+                    call_user_func($handler, $client, $topic, $message, $qualityOfService, $retained, $context);
+                } else {
+                    call_user_func($handler, $client, $topic, $message, $qualityOfService, $retained);
+                }
             } catch (\Throwable $e) {
                 $this->logger->error('Received message hook callback threw exception for received message on topic [{topic}].', [
                     'topic' => $topic,
