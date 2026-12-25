@@ -1,0 +1,140 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Unit;
+
+use PhpMqtt\Client\Message;
+use PhpMqtt\Client\MessageType;
+use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\Repositories\MemoryRepository;
+use PhpMqtt\Client\Subscription;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Tests that QoS 1 messages are delivered before they are acknowledged.
+ *
+ * @package Tests\Unit
+ */
+class QoS1AcknowledgementTest extends TestCase
+{
+    private MemoryRepository $repository;
+    private QoS1AcknowledgementTestClient $client;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->repository = new MemoryRepository();
+        $this->client     = new QoS1AcknowledgementTestClient($this->repository);
+        $this->client->connect();
+    }
+
+    protected function tearDown(): void
+    {
+        $this->client->closeTestSocket();
+
+        parent::tearDown();
+    }
+
+    public function testQoS1AcknowledgesAfterAllMatchingSubscriptionsAndHooks(): void
+    {
+        $client = $this->client;
+
+        $this->repository->addSubscription(new Subscription('events/+', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+            $client->events[] = ['subscription-1', $topic, $message, $retained, $wildcards];
+        }));
+        $this->repository->addSubscription(new Subscription('events/#', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+            $client->events[] = ['subscription-2', $topic, $message, $retained, $wildcards];
+        }));
+        $client->registerMessageReceivedEventHandler(function (MqttClient $mqtt, string $topic, string $message, int $qualityOfService, bool $retained) use ($client): void {
+            $client->events[] = ['message-received', $topic, $qualityOfService, $retained];
+        });
+
+        $client->receivePublish($this->qos1Publish(7, 'events/data', 'payload'));
+
+        $this->assertSame([
+            ['subscription-1', 'events/data', 'payload', false, ['data']],
+            ['subscription-2', 'events/data', 'payload', false, ['data']],
+            ['message-received', 'events/data', 1, false],
+            '40020007',
+        ], $client->events);
+    }
+
+    public function testQoS1AcknowledgesAfterCallbackThatThrows(): void
+    {
+        $client = $this->client;
+
+        $this->repository->addSubscription(new Subscription('events/+', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+            $client->events[] = 'subscription-1';
+
+            throw new \RuntimeException('Unable to process message.');
+        }));
+        $this->repository->addSubscription(new Subscription('events/#', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+            $client->events[] = 'subscription-2';
+        }));
+
+        $client->receivePublish($this->qos1Publish(9, 'events/data', 'payload'));
+
+        $this->assertSame(['subscription-1', 'subscription-2', '40020009'], $client->events);
+    }
+
+    public function testQoS0DoesNotSendPublishAcknowledgement(): void
+    {
+        $client = $this->client;
+
+        $this->repository->addSubscription(new Subscription('events', 0, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+            $client->events[] = 'subscriber';
+        }));
+
+        $client->receivePublish((new Message(MessageType::PUBLISH(), 0))->setTopic('events')->setContent('payload'));
+
+        $this->assertSame(['subscriber'], $client->events);
+    }
+
+    private function qos1Publish(int $messageId, string $topic, string $content): Message
+    {
+        return (new Message(MessageType::PUBLISH(), 1))
+            ->setMessageId($messageId)
+            ->setTopic($topic)
+            ->setContent($content);
+    }
+}
+
+/**
+ * A client double that records writes without opening a network connection.
+ */
+class QoS1AcknowledgementTestClient extends MqttClient
+{
+    public array $events = [];
+
+    public function __construct(MemoryRepository $repository)
+    {
+        parent::__construct('localhost', 1883, 'test-client', self::MQTT_3_1_1, $repository);
+    }
+
+    protected function establishSocketConnection(): void
+    {
+        $this->socket = fopen('php://temp', 'w+');
+    }
+
+    protected function performConnectionHandshake(bool $useCleanSession = false): void
+    {
+        // The test client does not perform a network handshake.
+    }
+
+    protected function writeToSocket(string $data, ?int $length = null): void
+    {
+        $this->events[] = bin2hex($data);
+    }
+
+    public function receivePublish(Message $message): void
+    {
+        $this->handleMessage($message);
+    }
+
+    public function closeTestSocket(): void
+    {
+        $this->closeSocket();
+    }
+}
