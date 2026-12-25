@@ -622,8 +622,16 @@ class Mqtt5SubscribeTest extends TestCase
         $client->loopOnce(0.0);
 
         $this->assertSame([
-            'events/+' => [],
             'events/#' => [9],
+        ], $identifiersByFilter);
+
+        $identifiersByFilter = [];
+
+        $peer->sendPublish('events/temp', 'payload');
+        $client->loopOnce(0.0);
+
+        $this->assertSame([
+            'events/+' => [],
         ], $identifiersByFilter);
     }
 

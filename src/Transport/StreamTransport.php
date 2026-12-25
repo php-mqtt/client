@@ -124,6 +124,10 @@ class StreamTransport implements Transport
             );
         }
 
+        // Apply a bounded timeout before the TLS handshake as well, so a peer that
+        // accepts TCP but stalls during TLS negotiation cannot block indefinitely.
+        stream_set_timeout($socket, min($settings->getSocketTimeout(), $settings->getConnectTimeout()));
+
         // If TLS is enabled, we need to enable it on the already created stream.
         // Until now, we only created a normal TCP stream.
         if ($settings->shouldUseTls()) {
@@ -269,7 +273,7 @@ class StreamTransport implements Transport
     /**
      * {@inheritDoc}
      */
-    public function read(int $limit = 8192, bool $withoutBlocking = false): string
+    public function read(int $limit = 8192, bool $withoutBlocking = false, ?float $timeout = null): string
     {
         if ($this->socket === null || feof($this->socket)) {
             $this->close();
@@ -295,8 +299,8 @@ class StreamTransport implements Transport
         }
 
         $result        = '';
-        $socketTimeout = $this->settings !== null ? $this->settings->getSocketTimeout() : 5;
-        $deadline      = $this->clock->monotonicNanoseconds() + $socketTimeout * 1_000_000_000;
+        $socketTimeout = $timeout ?? ($this->settings !== null ? $this->settings->getSocketTimeout() : 5);
+        $deadline      = $this->clock->monotonicNanoseconds() + (int) max(0.0, $socketTimeout * 1_000_000_000);
 
         while (feof($this->socket) === false && strlen($result) < $limit) {
             $remainingBytes = $limit - strlen($result);

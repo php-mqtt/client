@@ -132,7 +132,7 @@ class Mqtt5Client implements ClientContract
      */
     public function getConnectionInfo(): ?ConnectionInfo
     {
-        if ($this->session === null || !$this->session->isConnected()) {
+        if ($this->session === null || !$this->session->isConnected() || !$this->runtime->isConnected()) {
             return null;
         }
 
@@ -593,24 +593,6 @@ class Mqtt5Client implements ClientContract
      */
     protected function ensureConnected(): void
     {
-        if ($this->runtime->isConnected()) {
-            return;
-        }
-
-        if ($this->session !== null) {
-            try {
-                $settings = $this->runtime->getSettings();
-            } catch (\LogicException) {
-                $settings = null;
-            }
-
-            if ($settings !== null && $settings->shouldReconnectAutomatically()) {
-                $this->connectInternal(true);
-
-                return;
-            }
-        }
-
         $this->runtime->ensureConnected();
     }
 

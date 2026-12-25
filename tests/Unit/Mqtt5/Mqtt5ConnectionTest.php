@@ -117,6 +117,7 @@ class Mqtt5ConnectionTest extends TestCase
     public function testConnectEncodesAllConnectionOptionsAndWillProperties(): void
     {
         $peer     = new ScriptedPeer();
+        $peer->connackProperties = ['authenticationMethod' => 'PLAIN'];
         $client   = $this->createClient($peer, 'options-client');
         $options  = new Mqtt5ConnectionOptions(
             true,

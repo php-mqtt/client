@@ -108,44 +108,21 @@ class Mqtt5RegressionTest extends TestCase
         $this->assertSame('assigned-client', $connects[1]->decoded['clientId']);
     }
 
-    public function testBrokerInitiatedReauthenticationUsesConfiguredHandler(): void
+    public function testUnsolicitedAuthAfterConnectionIsRejected(): void
     {
-        $peer = new ScriptedPeer();
-
-        $contexts = [];
-        $client   = $this->createClient(
-            $peer,
-            new MemoryRepository(),
-            null,
-            'reauth-client',
-            static function ($challenge) use (&$contexts): string {
-                $contexts[] = $challenge;
-
-                return 'client-proof';
-            }
-        );
+        $peer   = new ScriptedPeer();
+        $peer->connackProperties = ['authenticationMethod' => 'PLAIN'];
+        $client = $this->createClient($peer);
 
         $client->connect((new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
             cleanStart: true,
             authenticationMethod: 'PLAIN'
         )));
 
-        $peer->sendAuth(ReasonCode::REAUTHENTICATE->value, [
-            'authenticationMethod' => 'PLAIN',
-            'authenticationData'   => 'server-challenge',
-        ]);
-        $peer->sendAuth(ReasonCode::SUCCESS->value);
-        $client->loopOnce(0.0);
+        $peer->sendAuth(ReasonCode::CONTINUE_AUTHENTICATION->value, ['authenticationMethod' => 'PLAIN']);
 
-        $auth = $peer->receivedPacketsOfType(Mqtt5Wire::AUTH);
-        $this->assertCount(1, $auth);
-        $this->assertSame(ReasonCode::CONTINUE_AUTHENTICATION->value, $auth[0]->decoded['reasonCode']);
-        $this->assertSame('PLAIN', $auth[0]->decoded['properties']['authenticationMethod']);
-        $this->assertSame('client-proof', $auth[0]->decoded['properties']['authenticationData']);
-        $this->assertCount(1, $contexts);
-        $this->assertTrue($contexts[0]->reauthentication);
-        $this->assertSame('server-challenge', $contexts[0]->authenticationData);
-        $this->assertTrue($client->isConnected());
+        $this->expectException(ProtocolViolationException::class);
+        $client->loopOnce(0.0);
     }
 
     public function testEarlyPublishBeforeSubAckIsDeliveredAndUnknownIdentifierIsRejected(): void
@@ -308,7 +285,69 @@ class Mqtt5RegressionTest extends TestCase
         $this->assertCount(0, $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL));
     }
 
-    public function testNextOperationReconnectsAfterProtocolViolation(): void
+    public function testSessionLossDoesNotResubscribeFilterWithPendingUnsubscribe(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+        $peer->autoAckUnsubscribe = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = false;
+        });
+
+        $repository = new MemoryRepository();
+        $repository->addSubscription(new Subscription('events/#', 1));
+
+        $client = $this->createClient($peer, $repository);
+        $client->connect($this->reconnectingSettings());
+
+        $client->unsubscribeWithOptions(new UnsubscribeOptions(['events/#']));
+        $peer->dropConnection();
+        $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
+
+        $connectionTwoTypes = array_map(
+            static fn ($packet): int => $packet->type,
+            array_values(array_filter(
+                $peer->receivedPackets(),
+                static fn ($packet): bool => $packet->connectionIndex === 2
+            ))
+        );
+
+        $this->assertNotContains(Mqtt5Wire::SUBSCRIBE, $connectionTwoTypes);
+        $this->assertSame(0, $repository->countSubscriptions());
+    }
+
+    public function testRestoredSubscribeDeliversEarlyPublishBeforeSubAck(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+        $peer->autoAckSubscribe = false;
+
+        $repository = new MemoryRepository();
+        $delivered  = [];
+
+        $repository->addPendingOutgoingMessage(new SubscribeRequest(
+            1,
+            [new Subscription('events/#', 1, static function (string $topic, string $payload) use (&$delivered): void {
+                $delivered[] = [$topic, $payload];
+            })]
+        ));
+
+        $client = $this->createClient($peer, $repository);
+        $client->connect($this->settings(cleanStart: false));
+
+        $peer->sendPublish('events/early', 'before-suback');
+        $client->loopOnce(0.0);
+
+        $this->assertSame([['events/early', 'before-suback']], $delivered);
+
+        $peer->sendSubAck(1, [ReasonCode::GRANTED_QOS_1->value]);
+        $client->loopOnce(0.0);
+
+        $this->assertSame(1, $repository->countSubscriptions());
+        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+    }
+
+    public function testNextOperationRequiresExplicitReconnectAfterProtocolViolation(): void
     {
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
@@ -325,12 +364,33 @@ class Mqtt5RegressionTest extends TestCase
             $client->loopOnce(0.0);
             $this->fail('Expected a protocol violation.');
         } catch (ProtocolViolationException) {
-            // Expected; the next operation must trigger the configured automatic reconnect.
+            // Expected.
         }
 
         $this->assertFalse($client->isConnected());
-        $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
-        $this->assertSame(2, $peer->connectionCount());
+
+        $this->expectException(\PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException::class);
+
+        $client->publishWithOptions('events/trigger', 'go', 0);
+    }
+
+    public function testIntentionalDisconnectDoesNotImplicitlyReconnect(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $client->connect($this->reconnectingSettings());
+        $client->disconnect();
+
+        $this->assertSame(1, $peer->connectionCount());
+
+        $this->expectException(\PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException::class);
+
+        try {
+            $client->publishWithOptions('events/trigger', 'go', 0);
+        } finally {
+            $this->assertSame(1, $peer->connectionCount());
+        }
     }
 
     public function testOutOfOrderPubCompIsRejectedWithoutSettlingHandle(): void
@@ -356,6 +416,27 @@ class Mqtt5RegressionTest extends TestCase
 
         $this->assertFalse($handle->isSettled());
         $this->assertSame(1, $repository->countPendingOutgoingMessages());
+    }
+
+    public function testThrowingCompletionCallbackDoesNotBlockLaterCallbacks(): void
+    {
+        $handle = new \PhpMqtt\Client\AcknowledgementHandle(
+            1,
+            \PhpMqtt\Client\MessageType::PUBLISH_ACKNOWLEDGEMENT
+        );
+
+        $called = false;
+
+        $handle->onComplete(static function (): void {
+            throw new \RuntimeException('callback failure');
+        });
+        $handle->onComplete(static function () use (&$called): void {
+            $called = true;
+        });
+
+        $handle->settle(new \PhpMqtt\Client\AcknowledgementResult(ReasonCode::SUCCESS));
+
+        $this->assertTrue($called);
     }
 
     private function createClient(

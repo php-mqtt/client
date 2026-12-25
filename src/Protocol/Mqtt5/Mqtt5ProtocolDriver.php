@@ -158,9 +158,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             );
 
             if ($packet instanceof AuthPacket) {
-                if ($packet->authenticationMethod !== null && $packet->authenticationMethod !== $method) {
+                if ($packet->authenticationMethod !== $method) {
                     throw new ProtocolViolationException(
-                        'The AUTH authentication method does not match the method used for the connection'
+                        'The AUTH authentication method is missing or does not match the method used for the connection'
                     );
                 }
 
@@ -173,12 +173,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                         'The AUTH reason code [%s] is not valid from the broker during re-authentication',
                         $packet->reasonCode->name
                     ));
-                }
-
-                if ($packet->authenticationMethod === null || $packet->authenticationMethod !== $method) {
-                    throw new ProtocolViolationException(
-                        'The AUTH authentication method does not match the method used for the connection'
-                    );
                 }
 
                 $rounds++;
@@ -960,7 +954,16 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 ? max(1, $requiredBytes - $runtime->bufferLength())
                 : 1;
 
-            $chunk = $runtime->readFromSocket($bytesToRead);
+            $remainingConnectTimeout = $settings->getConnectTimeout() - ($runtime->now() - $startedAt);
+
+            if ($remainingConnectTimeout <= 0) {
+                throw new ConnectingToBrokerFailedException(
+                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
+                    'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
+                );
+            }
+
+            $chunk = $runtime->readFromSocket($bytesToRead, false, $remainingConnectTimeout);
 
             if ($chunk !== '') {
                 $runtime->appendToBuffer($chunk);
@@ -1247,6 +1250,16 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $message = 'The session was not resumed by the broker. The pending operation was discarded.';
 
+        $pendingUnsubscribeFilters = [];
+
+        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
+            if ($pendingMessage instanceof UnsubscribeRequest) {
+                foreach ($pendingMessage->getTopicFilters() as $topicFilter) {
+                    $pendingUnsubscribeFilters[$topicFilter] = true;
+                }
+            }
+        }
+
         foreach ($this->pendingPublishHandles as $packetId => $handle) {
             if (!$handle->isSettled()) {
                 try {
@@ -1305,7 +1318,17 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
         $this->pendingUnsubscribes = [];
 
-        $subscriptions = $repository->getSubscriptions();
+        $subscriptions = [];
+
+        foreach ($repository->getSubscriptions() as $subscription) {
+            if (isset($pendingUnsubscribeFilters[$subscription->getTopicFilter()])) {
+                // A filter with an in-flight UNSUBSCRIBE must not silently become active
+                // again when the broker reports that the session was not resumed.
+                continue;
+            }
+
+            $subscriptions[] = $subscription;
+        }
 
         $repository->reset();
 
@@ -1651,6 +1674,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $operation->subscriptionsByIndex             = $subscriptions;
         $operation->packetIndices[$packetId]         = array_keys($subscriptions);
         $this->pendingSubscribeOperations[$packetId] = $operation;
+
+        // Register restored subscription metadata before replaying SUBSCRIBE so a broker
+        // PUBLISH arriving before SUBACK is delivered instead of being silently lost.
+        $repository = $this->getRepository();
+
+        foreach ($subscriptions as $subscription) {
+            $repository->addSubscription($subscription);
+        }
     }
 
     /**
@@ -2095,6 +2126,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         );
 
         if ($packet->qualityOfService === 2) {
+            // Validate subscription identifiers before storing state or sending PUBREC, so a
+            // malformed QoS 2 delivery is never acknowledged as accepted.
+            $this->matchingSubscriptionsForMessage($message);
+
             $expiresAt = null;
             $expiry    = $packet->properties->messageExpiryInterval;
 
@@ -2306,40 +2341,62 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
+     * Resolves matching local subscriptions for a PUBLISH using its wire subscription identifiers.
+     *
+     * MQTT 5 subscription identifiers identify the subscriptions that caused a delivery. An
+     * identified PUBLISH is routed only to the subscriptions named by the wire identifiers;
+     * an identifier-less PUBLISH is routed only to subscriptions that have no identifier.
+     * This prevents overlapping tagged/untagged subscriptions from receiving duplicate copies.
+     *
+     * @return Subscription[]
+     * @throws ProtocolViolationException
+     */
+    private function matchingSubscriptionsForMessage(ReceivedMessage $message): array
+    {
+        $matching        = $this->getRepository()->getSubscriptionsMatchingTopic($message->topic);
+        $wireIdentifiers = $message->properties->subscriptionIdentifiers;
+
+        if ($wireIdentifiers === []) {
+            return array_values(array_filter(
+                $matching,
+                static fn (Subscription $subscription): bool => $subscription->getSubscriptionIdentifier() === null
+            ));
+        }
+
+        $knownIdentifiers = [];
+
+        foreach ($matching as $subscription) {
+            if ($subscription->getSubscriptionIdentifier() !== null) {
+                $knownIdentifiers[] = $subscription->getSubscriptionIdentifier();
+            }
+        }
+
+        foreach ($wireIdentifiers as $identifier) {
+            if (!in_array($identifier, $knownIdentifiers, true)) {
+                throw new ProtocolViolationException(sprintf(
+                    'The broker sent subscription identifier [%d] which does not belong to an active subscription.',
+                    $identifier
+                ));
+            }
+        }
+
+        return array_values(array_filter(
+            $matching,
+            static fn (Subscription $subscription): bool => $subscription->getSubscriptionIdentifier() !== null
+                && in_array($subscription->getSubscriptionIdentifier(), $wireIdentifiers, true)
+        ));
+    }
+
+    /**
      * Delivers a received message to matching subscriptions and message received hooks.
      */
     private function deliverIncomingMessage(ClientRuntime $runtime, ReceivedMessage $message): void
     {
-        $seenFilters     = [];
-        $wireIdentifiers = $message->properties->subscriptionIdentifiers;
-        $matching        = $this->getRepository()->getSubscriptionsMatchingTopic($message->topic);
-
-        if ($wireIdentifiers !== []) {
-            $knownIdentifiers = [];
-
-            foreach ($matching as $subscription) {
-                if ($subscription->getSubscriptionIdentifier() !== null) {
-                    $knownIdentifiers[] = $subscription->getSubscriptionIdentifier();
-                }
-            }
-
-            foreach ($wireIdentifiers as $identifier) {
-                if (!in_array($identifier, $knownIdentifiers, true)) {
-                    throw new ProtocolViolationException(sprintf(
-                        'The broker sent subscription identifier [%d] which does not belong to an active subscription.',
-                        $identifier
-                    ));
-                }
-            }
-        }
+        $seenFilters = [];
+        $matching    = $this->matchingSubscriptionsForMessage($message);
 
         foreach ($matching as $subscriber) {
-            $topicFilter          = $subscriber->getTopicFilter();
-            $subscriberIdentifier = $subscriber->getSubscriptionIdentifier();
-
-            if ($wireIdentifiers !== [] && $subscriberIdentifier !== null && !in_array($subscriberIdentifier, $wireIdentifiers, true)) {
-                continue;
-            }
+            $topicFilter = $subscriber->getTopicFilter();
 
             // Each matching subscription receives a given PUBLISH at most once, even if a
             // custom repository returns the same filter multiple times.
@@ -2479,153 +2536,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
-     * Handles broker-initiated enhanced re-authentication on an established connection.
-     *
-     * @throws DataTransferException
-     * @throws EnhancedAuthenticationException
-     * @throws ProtocolViolationException
-     */
-    private function handleServerInitiatedReauthentication(
-        Mqtt5Session $session,
-        ClientRuntime $runtime,
-        AuthPacket $packet,
-    ): void
-    {
-        $options = $this->connectOptions ?? $runtime->getSettings()->getMqtt5Options();
-
-        if ($options === null || $options->authenticationMethod === null) {
-            throw new ProtocolViolationException(
-                'Received an AUTH packet although enhanced authentication is not configured for this connection'
-            );
-        }
-
-        $method = $options->authenticationMethod;
-
-        if ($packet->authenticationMethod !== null && $packet->authenticationMethod !== $method) {
-            throw new ProtocolViolationException(
-                'The AUTH authentication method does not match the method used to establish the connection'
-            );
-        }
-
-        if ($packet->reasonCode !== ReasonCode::REAUTHENTICATE
-            && $packet->reasonCode !== ReasonCode::CONTINUE_AUTHENTICATION
-        ) {
-            throw new ProtocolViolationException(sprintf(
-                'The AUTH reason code [%s] is not valid when the broker initiates re-authentication',
-                $packet->reasonCode->name
-            ));
-        }
-
-        $runtime->getLogger()->debug('The broker initiated enhanced re-authentication using method [{method}].', [
-            'method' => $method,
-        ]);
-
-        $rounds = 1;
-
-        if ($rounds > ConnectionHandshake::MAX_AUTH_ROUNDS) {
-            throw new EnhancedAuthenticationException(sprintf(
-                'The broker exceeded the maximum of %d enhanced authentication rounds during re-authentication.',
-                ConnectionHandshake::MAX_AUTH_ROUNDS
-            ));
-        }
-
-        $responseData = $this->invokeAuthenticationHandler(
-            $method,
-            $packet->authenticationData,
-            $packet->reasonCode,
-            true,
-            $rounds,
-            $packet->reasonString,
-            $packet->userProperties
-        );
-
-        $runtime->writeToSocket($this->encodeOutboundPacket(
-            $session,
-            new AuthPacket(ReasonCode::CONTINUE_AUTHENTICATION, $method, $responseData)
-        ));
-
-        $settings  = $runtime->getSettings();
-        $startedAt = $runtime->now();
-
-        while (true) {
-            $next = $this->readNextPacket(
-                $runtime,
-                $settings,
-                $startedAt,
-                $this->maximumInboundPacketSize($runtime)
-            );
-
-            if ($next instanceof AuthPacket) {
-                if ($next->authenticationMethod !== null && $next->authenticationMethod !== $method) {
-                    throw new ProtocolViolationException(
-                        'The AUTH authentication method does not match the method used for the connection'
-                    );
-                }
-
-                if ($next->reasonCode === ReasonCode::SUCCESS) {
-                    return;
-                }
-
-                if ($next->reasonCode !== ReasonCode::CONTINUE_AUTHENTICATION) {
-                    throw new ProtocolViolationException(sprintf(
-                        'The AUTH reason code [%s] is not valid from the broker during re-authentication',
-                        $next->reasonCode->name
-                    ));
-                }
-
-                $rounds++;
-
-                if ($rounds > ConnectionHandshake::MAX_AUTH_ROUNDS) {
-                    throw new EnhancedAuthenticationException(sprintf(
-                        'The broker exceeded the maximum of %d enhanced authentication rounds during re-authentication.',
-                        ConnectionHandshake::MAX_AUTH_ROUNDS
-                    ));
-                }
-
-                $responseData = $this->invokeAuthenticationHandler(
-                    $method,
-                    $next->authenticationData,
-                    $next->reasonCode,
-                    true,
-                    $rounds,
-                    $next->reasonString,
-                    $next->userProperties
-                );
-
-                $runtime->writeToSocket($this->encodeOutboundPacket(
-                    $session,
-                    new AuthPacket(ReasonCode::CONTINUE_AUTHENTICATION, $method, $responseData)
-                ));
-
-                continue;
-            }
-
-            if ($next instanceof DisconnectPacket) {
-                $serverDisconnect = $this->buildServerDisconnect($next);
-
-                $this->lastServerDisconnect = $serverDisconnect;
-                $this->logServerDisconnect($runtime, $serverDisconnect, 'during re-authentication');
-
-                $session->markDisconnected();
-                $runtime->closeTransport();
-
-                throw new EnhancedAuthenticationException(sprintf(
-                    'The broker closed the connection during re-authentication with reason code [%s].',
-                    $serverDisconnect->reasonCode->name
-                ));
-            }
-
-            if ($next instanceof ConnAckPacket) {
-                throw new ProtocolViolationException(
-                    'The broker must not send a CONNACK packet during re-authentication'
-                );
-            }
-
-            $this->handleConnectedPacket($session, $runtime, $next);
-        }
-    }
-
-    /**
      * Handles one packet received after the connection handshake completed.
      *
      * @throws DataTransferException
@@ -2692,9 +2602,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         if ($packet instanceof AuthPacket) {
-            $this->handleServerInitiatedReauthentication($session, $runtime, $packet);
-
-            return;
+            throw new ProtocolViolationException(
+                'The broker must not initiate enhanced authentication after the connection handshake completed'
+            );
         }
 
         if ($packet instanceof ConnAckPacket) {

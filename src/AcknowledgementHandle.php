@@ -47,7 +47,11 @@ final class AcknowledgementHandle
         $closure = \Closure::fromCallable($callback);
 
         if ($this->settled && $this->result !== null) {
-            $closure($this->result);
+            try {
+                $closure($this->result);
+            } catch (\Throwable) {
+                // A completion callback must not fail registration on an already-settled handle.
+            }
 
             return $this;
         }

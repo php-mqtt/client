@@ -210,14 +210,6 @@ class ClientRuntime
     }
 
     /**
-     * Returns whether the underlying transport is connected.
-     */
-    public function isTransportConnected(): bool
-    {
-        return $this->transport->isConnected();
-    }
-
-    /**
      * Returns whether the runtime is in a connected state.
      */
     public function isConnected(): bool
@@ -503,14 +495,14 @@ class ClientRuntime
      *
      * @throws DataTransferException
      */
-    public function readFromSocket(int $limit = self::SOCKET_READ_BUFFER_SIZE, bool $withoutBlocking = false): string
+    public function readFromSocket(int $limit = self::SOCKET_READ_BUFFER_SIZE, bool $withoutBlocking = false, ?float $timeout = null): string
     {
         if (!$withoutBlocking) {
             $this->logger->debug('Waiting for {bytes} bytes of data.', ['bytes' => $limit]);
         }
 
         try {
-            $result = $this->transport->read($limit, $withoutBlocking);
+            $result = $this->transport->read($limit, $withoutBlocking, $timeout);
         } catch (DataTransferException $e) {
             if (!$this->transport->isConnected()) {
                 $this->connected = false;

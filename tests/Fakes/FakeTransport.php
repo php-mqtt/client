@@ -76,7 +76,7 @@ class FakeTransport implements Transport
         return $length;
     }
 
-    public function read(int $limit = 8192, bool $withoutBlocking = false): string
+    public function read(int $limit = 8192, bool $withoutBlocking = false, ?float $timeout = null): string
     {
         if ($this->readExceptions !== []) {
             throw array_shift($this->readExceptions);

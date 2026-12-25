@@ -40,11 +40,12 @@ interface Transport
     /**
      * Reads data from the transport. When {@see $withoutBlocking} is true, at most
      * {@see $limit} currently available bytes are returned. Otherwise the method
-     * waits until {@see $limit} bytes have been received or the stream reaches EOF.
+     * waits until {@see $limit} bytes have been received, the stream reaches EOF,
+     * or the optional timeout (in seconds) expires.
      *
      * @throws DataTransferException
      */
-    public function read(int $limit = 8192, bool $withoutBlocking = false): string;
+    public function read(int $limit = 8192, bool $withoutBlocking = false, ?float $timeout = null): string;
 
     /**
      * Waits until the transport becomes readable or the given timeout elapses.

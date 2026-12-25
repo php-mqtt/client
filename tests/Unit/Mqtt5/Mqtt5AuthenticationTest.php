@@ -129,7 +129,7 @@ class Mqtt5AuthenticationTest extends TestCase
             return false;
         });
         $peer->on(Mqtt5Wire::AUTH, static function ($packet, ScriptedPeer $peer): bool {
-            $peer->sendConnack();
+            $peer->sendConnack(false, 0, ['authenticationMethod' => 'SCRAM-SHA-1']);
 
             return false;
         });
@@ -302,6 +302,7 @@ class Mqtt5AuthenticationTest extends TestCase
                 ]);
             } else {
                 $peer->sendAuth(0x00, [
+                    'authenticationMethod' => 'SCRAM-SHA-1',
                     'reasonString' => 'reauthenticated',
                 ]);
             }
@@ -512,6 +513,7 @@ class Mqtt5AuthenticationTest extends TestCase
     {
         $logger = new RecordingLogger();
         $peer   = new ScriptedPeer();
+        $peer->connackProperties['authenticationMethod'] = 'PLAIN';
         $client = $this->createClient($peer, 'log-redaction-client', $logger);
 
         $settings = (new ConnectionSettings())
@@ -542,6 +544,10 @@ class Mqtt5AuthenticationTest extends TestCase
         ?RecordingLogger $logger = null,
         ?callable $authenticationHandler = null,
     ): Mqtt5Client {
+        if (!isset($peer->connackProperties['authenticationMethod'])) {
+            $peer->connackProperties['authenticationMethod'] = 'SCRAM-SHA-1';
+        }
+
         return new Mqtt5Client(
             'localhost',
             1883,

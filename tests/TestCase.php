@@ -40,8 +40,14 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
         $this->mqttBrokerPassword                     = getenv('MQTT_BROKER_PASSWORD') ?: null;
 
         $this->tlsCertificateDirectory = rtrim(getenv('TLS_CERT_DIR') ?: '.ci/tls', '/');
-        $this->skipTlsTests            = getenv('SKIP_TLS_TESTS') === 'true'
-            || !is_file($this->tlsCertificateDirectory . '/ca.crt');
+        $this->skipTlsTests            = getenv('SKIP_TLS_TESTS') === 'true';
+
+        foreach (['ca.crt', 'client.crt', 'client.key', 'client2.crt', 'client2.key'] as $certificateFile) {
+            if (!is_file($this->tlsCertificateDirectory . '/' . $certificateFile)) {
+                $this->skipTlsTests = true;
+                break;
+            }
+        }
     }
 
     /**

@@ -92,7 +92,7 @@ final class FakePeerTransport implements Transport
     /**
      * {@inheritDoc}
      */
-    public function read(int $limit = 8192, bool $withoutBlocking = false): string
+    public function read(int $limit = 8192, bool $withoutBlocking = false, ?float $timeout = null): string
     {
         $available = $this->peer->outboundLength();
 
@@ -129,6 +129,14 @@ final class FakePeerTransport implements Transport
         }
 
         return $this->peer->readOutbound(max(1, $size));
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function waitForReadable(int $microseconds): ?bool
+    {
+        return $this->peer->outboundLength() > 0;
     }
 
     /**

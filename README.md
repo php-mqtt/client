@@ -178,7 +178,7 @@ Legend:
 | Topic aliases | Partial | Outbound aliases are validated against the broker's Topic Alias Maximum and registered on the connection, but the topic name is always sent with the alias; inbound aliases are validated and resolved before matching and storage; alias state is reset on every connect/reconnect. |
 | Message expiry | Supported | Outbound queued and replayed publishes drop after their absolute deadline and send reduced remaining intervals; pending inbound QoS 2 messages expire before PUBREL delivery; expired queued publishes settle as errors. |
 | Wills and will delay | Supported | Will properties, binary payloads, Will Delay Interval, normal-disconnect discard, `DISCONNECT_WITH_WILL_MESSAGE`, reconnect cancellation (broker side) and `WillOptions::getEffectiveWillDelayInterval()`. |
-| Enhanced authentication (AUTH) | Supported | Application-supplied handler; bounded to 8 broker challenges in the handshake and in re-authentication; supports client-initiated and broker-initiated re-authentication; binary authentication data; `EnhancedAuthenticationException` on failure; `Mqtt5Client::reauthenticate()`. |
+| Enhanced authentication (AUTH) | Supported | Application-supplied handler; bounded to 8 broker challenges in the handshake and client-initiated re-authentication; binary authentication data; `EnhancedAuthenticationException` on failure; `Mqtt5Client::reauthenticate()`. |
 | Client and server DISCONNECT | Supported | Client reason codes/properties via `DisconnectOptions`; broker DISCONNECT reason code/properties via `ServerDisconnect`, `getLastServerDisconnect()` and a disconnect hook; transport is closed in both directions. |
 | Server redirection (Server Reference) | Not supported | Server references in CONNACK and redirect DISCONNECT packets are exposed and logged as warnings, but never followed automatically. |
 | Shared subscriptions | Supported | `$share/<group>/<topic>` filters are subscribed like any other topic filter, with Shared Subscription Available capability validation. The client-side behavior is covered by unit and wire tests; distribution among group members is broker-side. No Local cannot be combined with a shared subscription. |
@@ -376,9 +376,10 @@ their effective MQTT 5 defaults. `getConnectionInfo()` returns `null` while disc
   Clean Start, because reconnects always use Clean Start 0.
 - **Session Present**: `getConnectionInfo()->sessionPresent` reports whether the broker resumed a
   session. Pending outgoing publishes and subscribe/unsubscribe requests are replayed from logical
-  state on every reconnect. When a reconnect reports `sessionPresent = false`, local subscriptions are
-  re-subscribed automatically. Pending subscribe/unsubscribe filters are skipped during that resubscribe
-  step so they are not duplicated.
+  state only when `sessionPresent = true`. When `sessionPresent = false`, all pending session state is
+  discarded and pending operation handles are settled with `UNSPECIFIED_ERROR`; remaining local
+  subscriptions are re-subscribed automatically, except filters with a pending UNSUBSCRIBE, which are
+  not resurrected.
 - **Server Reference**: never followed automatically. If a broker asks the client to use another
   server, reconnect explicitly with a manual `connect()` to the desired host/port, optionally using
   `getLastServerDisconnect()->serverReference` or `getConnectionInfo()->serverReference`.
@@ -703,8 +704,7 @@ Malformed packets, invalid properties or reason codes, broker-sent client-only c
 authentication method) and other protocol
 violations raise `Exceptions\ProtocolViolationException` (or `Exceptions\InvalidMessageException`) and
 close the transport before the exception is rethrown. The client never continues operating on corrupted
-protocol state; a subsequent operation requires an explicit reconnect or auto-reconnect triggered by a
-new operation where configured.
+protocol state; a subsequent operation requires an explicit `connect()` call.
 
 ### Unsupported and deferred MQTT 5 features
 
