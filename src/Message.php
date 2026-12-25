@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client;
 
+use PhpMqtt\Client\Contracts\Client;
 use PhpMqtt\Client\Contracts\MessageProcessor;
-use PhpMqtt\Client\Contracts\MqttClient;
 
 /**
  * Describes an action which is supposed to be performed after receiving a message.
  * Objects of this type are used by the {@see MessageProcessor} to instruct the
- * {@see MqttClient} about required steps to take.
+ * {@see Client} about required steps to take.
  *
  * @package PhpMqtt\Client
  */

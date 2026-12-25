@@ -7,9 +7,11 @@ namespace PhpMqtt\Client;
 use PhpMqtt\Client\Concerns\GeneratesRandomClientIds;
 use PhpMqtt\Client\Concerns\OffersHooks;
 use PhpMqtt\Client\Concerns\ValidatesConfiguration;
+use PhpMqtt\Client\Contracts\Client as ClientContract;
+use PhpMqtt\Client\Contracts\Clock;
 use PhpMqtt\Client\Contracts\MessageProcessor;
-use PhpMqtt\Client\Contracts\MqttClient as ClientContract;
 use PhpMqtt\Client\Contracts\Repository;
+use PhpMqtt\Client\Contracts\Transport;
 use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
@@ -18,87 +20,92 @@ use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\MqttClientException;
 use PhpMqtt\Client\Exceptions\PendingMessageAlreadyExistsException;
 use PhpMqtt\Client\Exceptions\PendingMessageNotFoundException;
-use PhpMqtt\Client\Exceptions\ProtocolNotSupportedException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\MessageProcessors\Mqtt311MessageProcessor;
 use PhpMqtt\Client\MessageProcessors\Mqtt31MessageProcessor;
 use PhpMqtt\Client\Repositories\MemoryRepository;
+use PhpMqtt\Client\Runtime\ClientRuntime;
+use PhpMqtt\Client\Runtime\SystemClock;
+use PhpMqtt\Client\Transport\StreamTransport;
 use Psr\Log\LoggerInterface;
 
 /**
- * An MQTT client implementing protocol version 3.1.
+ * An MQTT client implementing protocol versions 3.1 and 3.1.1.
+ *
+ * Protocol-neutral runtime behavior such as transport handling, buffers, timers,
+ * hooks and reconnect scheduling is provided by {@see ClientRuntime}.
  *
  * @package PhpMqtt\Client
  */
-class MqttClient implements ClientContract
+class Mqtt3Client implements ClientContract
 {
     use GeneratesRandomClientIds;
     use OffersHooks;
     use ValidatesConfiguration;
 
-    public const MQTT_3_1   = '3.1';
-    public const MQTT_3_1_1 = '3.1.1';
-
     public const QOS_AT_MOST_ONCE        = 0;
     public const QOS_AT_LEAST_ONCE       = 1;
     public const QOS_EXACTLY_ONCE        = 2;
-    public const SOCKET_READ_BUFFER_SIZE = 8192;
+    public const SOCKET_READ_BUFFER_SIZE = ClientRuntime::SOCKET_READ_BUFFER_SIZE;
+
     private string $clientId;
-    private ConnectionSettings $settings;
-    private string $buffer                    = '';
-    private ?bool $sessionPresent             = null;
-    private bool $connected                   = false;
-    private ?float $lastPingAt                = null;
-    private ?float $pingResponseExpectedUntil = null;
     private MessageProcessor $messageProcessor;
     private Repository $repository;
     private LoggerInterface $logger;
-    private bool $interrupted  = false;
-    private int $bytesReceived = 0;
-    private int $bytesSent     = 0;
+    private ClientRuntime $runtime;
+    private ?bool $sessionPresent = null;
 
     /** @var array<int, Subscription[]> Local recipients of incoming QoS 2 messages awaiting PUBREL. */
     private array $pendingRecipients = [];
 
     private ?int $releasingMessageId = null;
 
-    /** @var resource|null */
-    protected $socket;
-
     /**
-     * Constructs a new MQTT client which subsequently supports publishing and subscribing
+     * Constructs a new MQTT 3 client which subsequently supports publishing and subscribing.
      *
      * Notes:
      *   - If no client id is given, a random one is generated, forcing a clean session implicitly.
-     *   - If no protocol is given, MQTT v3 is used by default.
+     *   - If no protocol version is given, MQTT v3.1 is used by default.
      *   - If no repository is given, an in-memory repository is created for you. Once you terminate
      *     your script, all stored data (like resend queues) is lost.
      *   - If no logger is given, log messages are dropped. Any PSR-3 logger will work.
-     *
-     * @throws ProtocolNotSupportedException
+     *   - A custom transport and clock can be injected for deterministic tests.
      */
     public function __construct(
         private string $host,
         private int $port = 1883,
         ?string $clientId = null,
-        string $protocol = self::MQTT_3_1,
+        Mqtt3ProtocolVersion $protocol = Mqtt3ProtocolVersion::MQTT_3_1,
         ?Repository $repository = null,
-        ?LoggerInterface $logger = null
+        ?LoggerInterface $logger = null,
+        ?Transport $transport = null,
+        ?Clock $clock = null,
     )
     {
-        if (!in_array($protocol, [self::MQTT_3_1, self::MQTT_3_1_1])) {
-            throw new ProtocolNotSupportedException($protocol);
-        }
         $this->clientId   = $clientId ?? $this->generateRandomClientId();
         $this->repository = $repository ?? new MemoryRepository();
         $this->logger     = new Logger($this->host, $this->port, $this->clientId, $logger);
 
-        $this->messageProcessor = match ($protocol) {
-            self::MQTT_3_1_1 => new Mqtt311MessageProcessor($this->clientId, $this->logger),
-            default => new Mqtt31MessageProcessor($this->clientId, $this->logger),
-        };
+        $clock     = $clock ?? new SystemClock();
+        $transport = $transport ?? new StreamTransport($this->host, $this->port, $this->logger, $clock);
 
-        $this->initializeEventHandlers();
+        $this->runtime = new ClientRuntime($transport, $clock, $this->logger);
+        $this->runtime->setReconnectHandler(function (bool $isAutoReconnect): void {
+            $this->connectInternal(false, $isAutoReconnect);
+        });
+
+        $this->messageProcessor = match ($protocol) {
+            Mqtt3ProtocolVersion::MQTT_3_1_1 => new Mqtt311MessageProcessor($this->clientId, $this->logger),
+            Mqtt3ProtocolVersion::MQTT_3_1 => new Mqtt31MessageProcessor($this->clientId, $this->logger),
+        };
+    }
+
+    /**
+     * Returns the shared client runtime.
+     */
+    protected function getRuntime(): ClientRuntime
+    {
+        return $this->runtime;
     }
 
     /**
@@ -112,13 +119,14 @@ class MqttClient implements ClientContract
 
         $this->logger->debug('Connecting to broker.');
 
-        $this->settings = $settings ?? new ConnectionSettings();
+        $settings = $settings ?? new ConnectionSettings();
 
-        $this->ensureConnectionSettingsAreValid($this->settings);
+        $this->ensureConnectionSettingsAreValid($settings);
+        $this->runtime->setSettings($settings);
 
         // Because a clean session would make reconnects inherently more complex since all subscriptions would need to be replayed after reconnecting,
         // we simply do not allow using these two features together.
-        if ($useCleanSession && $this->settings->shouldReconnectAutomatically()) {
+        if ($useCleanSession && $settings->shouldReconnectAutomatically()) {
             throw new ConfigurationInvalidException('Automatic reconnects cannot be used together with the clean session flag.');
         }
 
@@ -147,8 +155,7 @@ class MqttClient implements ClientContract
             throw $e;
         }
 
-        $this->pingResponseExpectedUntil = null;
-        $this->connected                 = true;
+        $this->runtime->markConnected();
 
         $this->runConnectedEventHandlers($isAutoReconnect);
     }
@@ -162,157 +169,7 @@ class MqttClient implements ClientContract
      */
     protected function establishSocketConnection(): void
     {
-        $contextOptions = [];
-
-        // Only if TLS is enabled, we add all TLS options to the context options.
-        if ($this->settings->shouldUseTls()) {
-            $this->logger->debug('Using TLS for the connection to the broker.');
-
-            $shouldVerifyPeer = $this->settings->shouldTlsVerifyPeer()
-                                || $this->settings->getTlsCertificateAuthorityFile() !== null
-                                || $this->settings->getTlsCertificateAuthorityPath() !== null;
-
-            if (!$shouldVerifyPeer) {
-                $this->logger->warning('Using TLS without peer verification is discouraged. Are you aware of the security risk?');
-            }
-
-            if ($this->settings->isTlsSelfSignedAllowed()) {
-                $this->logger->warning('Using TLS with self-signed certificates is discouraged. Please use a CA file to verify it.');
-            }
-
-            $tlsOptions = [
-                'verify_peer' => $shouldVerifyPeer,
-                'verify_peer_name' => $this->settings->shouldTlsVerifyPeerName(),
-                'allow_self_signed' => $this->settings->isTlsSelfSignedAllowed(),
-            ];
-
-            if ($this->settings->getTlsCertificateAuthorityFile() !== null) {
-                $tlsOptions['cafile'] = $this->settings->getTlsCertificateAuthorityFile();
-            }
-
-            if ($this->settings->getTlsCertificateAuthorityPath() !== null) {
-                $tlsOptions['capath'] = $this->settings->getTlsCertificateAuthorityPath();
-            }
-
-            if ($this->settings->getTlsClientCertificateFile() !== null) {
-                $tlsOptions['local_cert'] = $this->settings->getTlsClientCertificateFile();
-            }
-
-            if ($this->settings->getTlsClientCertificateKeyFile() !== null) {
-                $tlsOptions['local_pk'] = $this->settings->getTlsClientCertificateKeyFile();
-            }
-
-            if ($this->settings->getTlsClientCertificateKeyPassphrase() !== null) {
-                $tlsOptions['passphrase'] = $this->settings->getTlsClientCertificateKeyPassphrase();
-            }
-
-            if ($this->settings->getTlsAlpn() !== null) {
-                $tlsOptions['alpn_protocols'] = $this->settings->getTlsAlpn();
-            }
- 
-            $contextOptions['ssl'] = $tlsOptions;
-        }
-
-        $connectionString = 'tcp://' . $this->getHost() . ':' . $this->getPort();
-        $socketContext    = stream_context_create($contextOptions);
-
-        $socket = @stream_socket_client(
-            $connectionString,
-            $errorCode,
-            $errorMessage,
-            $this->settings->getConnectTimeout(),
-            STREAM_CLIENT_CONNECT,
-            $socketContext
-        );
-
-        // The socket will be set to false if stream_socket_client() returned an error.
-        if ($socket === false) {
-            $this->logger->error('Establishing a connection with the broker using the connection string [{connectionString}] failed: {error}', [
-                'connectionString' => $connectionString,
-                'error' => $errorMessage,
-                'code' => $errorCode,
-            ]);
-            throw new ConnectingToBrokerFailedException(
-                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_SOCKET_ERROR,
-                sprintf('Socket error [%d]: %s', $errorCode, $errorMessage),
-                (string) $errorCode,
-                $errorMessage
-            );
-        }
-
-        // If TLS is enabled, we need to enable it on the already created stream.
-        // Until now, we only created a normal TCP stream.
-        if ($this->settings->shouldUseTls()) {
-            // Since stream_socket_enable_crypto() communicates errors using error_get_last(),
-            // we need to clear a potentially set error at this point to be sure the error we
-            // retrieve in the error handling part is actually of this function call and not
-            // from some unrelated code of the users application.
-            error_clear_last();
-
-            $this->logger->debug('Enabling TLS on the existing socket connection.');
-
-            $enableEncryptionResult = @stream_socket_enable_crypto($socket, true, STREAM_CRYPTO_METHOD_ANY_CLIENT);
-
-            if ($enableEncryptionResult === false) {
-                // At this point, PHP should have given us something like this:
-                //    SSL operation failed with code 1. OpenSSL Error messages:
-                //    error:1416F086:SSL routines:tls_process_server_certificate:certificate verify failed
-                // We need to get our hands dirty and extract the OpenSSL error
-                // from the PHP message, which luckily gives us a handy newline.
-                $this->parseTlsErrorMessage(error_get_last(), $tlsErrorCode, $tlsErrorMessage);
-
-                // Before returning an exception, we need to close the already opened socket.
-                @fclose($socket);
-
-                $this->logger->error('Enabling TLS on the connection with the MQTT broker failed (code {errorCode}): {errorMessage}', [
-                    'errorMessage' => $tlsErrorMessage,
-                    'errorCode' => $tlsErrorCode,
-                ]);
-
-                throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_TLS_ERROR,
-                    sprintf('TLS error [%s]: %s', $tlsErrorCode, $tlsErrorMessage),
-                    $tlsErrorCode,
-                    $tlsErrorMessage
-                );
-            }
-
-            $this->logger->debug('TLS enabled successfully.');
-        }
-
-        stream_set_timeout($socket, $this->settings->getSocketTimeout());
-        stream_set_blocking($socket, false);
-
-        $this->logger->debug('Socket opened and ready to use.');
-
-        $this->socket = $socket;
-    }
-
-    /**
-     * Internal parser for SSL-related PHP error messages.
-     */
-    private function parseTlsErrorMessage(?array $phpError, ?string &$tlsErrorCode = null, ?string &$tlsErrorMessage = null): void
-    {
-        if (!$phpError || !isset($phpError['message'])) {
-            $tlsErrorCode    = "UNKNOWN:1";
-            $tlsErrorMessage = "Unknown error";
-            return;
-        }
-
-        if (!preg_match('/:\n(?:error:([0-9A-Z]+):)?(.+)$/', $phpError['message'], $matches)) {
-            $tlsErrorCode    = "UNKNOWN:2";
-            $tlsErrorMessage = $phpError['message'];
-            return;
-        }
-
-        if ($matches[1] == "") {
-            $tlsErrorCode    = "UNKNOWN:3";
-            $tlsErrorMessage = $matches[2];
-            return;
-        }
-
-        $tlsErrorCode    = $matches[1];
-        $tlsErrorMessage = $matches[2];
+        $this->runtime->openTransport();
     }
 
     /**
@@ -325,10 +182,12 @@ class MqttClient implements ClientContract
      */
     protected function performConnectionHandshake(bool $useCleanSession = false): void
     {
-        try {
-            $connectionHandshakeStartedAt = microtime(true);
+        $settings = $this->runtime->getSettings();
 
-            $data = $this->messageProcessor->buildConnectMessage($this->settings, $useCleanSession);
+        try {
+            $connectionHandshakeStartedAt = $this->runtime->now();
+
+            $data = $this->messageProcessor->buildConnectMessage($settings, $useCleanSession);
 
             $this->logger->debug('Sending connection handshake to broker.');
 
@@ -366,7 +225,7 @@ class MqttClient implements ClientContract
 
                 // If no acknowledgement has been received from the broker within the configured connection timeout period,
                 // we abort the connection attempt and assume broker unavailability.
-                if (microtime(true) - $this->settings->getConnectTimeout() > $connectionHandshakeStartedAt) {
+                if ($this->runtime->now() - $settings->getConnectTimeout() > $connectionHandshakeStartedAt) {
                     throw new ConnectingToBrokerFailedException(
                         ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
                         'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
@@ -375,7 +234,7 @@ class MqttClient implements ClientContract
             }
 
             // We need to set the global buffer to the remaining data we might already have read.
-            $this->buffer = $buffer;
+            $this->runtime->setBuffer($buffer);
         } catch (DataTransferException) {
             $this->logger->error('While connecting to the broker, a transfer error occurred.');
             throw new ConnectingToBrokerFailedException(
@@ -393,24 +252,7 @@ class MqttClient implements ClientContract
      */
     protected function reconnect(): void
     {
-        $maxReconnectAttempts          = $this->settings->getMaxReconnectAttempts();
-        $delayBetweenReconnectAttempts = $this->settings->getDelayBetweenReconnectAttempts();
-
-        for ($i = 1; $i <= $maxReconnectAttempts; $i++) {
-            try {
-                $this->connectInternal(false, true);
-
-                return;
-            } catch (ConnectingToBrokerFailedException $e) {
-                if ($i === $maxReconnectAttempts) {
-                    throw $e;
-                }
-
-                if ($delayBetweenReconnectAttempts > 0) {
-                    usleep($delayBetweenReconnectAttempts * 1000);
-                }
-            }
-        }
+        $this->runtime->reconnect();
     }
 
     /**
@@ -418,7 +260,7 @@ class MqttClient implements ClientContract
      */
     public function interrupt(): void
     {
-        $this->interrupted = true;
+        $this->runtime->interrupt();
     }
 
     /**
@@ -450,7 +292,7 @@ class MqttClient implements ClientContract
      */
     public function getReceivedBytes(): int
     {
-        return $this->bytesReceived;
+        return $this->runtime->getReceivedBytes();
     }
 
     /**
@@ -458,7 +300,7 @@ class MqttClient implements ClientContract
      */
     public function getSentBytes(): int
     {
-        return $this->bytesSent;
+        return $this->runtime->getSentBytes();
     }
 
     /**
@@ -466,7 +308,7 @@ class MqttClient implements ClientContract
      */
     public function isConnected(): bool
     {
-        return $this->connected;
+        return $this->runtime->isConnected();
     }
 
     /**
@@ -475,7 +317,7 @@ class MqttClient implements ClientContract
      */
     public function isSessionPresent(): ?bool
     {
-        return $this->connected ? $this->sessionPresent : null;
+        return $this->runtime->isConnected() ? $this->sessionPresent : null;
     }
 
     /**
@@ -486,11 +328,7 @@ class MqttClient implements ClientContract
      */
     protected function ensureConnected(): void
     {
-        if (!$this->isConnected()) {
-            throw new ClientNotConnectedToBrokerException(
-                'The client is not connected to a broker. The requested operation is impossible at this point.'
-            );
-        }
+        $this->runtime->ensureConnected();
     }
 
     /**
@@ -502,14 +340,7 @@ class MqttClient implements ClientContract
 
         $this->sendDisconnect();
 
-        if ($this->socket !== null && is_resource($this->socket)) {
-            $this->logger->debug('Closing the socket to the broker.');
-
-            stream_socket_shutdown($this->socket, STREAM_SHUT_WR);
-        }
-
-        $this->socket    = null;
-        $this->connected = false;
+        $this->runtime->shutdownTransport();
     }
 
     /**
@@ -624,7 +455,7 @@ class MqttClient implements ClientContract
      */
     protected function nextPingAt(): float
     {
-        return ($this->lastPingAt + $this->settings->getKeepAliveInterval());
+        return $this->runtime->nextPingAt();
     }
 
     /**
@@ -634,11 +465,10 @@ class MqttClient implements ClientContract
     {
         $this->logger->debug('Starting client loop to process incoming messages and the resend queue.');
 
-        $loopStartedAt = microtime(true);
+        $loopStartedAt = $this->runtime->now();
 
         while (true) {
-            if ($this->interrupted) {
-                $this->interrupted = false;
+            if ($this->runtime->consumeInterrupt()) {
                 break;
             }
 
@@ -653,7 +483,7 @@ class MqttClient implements ClientContract
 
                 // The time limit is reached. This most likely means the outgoing queues could not be emptied in time.
                 // Probably the server did not respond with an acknowledgement.
-                if ($queueWaitLimit !== null && (microtime(true) - $loopStartedAt) > $queueWaitLimit) {
+                if ($queueWaitLimit !== null && ($this->runtime->now() - $loopStartedAt) > $queueWaitLimit) {
                     break;
                 }
             }
@@ -665,27 +495,25 @@ class MqttClient implements ClientContract
      */
     public function loopOnce(float $loopStartedAt, bool $allowSleep = false, int $sleepMicroseconds = 100000): void
     {
-        $elapsedTime = microtime(true) - $loopStartedAt;
+        $elapsedTime = $this->runtime->now() - $loopStartedAt;
         $this->runLoopEventHandlers($elapsedTime);
 
         // Read data from the socket - as much as available.
-        $this->buffer .= $this->readAllAvailableDataFromSocket(true);
+        $this->runtime->appendToBuffer($this->readAllAvailableDataFromSocket(true));
 
         // Drain any buffered TLS data first. Only wait when the initial read found nothing.
-        if ($allowSleep && $sleepMicroseconds > 0 && $this->buffer === '') {
-            $read  = [$this->socket];
-            $write = $except = null;
-            $ready = @stream_select($read, $write, $except, intdiv($sleepMicroseconds, 1000000), $sleepMicroseconds % 1000000);
-            if ($ready === 1) {
-                $this->buffer .= $this->readAllAvailableDataFromSocket(true);
-            } elseif ($ready === false) {
-                // Avoid a busy loop on streams that cannot be selected.
-                usleep($sleepMicroseconds);
+        if ($allowSleep && $sleepMicroseconds > 0 && $this->runtime->bufferLength() === 0) {
+            $ready = $this->runtime->waitForReadable($sleepMicroseconds);
+            if ($ready === true) {
+                $this->runtime->appendToBuffer($this->readAllAvailableDataFromSocket(true));
+            } elseif ($ready === null) {
+                // Avoid a busy loop on transports that cannot be selected.
+                $this->runtime->sleepMicroseconds($sleepMicroseconds);
             }
         }
 
         // Try to parse a message from the buffer and handle it, as long as messages can be parsed.
-        if (strlen($this->buffer) > 0) {
+        if ($this->runtime->bufferLength() > 0) {
             $this->processMessageBuffer();
         }
 
@@ -700,7 +528,7 @@ class MqttClient implements ClientContract
         // If the last message of the broker has been received more seconds ago
         // than specified by the keep alive time, we will send a ping to ensure
         // the connection is kept alive.
-        if ($this->nextPingAt() <= microtime(true)) {
+        if ($this->runtime->shouldSendPing()) {
             $this->ping();
         }
     }
@@ -718,7 +546,12 @@ class MqttClient implements ClientContract
         while (true) {
             $data          = '';
             $requiredBytes = -1;
-            $hasMessage    = $this->messageProcessor->tryFindMessageInBuffer($this->buffer, strlen($this->buffer), $data, $requiredBytes);
+            $hasMessage    = $this->messageProcessor->tryFindMessageInBuffer(
+                $this->runtime->getBuffer(),
+                $this->runtime->bufferLength(),
+                $data,
+                $requiredBytes
+            );
 
             // When there is no full message in the buffer, we stop processing for now and go on
             // with the next iteration.
@@ -727,7 +560,7 @@ class MqttClient implements ClientContract
             }
 
             // If we found a message, the buffer needs to be reduced by the message length.
-            $this->buffer = substr($this->buffer, strlen($data));
+            $this->runtime->consumeBuffer(strlen($data));
 
             // We then pass the message over to the message processor to parse and validate it.
             $message = $this->messageProcessor->parseAndValidateMessage($data);
@@ -933,7 +766,7 @@ class MqttClient implements ClientContract
         if ($message->getType()->equals(MessageType::PING_RESPONSE())) {
             // Set the ping response expectation to null, so we know the broker responded.
             $this->logger->debug('Received ping response from the broker.');
-            $this->pingResponseExpectedUntil = null;
+            $this->runtime->clearPingResponseExpectation();
             return;
         }
     }
@@ -1017,7 +850,7 @@ class MqttClient implements ClientContract
     protected function resendPendingMessages(): void
     {
         /** @noinspection PhpUnhandledExceptionInspection */
-        $dateTime = (new \DateTime())->sub(new \DateInterval('PT' . $this->settings->getResendTimeout() . 'S'));
+        $dateTime = $this->runtime->currentDateTime()->sub(new \DateInterval('PT' . $this->runtime->getSettings()->getResendTimeout() . 'S'));
         $messages = $this->repository->getPendingOutgoingMessagesLastSentBefore($dateTime);
 
         foreach ($messages as $pendingMessage) {
@@ -1057,7 +890,7 @@ class MqttClient implements ClientContract
                 throw new InvalidMessageException('Unexpected message type encountered while resending pending messages.');
             }
 
-            $pendingMessage->setLastSentAt(new \DateTime());
+            $pendingMessage->setLastSentAt($this->runtime->currentDateTime());
             $pendingMessage->incrementSendingAttempts();
         }
     }
@@ -1120,9 +953,9 @@ class MqttClient implements ClientContract
         $this->logger->debug('Sending ping to the broker to keep the connection alive.');
 
         $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPingRequestMessage());
-        
+
         // Set the deadline for receiving a PINGRESP message according to MQTT specification requirements.
-        $this->pingResponseExpectedUntil = microtime(true) + $this->settings->getKeepAliveInterval();
+        $this->runtime->expectPingResponse();
     }
 
     /**
@@ -1132,27 +965,7 @@ class MqttClient implements ClientContract
      */
     protected function handlePingTimeout(): void
     {
-        if ($this->pingResponseExpectedUntil === null || microtime(true) < $this->pingResponseExpectedUntil) {
-            return;
-        }
-
-        $this->logger->warning(
-            'The broker did not respond to our ping request within the configured keep alive interval. Assuming the connection is dead.'
-        );
-
-        $this->closeSocket();
-
-        $this->lastPingAt                = null;
-        $this->pingResponseExpectedUntil = null;
-
-        if (!$this->settings->shouldReconnectAutomatically()) {
-            throw new DataTransferException(
-                DataTransferException::EXCEPTION_RX_DATA,
-                'No ping response received in time. The connection is dead.'
-            );
-        }
-
-        $this->reconnect();
+        $this->runtime->handlePingTimeout();
     }
 
     /**
@@ -1170,33 +983,14 @@ class MqttClient implements ClientContract
     }
 
     /**
-     * Writes some data to the socket. If a {@see $length} is given, and it is shorter
-     * than the data, only {@see $length} amount of bytes will be sent.
-     * If configured, this method will try to reconnect in case of transmission errors.
+     * Writes some data to the socket. If configured, this method will try to reconnect
+     * in case of transmission errors.
      *
      * @throws DataTransferException
      */
     protected function writeToSocketWithAutoReconnect(string $data, ?int $length = null): void
     {
-        try {
-            $this->writeToSocket($data, $length);
-        } catch (DataTransferException $e) {
-            if (!$this->settings->shouldReconnectAutomatically()) {
-                throw $e;
-            }
-
-            try {
-                $this->reconnect();
-            } catch (ConnectingToBrokerFailedException) {
-                $this->logger->error('Automatically reconnecting to the broker while writing data to the socket failed.');
-
-                // Throw the original exception.
-                throw $e;
-            }
-
-            // Retry writing to the socket. If this fails again, the exception is thrown as-is.
-            $this->writeToSocket($data, $length);
-        }
+        $this->runtime->writeToSocketWithAutoReconnect($data, $length);
     }
 
     /**
@@ -1207,93 +1001,17 @@ class MqttClient implements ClientContract
      */
     protected function writeToSocket(string $data, ?int $length = null): void
     {
-        $calculatedLength = strlen($data);
-        $length           = min($length ?? $calculatedLength, $calculatedLength);
-
-        $blocking = $this->settings->shouldUseBlockingSocket();
-        $deadline = hrtime(true) + $this->settings->getSocketTimeout() * 1e9;
-        if ($blocking) {
-            socket_set_blocking($this->socket, true);
-        }
-
-        try {
-            $result = @fwrite($this->socket, $data, $length);
-        } finally {
-            if ($blocking) {
-                socket_set_blocking($this->socket, false);
-            }
-        }
-
-        // Finish short writes on the same connection, including QoS 0 publishes without a loop.
-        $offset = (int) $result;
-        while ($result !== false && $offset < $length) {
-            $remaining = $deadline - hrtime(true);
-            if ($remaining <= 0) {
-                break;
-            }
-
-            $read  = $except = null;
-            $write = [$this->socket];
-            if (@stream_select($read, $write, $except, (int) ($remaining / 1e9), (int) ($remaining / 1000) % 1000000) !== 1) {
-                break;
-            }
-
-            $chunkSize = min(65536, $length - $offset);
-            $result    = @fwrite($this->socket, substr($data, $offset, $chunkSize), $chunkSize);
-            $offset   += (int) $result;
-        }
-
-        if ($result === false || $offset !== $length) {
-            if ($offset > 0) {
-                // Appending another packet to a truncated frame would corrupt the stream.
-                $this->closeSocket();
-            }
-
-            $this->logger->error('Sending data over the socket to the broker failed.');
-            throw new DataTransferException(
-                DataTransferException::EXCEPTION_TX_DATA,
-                'Sending data over the socket failed. Has it been closed?'
-            );
-        }
-
-        $this->bytesSent += $length;
-
-        $this->logger->debug('Sent data over the socket: {data}', ['data' => $data]);
-
-        // After writing successfully to the socket, the broker should have received a new message from us.
-        // Because we only need to send a ping if no other messages are delivered, we can safely reset the ping timer.
-        $this->lastPingAt = microtime(true);
+        $this->runtime->writeToSocket($data, $length);
     }
 
     /**
-     * Reads data from the socket. If the second parameter {@see $withoutBlocking} is set to true,
-     * a maximum of {@see $limit} bytes will be read and returned. If {@see $withoutBlocking} is set to false,
-     * the method will wait until {@see $limit} bytes have been received.
-     * If configured, this method will try to reconnect in case of transmission errors.
+     * Reads data from the socket and tries to reconnect if configured to do so.
      *
      * @throws DataTransferException
      */
     protected function readFromSocketWithAutoReconnect(int $limit = self::SOCKET_READ_BUFFER_SIZE, bool $withoutBlocking = false): string
     {
-        try {
-            return $this->readFromSocket($limit, $withoutBlocking);
-        } catch (DataTransferException $e) {
-            if (!$this->settings->shouldReconnectAutomatically()) {
-                throw $e;
-            }
-
-            try {
-                $this->reconnect();
-            } catch (ConnectingToBrokerFailedException) {
-                $this->logger->error('Automatically reconnecting to the broker while reading data from the socket failed.');
-
-                // Throw the original exception.
-                throw $e;
-            }
-
-            // Retry writing to the socket. If this fails again, the exception is thrown as-is.
-            return $this->readFromSocket($limit, $withoutBlocking);
-        }
+        return $this->runtime->readFromSocketWithAutoReconnect($limit, $withoutBlocking);
     }
 
     /**
@@ -1305,82 +1023,17 @@ class MqttClient implements ClientContract
      */
     protected function readFromSocket(int $limit = self::SOCKET_READ_BUFFER_SIZE, bool $withoutBlocking = false): string
     {
-        if (feof($this->socket)) {
-            $this->closeSocket();
-            $this->logger->error('The socket has been closed (by the broker) and reached EOF.');
-            throw new DataTransferException(
-                DataTransferException::EXCEPTION_RX_DATA,
-                'The socket has reached EOF which indicates it has been closed by the broker.'
-            );
-        }
-
-        if ($withoutBlocking) {
-            $result = fread($this->socket, $limit);
-
-            if ($result === false) {
-                $this->logger->error('Reading data from the socket of the broker failed.');
-                throw new DataTransferException(
-                    DataTransferException::EXCEPTION_RX_DATA,
-                    'Reading data from the socket failed. Has it been closed?'
-                );
-            }
-
-            $this->bytesReceived += strlen($result);
-
-            $this->logger->debug('Read data from the socket (without blocking): {data}', ['data' => $result]);
-
-            return $result;
-        }
-
-        $result    = '';
-        $remaining = $limit;
-
-        $this->logger->debug('Waiting for {bytes} bytes of data.', ['bytes' => $remaining]);
-
-        while (feof($this->socket) === false && $remaining > 0) {
-            $receivedData = fread($this->socket, $remaining);
-            if ($receivedData === false) {
-                $this->logger->error('Reading data from the socket of the broker failed.');
-                throw new DataTransferException(
-                    DataTransferException::EXCEPTION_RX_DATA,
-                    'Reading data from the socket failed. Has it been closed?'
-                );
-            }
-            $result   .= $receivedData;
-            $remaining = $limit - strlen($result);
-        }
-
-        $this->bytesReceived += strlen($result);
-
-        $this->logger->debug('Read data from the socket: {data}', ['data' => $result]);
-
-        return $result;
+        return $this->runtime->readFromSocket($limit, $withoutBlocking);
     }
 
     /**
-     * Reads all the available data from the socket using non-blocking mode. Essentially this means
-     * that {@see MqttClient::readFromSocketWithAutoReconnect()} is called over and over again, as long as data is
-     * returned.
+     * Reads all the available data from the socket using non-blocking mode.
      *
      * @throws DataTransferException
      */
     protected function readAllAvailableDataFromSocket(bool $withAutoReconnectIfConfigured = false): string
     {
-        $result = '';
-
-        while (true) {
-            $buffer = ($withAutoReconnectIfConfigured && $this->settings->shouldReconnectAutomatically())
-                ? $this->readFromSocketWithAutoReconnect(self::SOCKET_READ_BUFFER_SIZE, true)
-                : $this->readFromSocket(self::SOCKET_READ_BUFFER_SIZE, true);
-
-            $result .= $buffer;
-
-            if (strlen($buffer) < self::SOCKET_READ_BUFFER_SIZE) {
-                break;
-            }
-        }
-
-        return $result;
+        return $this->runtime->readAllAvailableDataFromSocket($withAutoReconnectIfConfigured);
     }
 
     /**
@@ -1388,20 +1041,6 @@ class MqttClient implements ClientContract
      */
     protected function closeSocket(): void
     {
-        if ($this->socket === null || !is_resource($this->socket)) {
-            return;
-        }
-
-        if (@fclose($this->socket)) {
-            $this->logger->debug('Successfully closed socket connection to the broker.');
-        } else {
-            $phpError = error_get_last();
-            $this->logger->notice('Closing socket connection failed: {error}', [
-                'error' => $phpError ? $phpError['message'] : 'undefined',
-            ]);
-        }
-
-        $this->socket    = null;
-        $this->connected = false;
+        $this->runtime->closeTransport();
     }
 }

@@ -23,7 +23,24 @@ The package is available on [packagist.org](https://packagist.org/packages/php-m
 composer require php-mqtt/client
 ```
 
-The package requires PHP version 8.0 or higher.
+The package requires PHP version 8.1 or higher.
+
+## Migrating from `MqttClient` to `Mqtt3Client`
+
+The MQTT 3 client class has been renamed from `MqttClient` to `Mqtt3Client`, and the shared client
+contract is now `PhpMqtt\Client\Contracts\Client`.
+
+- Replace `new \PhpMqtt\Client\MqttClient(...)` with `new \PhpMqtt\Client\Mqtt3Client(...)`.
+- The protocol constructor parameter now requires the native `Mqtt3ProtocolVersion` enum instead of
+  string constants: use `Mqtt3ProtocolVersion::MQTT_3_1` or `Mqtt3ProtocolVersion::MQTT_3_1_1`.
+  Passing a raw string such as `'3.1'` or `'5'` now throws a `TypeError`. MQTT 5 has its own
+  separate version enum and client class.
+- Type-hint the shared `PhpMqtt\Client\Contracts\Client` contract where only common client
+  operations and hooks are needed, or `Mqtt3Client` when MQTT 3 specific APIs are required.
+- Optional `Transport` and `Clock` constructor arguments allow deterministic tests with fake
+  transports and clocks. The protocol-neutral runtime lives in `Runtime\ClientRuntime`.
+
+No MQTT 5 protocol behavior is included in this rename.
 
 ## Usage
 
@@ -39,7 +56,7 @@ $server   = 'some-broker.example.com';
 $port     = 1883;
 $clientId = 'test-publisher';
 
-$mqtt = new \PhpMqtt\Client\MqttClient($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
 $mqtt->connect();
 $mqtt->publish('php-mqtt/client/test', 'Hello World!', 0);
 $mqtt->disconnect();
@@ -58,7 +75,7 @@ $server   = 'some-broker.example.com';
 $port     = 1883;
 $clientId = 'test-publisher';
 
-$mqtt = new \PhpMqtt\Client\MqttClient($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
 $mqtt->connect();
 $mqtt->publish('php-mqtt/client/test', 'Hello Exactly Once World!', 2);
 // You can set a third optional parameter as a timeout
@@ -75,7 +92,7 @@ $server   = 'some-broker.example.com';
 $port     = 1883;
 $clientId = 'test-subscriber';
 
-$mqtt = new \PhpMqtt\Client\MqttClient($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
 $mqtt->connect();
 $mqtt->subscribe('php-mqtt/client/test', function ($topic, $message, $retained, $matchedWildcards) {
     echo sprintf("Received message on topic [%s]: %s\n", $topic, $message);
@@ -92,7 +109,7 @@ pcntl_async_signals(true);
 
 $clientId = 'test-subscriber';
 
-$mqtt = new \PhpMqtt\Client\MqttClient($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
 pcntl_signal(SIGINT, function (int $signal, $info) use ($mqtt) {
     $mqtt->interrupt();
 });
@@ -116,20 +133,21 @@ For QoS 1 messages, the client sends PUBACK only after all matching subscription
 
 ### Client Settings
 
-As shown in the examples above, the `MqttClient` takes the server, port and client id as first, second and third parameter.
-As fourth parameter, the protocol level can be passed. Currently supported is MQTT v3.1,
-available as constant `MqttClient::MQTT_3_1`.
+As shown in the examples above, the `Mqtt3Client` takes the server, port and client id as first, second and third parameter.
+As fourth parameter, the MQTT 3 protocol version can be passed as `Mqtt3ProtocolVersion` enum:
+`Mqtt3ProtocolVersion::MQTT_3_1` (default) or `Mqtt3ProtocolVersion::MQTT_3_1_1`.
 A fifth parameter allows passing a repository (currently, only a `MemoryRepository` is available by default).
 Lastly, a logger can be passed as sixth parameter. If none is given, a null logger is used instead.
+For deterministic tests, optional `Transport` and `Clock` implementations can be passed as seventh and eighth parameter.
 
 Example:
 
 ```php
-$mqtt = new \PhpMqtt\Client\MqttClient(
+$mqtt = new \PhpMqtt\Client\Mqtt3Client(
     $server, 
     $port, 
     $clientId,
-    \PhpMqtt\Client\MqttClient::MQTT_3_1,
+    \PhpMqtt\Client\Mqtt3ProtocolVersion::MQTT_3_1_1,
     new \PhpMqtt\Client\Repositories\MemoryRepository(),
     new Logger()
 );
@@ -139,7 +157,7 @@ The `Logger` must implement the `Psr\Log\LoggerInterface`.
 
 ### Connection Settings
 
-The `connect()` method of the `MqttClient` takes two optional parameters:
+The `connect()` method of the `Mqtt3Client` takes two optional parameters:
 
 1. A `ConnectionSettings` instance
 2. A `boolean` flag indicating whether a clean session should be requested (a random client id does this implicitly)
@@ -147,7 +165,7 @@ The `connect()` method of the `MqttClient` takes two optional parameters:
 Example:
 
 ```php
-$mqtt = new \PhpMqtt\Client\MqttClient($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
 
 $connectionSettings = (new \PhpMqtt\Client\ConnectionSettings)
     ->setConnectTimeout(3)
@@ -283,7 +301,7 @@ $connectionSettings = (new \PhpMqtt\Client\ConnectionSettings)
 
 The client includes a flexible and powerful hook system to allow custom behaviors during different stages of the MQTT lifecycle. Hooks are registered using closures and can be added or removed dynamically at runtime.
 
-> 💡 All hooks receive the MQTT client instance (`MqttClient`) as their first argument, allowing full access to the client's capabilities from within the hook.
+> 💡 All hooks receive the MQTT client instance (`Mqtt3Client`) as their first argument, allowing full access to the client's capabilities from within the hook.
 
 > 💡 Each hook is executed in a `try-catch` block to ensure no individual exception can crash the loop or hook processing.
 
@@ -294,7 +312,7 @@ Called on each iteration of the MQTT client's loop. This hook is especially usef
 ##### Register
 
 ```php
-$callback = function (MqttClient $mqtt, float $elapsedTime) {
+$callback = function (Mqtt3Client $mqtt, float $elapsedTime) {
     echo "Running for {$elapsedTime} seconds already.";
 };
 
@@ -316,7 +334,7 @@ Triggered every time a message is published to the broker. This hook is useful t
 
 ```php
 $callback = function (
-    MqttClient $mqtt,
+    Mqtt3Client $mqtt,
     string $topic,
     string $message,
     ?int $messageId,
@@ -344,7 +362,7 @@ Executed when a message is received from the broker as part of a subscription. T
 
 ```php
 $callback = function (
-    MqttClient $mqtt,
+    Mqtt3Client $mqtt,
     string $topic,
     string $message,
     int $qualityOfService,
@@ -370,7 +388,7 @@ Invoked when the client connects to the broker (initial or auto-reconnect).
 ##### Register
 
 ```php
-$callback = function (MqttClient $mqtt, bool $isAutoReconnect) {
+$callback = function (Mqtt3Client $mqtt, bool $isAutoReconnect) {
     echo $isAutoReconnect ? "Auto-reconnected!" : "Connected!";
 };
 

@@ -2,10 +2,14 @@
 
 declare(strict_types=1);
 
-namespace PhpMqtt\Client;
+namespace PhpMqtt\Client\Transport;
 
+use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\DataTransferException;
+use PhpMqtt\Client\Logger;
+use PhpMqtt\Client\Runtime\ClientRuntime;
 use PHPUnit\Framework\TestCase;
+use Tests\Fakes\FakeClock;
 
 function fwrite($socket, $data, $length = null)
 {
@@ -40,55 +44,55 @@ class SocketWriteTest extends TestCase
         self::$socket = null;
     }
 
-    private function client(array $writes, int $ready = 1): MqttClient
+    private function runtime(array $writes, int $ready = 1): ClientRuntime
     {
         self::$ready  = $ready;
         self::$writes = $writes;
         self::$socket = fopen('php://temp', 'w+');
-        $client = new class ('localhost') extends MqttClient {
-            protected function establishSocketConnection(): void
-            {
-                $this->socket = SocketWriteTest::$socket;
-            }
 
-            protected function performConnectionHandshake(bool $useCleanSession = false): void
-            {
-            }
+        $clock  = new FakeClock();
+        $logger = new Logger('localhost', 1883, 'test');
 
-            public function send(string $data, int $length): void
+        $transport = new class ('localhost', 1883, $logger, $clock) extends StreamTransport {
+            public function connect(ConnectionSettings $settings): void
             {
-                $this->writeToSocket($data, $length);
+                $this->settings = $settings;
+                $this->socket   = SocketWriteTest::$socket;
             }
         };
-        $client->connect();
 
-        return $client;
+        $runtime = new ClientRuntime($transport, $clock, $logger);
+        $runtime->setSettings(new ConnectionSettings()->setSocketTimeout(5));
+        $runtime->openTransport();
+        $runtime->markConnected();
+
+        return $runtime;
     }
 
     public function testSendOnlyUnwrittenSuffix(): void
     {
-        $client = $this->client([2, 0, 1, 2]);
-        $client->send('abcdef', 5);
+        $runtime = $this->runtime([2, 0, 1, 2]);
+        $runtime->writeToSocket('abcdef', 5);
         rewind(self::$socket);
         $this->assertSame('abcde', stream_get_contents(self::$socket));
-        $this->assertSame(5, $client->getSentBytes());
+        $this->assertSame(5, $runtime->getSentBytes());
     }
 
     public function testFailureAfterPartialWrite(): void
     {
-        $client = $this->client([2, false]);
+        $runtime = $this->runtime([2, false]);
         $this->expectException(DataTransferException::class);
         try {
-            $client->send('abc', 3);
+            $runtime->writeToSocket('abc', 3);
         } finally {
-            $this->assertFalse($client->isConnected());
+            $this->assertFalse($runtime->isConnected());
         }
     }
 
     public function testTimeoutWaitingForWritableSocket(): void
     {
-        $client = $this->client([0], 0);
+        $runtime = $this->runtime([0], 0);
         $this->expectException(DataTransferException::class);
-        $client->send('abc', 3);
+        $runtime->writeToSocket('abc', 3);
     }
 }

@@ -8,7 +8,7 @@ namespace Tests\Feature;
 
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
-use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\Mqtt3Client;
 use Tests\TestCase;
 
 /**
@@ -29,7 +29,7 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_but_without_further_configuration_throws_for_self_signed_certificate(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerTlsPort, 'test-tls-settings');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsPort, 'test-tls-settings');
 
         $connectionSettings = (new ConnectionSettings)
             ->setUseTls(true);
@@ -42,7 +42,7 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_with_ignored_self_signed_certificate_works_as_intended(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerTlsPort, 'test-tls-settings');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsPort, 'test-tls-settings');
 
         $connectionSettings = (new ConnectionSettings)
             ->setUseTls(true)
@@ -59,7 +59,7 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_with_validated_self_signed_certificate_using_cafile__works_as_intended(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerTlsPort, 'test-tls-settings');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsPort, 'test-tls-settings');
 
         $connectionSettings = (new ConnectionSettings)
             ->setUseTls(true)
@@ -77,7 +77,7 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_with_validated_self_signed_certificate_using_capath_works_as_intended(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerTlsPort, 'test-tls-settings');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsPort, 'test-tls-settings');
 
         $connectionSettings = (new ConnectionSettings)
             ->setUseTls(true)
@@ -95,7 +95,7 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_and_client_certificate_with_validated_self_signed_certificate_works_as_intended(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerTlsWithClientCertificatePort, 'test-tls-settings');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsWithClientCertificatePort, 'test-tls-settings');
 
         $connectionSettings = (new ConnectionSettings)
             ->setUseTls(true)
@@ -115,7 +115,7 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_and_passphrase_protected_client_certificate_with_validated_self_signed_certificate_works_as_intended(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerTlsWithClientCertificatePort, 'test-tls-settings');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsWithClientCertificatePort, 'test-tls-settings');
 
         $connectionSettings = (new ConnectionSettings)
             ->setUseTls(true)

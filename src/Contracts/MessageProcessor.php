@@ -14,7 +14,8 @@ use PhpMqtt\Client\Subscription;
 
 /**
  * Implementations of this interface provide message parsing capabilities.
- * Services of this type are used by the {@see MqttClient} to implement multiple protocol versions.
+ * Services of this type are used by clients implementing the shared {@see Client} contract
+ * to implement multiple protocol versions.
  *
  * @package PhpMqtt\Client\Contracts
  */

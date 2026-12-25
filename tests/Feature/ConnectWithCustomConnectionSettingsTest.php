@@ -7,7 +7,8 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use PhpMqtt\Client\ConnectionSettings;
-use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\Mqtt3ProtocolVersion;
 use Tests\TestCase;
 
 /**
@@ -19,12 +20,12 @@ class ConnectWithCustomConnectionSettingsTest extends TestCase
 {
     public function test_connecting_using_mqtt31_with_custom_connection_settings_works_as_intended(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication, 'test-custom-connection-settings', MqttClient::MQTT_3_1);
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication, 'test-custom-connection-settings', Mqtt3ProtocolVersion::MQTT_3_1);
 
         $connectionSettings = (new ConnectionSettings)
             ->setLastWillTopic('foo/last/will')
             ->setLastWillMessage('baz is out!')
-            ->setLastWillQualityOfService(MqttClient::QOS_AT_MOST_ONCE)
+            ->setLastWillQualityOfService(Mqtt3Client::QOS_AT_MOST_ONCE)
             ->setRetainLastWill(true)
             ->setConnectTimeout(3)
             ->setSocketTimeout(3)
@@ -51,12 +52,12 @@ class ConnectWithCustomConnectionSettingsTest extends TestCase
 
     public function test_connecting_using_mqtt311_with_custom_connection_settings_works_as_intended(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication, 'test-custom-connection-settings', MqttClient::MQTT_3_1_1);
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication, 'test-custom-connection-settings', Mqtt3ProtocolVersion::MQTT_3_1_1);
 
         $connectionSettings = (new ConnectionSettings)
             ->setLastWillTopic('foo/last/will')
             ->setLastWillMessage('baz is out!')
-            ->setLastWillQualityOfService(MqttClient::QOS_AT_MOST_ONCE)
+            ->setLastWillQualityOfService(Mqtt3Client::QOS_AT_MOST_ONCE)
             ->setRetainLastWill(true)
             ->setConnectTimeout(3)
             ->setSocketTimeout(3)

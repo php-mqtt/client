@@ -11,7 +11,7 @@ use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\ProtocolNotSupportedException;
-use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\Mqtt3Client;
 use Tests\TestCase;
 
 /**
@@ -192,7 +192,7 @@ class ConnectWithInvalidConfigurationTest extends TestCase
      */
     private function connectAndExpectConfigurationExceptionUsingSettings(ConnectionSettings $connectionSettings): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-invalid-connection-settings');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-invalid-connection-settings');
 
         $this->expectException(ConfigurationInvalidException::class);
         $client->connect($connectionSettings);

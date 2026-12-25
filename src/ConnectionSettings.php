@@ -8,7 +8,7 @@ namespace PhpMqtt\Client;
  * The settings used during connection to a broker.
  *
  * This class is immutable and all setters return a clone of the original class because
- * connection settings must not change once passed to MqttClient.
+ * connection settings must not change once passed to Mqtt3Client.
  *
  * @package PhpMqtt\Client
  */

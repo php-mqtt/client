@@ -6,7 +6,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\Mqtt3Client;
 use Tests\TestCase;
 
 /**
@@ -18,11 +18,11 @@ class LoopEventHandlerTest extends TestCase
 {
     public function test_loop_event_handlers_are_called_for_each_loop_iteration(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-loop-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-loop-event-handler');
 
         $loopCount           = 0;
         $previousElapsedTime = 0;
-        $client->registerLoopEventHandler(function (MqttClient $client, float $elapsedTime) use (&$loopCount, &$previousElapsedTime) {
+        $client->registerLoopEventHandler(function (Mqtt3Client $client, float $elapsedTime) use (&$loopCount, &$previousElapsedTime) {
             $this->assertGreaterThanOrEqual($previousElapsedTime, $elapsedTime);
 
             $previousElapsedTime = $elapsedTime;
@@ -46,10 +46,10 @@ class LoopEventHandlerTest extends TestCase
 
     public function test_loop_event_handler_can_be_unregistered_and_will_not_be_called_anymore(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-loop-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-loop-event-handler');
 
         $loopCount = 0;
-        $handler = function (MqttClient $client) use (&$loopCount) {
+        $handler = function (Mqtt3Client $client) use (&$loopCount) {
             $loopCount++;
 
             if ($loopCount >= 1) {
@@ -77,11 +77,11 @@ class LoopEventHandlerTest extends TestCase
 
     public function test_all_loop_event_handlers_can_be_unregistered_and_will_not_be_called_anymore(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-loop-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-loop-event-handler');
 
         $loopCount1 = 0;
         $loopCount2 = 0;
-        $handler1 = function (MqttClient $client) use (&$loopCount1) {
+        $handler1 = function (Mqtt3Client $client) use (&$loopCount1) {
             $loopCount1++;
 
             if ($loopCount1 >= 1) {
@@ -115,13 +115,13 @@ class LoopEventHandlerTest extends TestCase
 
     public function test_loop_event_handlers_can_throw_exceptions_which_does_not_affect_other_handlers_or_the_application(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-publish-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-publish-event-handler');
 
         $loopCount = 0;
         $handler1  = function () {
             throw new \Exception('Something went wrong!');
         };
-        $handler2  = function (MqttClient $client) use (&$loopCount) {
+        $handler2  = function (Mqtt3Client $client) use (&$loopCount) {
             $loopCount++;
 
             if ($loopCount >= 1) {

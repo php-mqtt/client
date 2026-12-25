@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased (MQTT 5 foundation)
+
+### Breaking Changes
+
+- The public `\PhpMqtt\Client\MqttClient` class has been renamed to `\PhpMqtt\Client\Mqtt3Client`.
+- The shared contract `\PhpMqtt\Client\Contracts\MqttClient` has been replaced by `\PhpMqtt\Client\Contracts\Client`.
+- The MQTT 3 protocol version is now passed as the native `\PhpMqtt\Client\Mqtt3ProtocolVersion` enum
+  (`MQTT_3_1` or `MQTT_3_1_1`) instead of the string constants `MqttClient::MQTT_3_1` / `MqttClient::MQTT_3_1_1`.
+  Passing strings is no longer supported and results in a `TypeError`.
+- The minimum PHP version is now `8.1` to support native enums.
+
+### Internal Changes
+
+- Protocol-neutral transport and runtime behavior (stream/TLS transport, partial writes, buffer management,
+  timers, hooks, byte counters, reconnect scheduling and common errors) has been extracted into
+  `Transport\StreamTransport` and `Runtime\ClientRuntime` with injectable `Contracts\Transport` and
+  `Contracts\Clock` seams.
+
 ## Version `v1.0.0`
 
 Significant improvements to the architecture, API and design of the library have been part of `v1.0.0`.
