@@ -52,9 +52,9 @@ class Mqtt5ConnectionTest extends TestCase
             'authenticationData'             => 'server-auth-data',
         ];
 
-        $client = $this->createClient($peer, '');
+        $client = $this->createClient($peer, '', null, static fn (): string => 'client-auth-data');
         $client->connect((new ConnectionSettings())->setMqtt5Options(
-            new Mqtt5ConnectionOptions(cleanStart: true)
+            new Mqtt5ConnectionOptions(cleanStart: true, authenticationMethod: 'PLAIN')
         ));
 
         $info = $client->getConnectionInfo();
@@ -595,14 +595,19 @@ class Mqtt5ConnectionTest extends TestCase
         $client->disconnectWithOptions(new DisconnectOptions(sessionExpiryInterval: 60));
     }
 
-    private function createClient(ScriptedPeer $peer, string $clientId, ?FakeClock $clock = null): Mqtt5Client
-    {
+    private function createClient(
+        ScriptedPeer $peer,
+        string $clientId,
+        ?FakeClock $clock = null,
+        ?callable $authenticationHandler = null,
+    ): Mqtt5Client {
         return new Mqtt5Client(
             'localhost',
             1883,
             $clientId,
             transport: new FakePeerTransport($peer),
-            clock: $clock ?? new FakeClock()
+            clock: $clock ?? new FakeClock(),
+            authenticationHandler: $authenticationHandler
         );
     }
 }

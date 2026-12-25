@@ -210,10 +210,10 @@ final class ConnectionHandshake
             );
         }
 
-        if ($this->options->authenticationMethod !== null
-            && $packet->properties->authenticationMethod !== $this->options->authenticationMethod
-        ) {
-            throw new ProtocolViolationException('A successful CONNACK must include the authentication method requested in CONNECT');
+        if ($packet->properties->authenticationMethod !== $this->options->authenticationMethod) {
+            throw new ProtocolViolationException(
+                'The CONNACK authentication method must match the authentication method requested in CONNECT'
+            );
         }
 
         $this->state   = ConnectionHandshakeState::COMPLETED;

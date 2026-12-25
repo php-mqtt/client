@@ -544,7 +544,7 @@ class Mqtt5AuthenticationTest extends TestCase
         ?RecordingLogger $logger = null,
         ?callable $authenticationHandler = null,
     ): Mqtt5Client {
-        if (!isset($peer->connackProperties['authenticationMethod'])) {
+        if ($authenticationHandler !== null && !isset($peer->connackProperties['authenticationMethod'])) {
             $peer->connackProperties['authenticationMethod'] = 'SCRAM-SHA-1';
         }
 

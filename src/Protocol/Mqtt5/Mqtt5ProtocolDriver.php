@@ -2127,8 +2127,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($packet->qualityOfService === 2) {
             // Validate subscription identifiers before storing state or sending PUBREC, so a
-            // malformed QoS 2 delivery is never acknowledged as accepted.
-            $this->matchingSubscriptionsForMessage($message);
+            // malformed QoS 2 delivery is never acknowledged as accepted. Snapshot the resolved
+            // subscriptions so later local unsubscribe/resubscribe activity cannot invalidate
+            // the already accepted QoS 2 exchange.
+            $matchingSubscriptions = $this->matchingSubscriptionsForMessage($message);
 
             $expiresAt = null;
             $expiry    = $packet->properties->messageExpiryInterval;
@@ -2139,7 +2141,12 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             try {
                 $this->getRepository()->addPendingIncomingMessage(
-                    new PendingIncomingPublish((int) $packet->packetId, $message, $expiresAt)
+                    new PendingIncomingPublish(
+                        (int) $packet->packetId,
+                        $message,
+                        $expiresAt,
+                        $matchingSubscriptions
+                    )
                 );
             } catch (PendingMessageAlreadyExistsException) {
                 // A duplicate QoS 2 PUBLISH is acknowledged again without replacing stored state.
@@ -2172,7 +2179,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($pending instanceof PendingIncomingPublish) {
             if (!$pending->isExpiredAt($runtime->now())) {
-                $this->deliverIncomingMessage($runtime, $pending->getMessage());
+                $this->deliverIncomingMessage($runtime, $pending->getMessage(), $pending->getMatchingSubscriptions());
             }
 
             $repository->removePendingIncomingMessage($packet->packetId);
@@ -2390,10 +2397,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /**
      * Delivers a received message to matching subscriptions and message received hooks.
      */
-    private function deliverIncomingMessage(ClientRuntime $runtime, ReceivedMessage $message): void
+    private function deliverIncomingMessage(ClientRuntime $runtime, ReceivedMessage $message, ?array $matching = null): void
     {
         $seenFilters = [];
-        $matching    = $this->matchingSubscriptionsForMessage($message);
+        $matching  ??= $this->matchingSubscriptionsForMessage($message);
 
         foreach ($matching as $subscriber) {
             $topicFilter = $subscriber->getTopicFilter();

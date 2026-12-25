@@ -285,6 +285,52 @@ class Mqtt5RegressionTest extends TestCase
         $this->assertCount(0, $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL));
     }
 
+    public function testConnackAuthenticationMethodWithoutEnhancedAuthIsRejected(): void
+    {
+        $peer   = new ScriptedPeer();
+        $peer->connackProperties = ['authenticationMethod' => 'SCRAM-SHA-1'];
+        $client = $this->createClient($peer);
+
+        $this->expectException(ProtocolViolationException::class);
+
+        $client->connect();
+    }
+
+    public function testAcceptedQos2DeliveryCompletesAfterLocalUnsubscribe(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+
+        $repository = new MemoryRepository();
+        $delivered  = [];
+
+        $repository->addSubscription(new Subscription(
+            'events/#',
+            2,
+            static function (string $topic, string $payload) use (&$delivered): void {
+                $delivered[] = [$topic, $payload];
+            },
+            9
+        ));
+
+        $client = $this->createClient($peer, $repository);
+        $client->connect();
+
+        $peer->sendPublish('events/accepted', 'payload', qos: 2, packetId: 7, properties: ['subscriptionIdentifier' => [9]]);
+        $client->loopOnce(0.0);
+
+        $this->assertSame(1, count($peer->receivedPacketsOfType(Mqtt5Wire::PUBREC)));
+
+        $repository->removeSubscription('events/#');
+        $peer->sendPubRel(7);
+        $client->loopOnce(0.0);
+
+        $this->assertSame(1, count($peer->receivedPacketsOfType(Mqtt5Wire::PUBCOMP)));
+        $this->assertSame(0, $repository->countPendingIncomingMessages());
+        $this->assertSame([['events/accepted', 'payload']], $delivered);
+        $this->assertTrue($client->isConnected());
+    }
+
     public function testSessionLossDoesNotResubscribeFilterWithPendingUnsubscribe(): void
     {
         $peer = new ScriptedPeer();

@@ -14,14 +14,27 @@ class PendingIncomingPublish extends PendingMessage
 {
     /**
      * Creates a new pending incoming publish object.
+     *
+     * @param Subscription[] $matchingSubscriptions Local subscriptions resolved when the PUBLISH was accepted
      */
     public function __construct(
         int $messageId,
         private ReceivedMessage $message,
         private ?float $expiresAt = null,
+        private array $matchingSubscriptions = [],
     )
     {
         parent::__construct($messageId);
+    }
+
+    /**
+     * Returns the local subscriptions that matched when the PUBLISH was accepted.
+     *
+     * @return Subscription[]
+     */
+    public function getMatchingSubscriptions(): array
+    {
+        return $this->matchingSubscriptions;
     }
 
     /**
