@@ -708,11 +708,6 @@ class MqttClient implements ClientContract
     {
         // PUBLISH (incoming)
         if ($message->getType()->equals(MessageType::PUBLISH())) {
-            if ($message->getQualityOfService() === self::QOS_AT_LEAST_ONCE) {
-                // QoS 1.
-                $this->sendPublishAcknowledgement($message->getMessageId());
-            }
-
             if ($message->getQualityOfService() === self::QOS_EXACTLY_ONCE) {
                 // QoS 2, part 1.
                 try {
@@ -737,6 +732,12 @@ class MqttClient implements ClientContract
 
             // For QoS 0 and QoS 1 we can deliver right away.
             $this->deliverPublishedMessage($message->getTopic(), $message->getContent(), $message->getQualityOfService(), $message->getRetained());
+
+            if ($message->getQualityOfService() === self::QOS_AT_LEAST_ONCE) {
+                // Acknowledge only after all matching callbacks and hooks had the chance to process the message.
+                $this->sendPublishAcknowledgement($message->getMessageId());
+            }
+
             return;
         }
 
