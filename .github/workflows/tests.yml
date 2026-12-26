@@ -108,8 +108,8 @@ jobs:
           MQTT_BROKER_TLS_PORT: 8883
           MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT: 8884
 
-  # EMQX is an additional MQTT 5 integration target. It runs the MQTT 5 feature
-  # suite on a single PHP version so the existing Mosquitto matrix stays unchanged.
+  # EMQX is an additional MQTT 5 integration target. It runs the MQTT 3 and
+  # MQTT 5 suites on a single PHP version so the existing Mosquitto matrix stays unchanged.
   test-emqx:
     name: Test PHP 8.4 using broker [emqx-6.3.4]
 
@@ -157,10 +157,8 @@ jobs:
             exit 1
           fi
 
-      - name: Run PHPUnit (MQTT 5 and TLS tests, EMQX 6.3.4)
-        run: |
-          composer test:mqtt5
-          vendor/bin/phpunit --fail-on-empty-test-suite --no-coverage tests/Feature/ConnectWithTlsSettingsTest.php
+      - name: Run PHPUnit (MQTT 3 and MQTT 5 suites, EMQX 6.3.4)
+        run: composer test:ci:mqtt5
         env:
           # NOTE: The MQTT_BROKER_USERNAME and MQTT_BROKER_PASSWORD are fixed,
           #       public values defined in .ci/emqx-users.csv for CI tests.

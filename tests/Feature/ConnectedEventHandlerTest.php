@@ -35,7 +35,7 @@ class ConnectedEventHandlerTest extends TestCase
 
     public function test_connected_event_handlers_are_called_every_time_the_client_connects_successfully(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-connected-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-connected-event-handler'));
 
         $handlerCallCount = 0;
         $handler = function () use (&$handlerCallCount) {
@@ -62,7 +62,7 @@ class ConnectedEventHandlerTest extends TestCase
 
     public function test_connected_event_handlers_can_be_unregistered_and_will_not_be_called_anymore(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-connected-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-connected-event-handler'));
 
         $handlerCallCount = 0;
         $handler = function () use (&$handlerCallCount) {
@@ -97,7 +97,7 @@ class ConnectedEventHandlerTest extends TestCase
 
     public function test_connected_event_handlers_can_throw_exceptions_which_does_not_affect_other_handlers_or_the_application(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-connected-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-connected-event-handler'));
 
         $handlerCallCount = 0;
         $handler1 = function () use (&$handlerCallCount) {
@@ -119,7 +119,7 @@ class ConnectedEventHandlerTest extends TestCase
 
     public function test_connected_event_handler_is_passed_the_mqtt_client_and_the_auto_reconnect_flag_as_arguments(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-connected-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-connected-event-handler'));
 
         $client->registerConnectedEventHandler(function ($mqttClient, $isAutoReconnect) {
             $this->assertInstanceOf(Mqtt3Client::class, $mqttClient);

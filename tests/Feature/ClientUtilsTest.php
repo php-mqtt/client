@@ -20,7 +20,7 @@ class ClientUtilsTest extends TestCase
 {
     public function test_counts_sent_and_received_bytes_correctly(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-byte-count');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-byte-count'));
 
         $client->connect(null, true);
 
@@ -49,7 +49,7 @@ class ClientUtilsTest extends TestCase
 
     public function test_is_connected_returns_correct_state(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-is-connected');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-is-connected'));
 
         $client->connect(null, true);
 

@@ -1307,9 +1307,9 @@ Tests are split into explicit PHPUnit test suites so MQTT 5 coverage is selected
 | `composer test:feature` | `Feature` (MQTT 3 broker tests) | Mosquitto 1.6 or 2.x |
 | `composer test:mqtt5` | `Mqtt5Feature` (MQTT 5 broker tests) | Mosquitto 2.x or EMQX 6.x |
 | `composer test:mqtt3` | `Unit` + `Feature` | Mosquitto 1.6 or 2.x |
-| `composer test:all` | `Unit` + `Feature` + `Mqtt5Feature` | Mosquitto 2.x |
+| `composer test:all` | `Unit` + `Feature` + `Mqtt5Feature` | Mosquitto 2.x or EMQX 6.x |
 | `composer test:cs` | PHPCS code style | None |
-| `composer test` | `test:cs` + `test:all` | Mosquitto 2.x |
+| `composer test` | `test:cs` + `test:all` | Mosquitto 2.x or EMQX 6.x |
 
 MQTT 5 feature tests live in `tests/Feature/Mqtt5` and are excluded from the `Feature` suite. They are
 selected through the `Mqtt5Feature` suite instead of being skipped at runtime, so a missing broker or a
@@ -1371,8 +1371,8 @@ through 8.6 against Mosquitto 1.6 and 2.1, and a separate PHP 8.4 job covers MQT
 - Mosquitto 1.6 jobs run the MQTT 3 suites (`Unit` + `Feature`) via `composer test:ci:mqtt3`.
 - Mosquitto 2.1 jobs run the MQTT 3 suites plus the MQTT 5 suite (`Unit` + `Feature` + `Mqtt5Feature`)
   via `composer test:ci:mqtt5`.
-- The EMQX 6.3.4 job runs `Mqtt5Feature` via `composer test:mqtt5` and the existing TLS settings tests in
-  `tests/Feature/ConnectWithTlsSettingsTest.php`, covering both TLS listeners configured in `.ci/emqx.conf`.
+- The EMQX 6.3.4 job runs the MQTT 3 suites plus the MQTT 5 suite (`Unit` + `Feature` + `Mqtt5Feature`)
+  via `composer test:ci:mqtt5`, including both TLS listeners configured in `.ci/emqx.conf`.
 - MQTT 5 tests are not expected to pass against Mosquitto 1.6, which is why they are selected only in
   the Mosquitto 2.1 jobs and the separate EMQX job. A missing broker or an MQTT 3-only broker fails the
   MQTT 5 suite loudly; it is never silently skipped.

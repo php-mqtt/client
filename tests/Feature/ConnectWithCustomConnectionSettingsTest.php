@@ -22,7 +22,7 @@ class ConnectWithCustomConnectionSettingsTest extends TestCase
 {
     public function test_connecting_using_mqtt31_with_custom_connection_settings_works_as_intended(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication, 'test-custom-connection-settings', Mqtt3ProtocolVersion::MQTT_3_1);
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication, $this->uniqueClientId('test-custom-connection-settings'), Mqtt3ProtocolVersion::MQTT_3_1);
 
         $connectionSettings = (new ConnectionSettings)
             ->setLastWillTopic('foo/last/will')
@@ -54,7 +54,7 @@ class ConnectWithCustomConnectionSettingsTest extends TestCase
 
     public function test_connecting_using_mqtt311_with_custom_connection_settings_works_as_intended(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication, 'test-custom-connection-settings', Mqtt3ProtocolVersion::MQTT_3_1_1);
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication, $this->uniqueClientId('test-custom-connection-settings'), Mqtt3ProtocolVersion::MQTT_3_1_1);
 
         $connectionSettings = (new ConnectionSettings)
             ->setLastWillTopic('foo/last/will')

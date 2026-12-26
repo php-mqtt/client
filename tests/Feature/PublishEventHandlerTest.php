@@ -18,7 +18,7 @@ class PublishEventHandlerTest extends TestCase
 {
     public function test_publish_event_handlers_are_called_for_each_published_message(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-publish-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-publish-event-handler'));
 
         $handlerCallCount = 0;
         $handler = function () use (&$handlerCallCount) {
@@ -39,7 +39,7 @@ class PublishEventHandlerTest extends TestCase
 
     public function test_publish_event_handlers_can_be_unregistered_and_will_not_be_called_anymore(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-publish-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-publish-event-handler'));
 
         $handlerCallCount = 0;
         $handler = function () use (&$handlerCallCount) {
@@ -73,7 +73,7 @@ class PublishEventHandlerTest extends TestCase
 
     public function test_publish_event_handlers_can_throw_exceptions_which_does_not_affect_other_handlers_or_the_application(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-publish-event-handler');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-publish-event-handler'));
 
         $handlerCallCount = 0;
         $handler1 = function () use (&$handlerCallCount) {

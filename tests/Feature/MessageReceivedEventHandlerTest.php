@@ -19,7 +19,7 @@ class MessageReceivedEventHandlerTest extends TestCase
     public function test_message_received_event_handlers_are_called_for_each_received_message(): void
     {
         // We connect and subscribe to a topic using the first client.
-        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect(null, true);
 
         $handlerCallCount = 0;
@@ -38,7 +38,7 @@ class MessageReceivedEventHandlerTest extends TestCase
         $subscriber->subscribe('foo/bar/baz');
 
         // We publish a message from a second client on the same topic.
-        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish('foo/bar/baz', 'hello world', 0, false);
@@ -56,7 +56,7 @@ class MessageReceivedEventHandlerTest extends TestCase
     public function test_message_received_event_handler_can_be_unregistered_and_will_not_be_called_anymore(): void
     {
         // We connect and subscribe to a topic using the first client.
-        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect(null, true);
 
         $callCount = 0;
@@ -76,7 +76,7 @@ class MessageReceivedEventHandlerTest extends TestCase
         $subscriber->subscribe('foo/bar/baz/+');
 
         // We publish a message from a second client on the same topic.
-        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish('foo/bar/baz/01', 'hello world', 0, false);
@@ -95,7 +95,7 @@ class MessageReceivedEventHandlerTest extends TestCase
     public function test_message_received_event_handlers_can_be_unregistered_and_will_not_be_called_anymore(): void
     {
         // We connect and subscribe to a topic using the first client.
-        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect(null, true);
 
         $callCount = 0;
@@ -115,7 +115,7 @@ class MessageReceivedEventHandlerTest extends TestCase
         $subscriber->subscribe('foo/bar/baz/+');
 
         // We publish a message from a second client on the same topic.
-        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish('foo/bar/baz/01', 'hello world', 0, false);
@@ -134,7 +134,7 @@ class MessageReceivedEventHandlerTest extends TestCase
     public function test_message_received_event_handlers_can_throw_exceptions_which_does_not_affect_other_handlers_or_the_application(): void
     {
         // We connect and subscribe to a topic using the first client.
-        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect(null, true);
 
         $handlerCallCount = 0;
@@ -152,7 +152,7 @@ class MessageReceivedEventHandlerTest extends TestCase
         $subscriber->subscribe('foo/bar/baz');
 
         // We publish a message from a second client on the same topic.
-        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish('foo/bar/baz', 'hello world', 0, false);
