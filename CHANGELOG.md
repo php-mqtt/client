@@ -41,6 +41,7 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 - QoS level constants moved to `\PhpMqtt\Client\QualityOfService` (`AT_MOST_ONCE`, `AT_LEAST_ONCE`,
   `EXACTLY_ONCE`). The old `MqttClient::QOS_*`, `Mqtt3Client::QOS_*`, `Mqtt5Client::QOS_*` and
   `BaseMessageProcessor::QOS_*` constants are removed.
+- The public `Mqtt3Client::SOCKET_READ_BUFFER_SIZE` constant has been removed.
 - TLS connections now negotiate TLS 1.2 or TLS 1.3 by default. To restore the previous
   `STREAM_CRYPTO_METHOD_ANY_CLIENT` behavior (which also permits older TLS versions), configure
   `ConnectionSettings::setTlsCryptoMethod(STREAM_CRYPTO_METHOD_ANY_CLIENT)`.

@@ -43,8 +43,6 @@ class Mqtt3Client implements MqttClient
     use OffersHooks;
     use ValidatesConfiguration;
 
-    public const SOCKET_READ_BUFFER_SIZE = ClientRuntime::SOCKET_READ_BUFFER_SIZE;
-
     private string $clientId;
     private MessageProcessor $messageProcessor;
     private Repository $repository;
@@ -1032,7 +1030,7 @@ class Mqtt3Client implements MqttClient
      *
      * @throws DataTransferException
      */
-    protected function readFromSocketWithAutoReconnect(int $limit = self::SOCKET_READ_BUFFER_SIZE, bool $withoutBlocking = false): string
+    protected function readFromSocketWithAutoReconnect(int $limit = ClientRuntime::SOCKET_READ_BUFFER_SIZE, bool $withoutBlocking = false): string
     {
         return $this->runtime->readFromSocketWithAutoReconnect($limit, $withoutBlocking);
     }
@@ -1044,7 +1042,7 @@ class Mqtt3Client implements MqttClient
      *
      * @throws DataTransferException
      */
-    protected function readFromSocket(int $limit = self::SOCKET_READ_BUFFER_SIZE, bool $withoutBlocking = false): string
+    protected function readFromSocket(int $limit = ClientRuntime::SOCKET_READ_BUFFER_SIZE, bool $withoutBlocking = false): string
     {
         return $this->runtime->readFromSocket($limit, $withoutBlocking);
     }
