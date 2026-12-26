@@ -107,3 +107,66 @@ jobs:
           MQTT_BROKER_PORT_WITH_AUTHENTICATION: 1884
           MQTT_BROKER_TLS_PORT: 8883
           MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT: 8884
+
+  # EMQX is an additional MQTT 5 integration target. It runs the MQTT 5 feature
+  # suite on a single PHP version so the existing Mosquitto matrix stays unchanged.
+  test-emqx:
+    name: Test PHP 8.4 using broker [emqx-6.3.4]
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          tools: phpunit:9.5.0
+          coverage: pcov
+
+      - name: Setup problem matchers for PHP
+        run: echo "::add-matcher::${{ runner.tool_cache }}/php.json"
+
+      - name: Setup problem matchers for PHPUnit
+        run: echo "::add-matcher::${{ runner.tool_cache }}/phpunit.json"
+
+      - name: Install Composer dependencies
+        run: composer install --prefer-dist
+
+      - name: Generate certificates for tests
+        run: |
+          sh create-certificates.sh
+          chmod u+rx,g+rx ${{ github.workspace }}/.ci/tls
+          chmod a+r ${{ github.workspace }}/.ci/tls/*
+
+      - name: Start EMQX 6.3.4 message broker
+        run: |
+          docker run --detach --name mqtt-broker \
+            -p 127.0.0.1:1883:1883 -p 127.0.0.1:1884:1884 \
+            -p 127.0.0.1:8883:8883 -p 127.0.0.1:8884:8884 \
+            -v ${{ github.workspace }}/.ci/emqx.conf:/opt/emqx/etc/emqx.conf:ro \
+            -v ${{ github.workspace }}/.ci/emqx-users.csv:/opt/emqx/etc/auth-bootstrap.csv:ro \
+            -v ${{ github.workspace }}/.ci/tls:/opt/emqx/etc/certs:ro \
+            emqx/emqx:6.3.4
+          if ! timeout 120 bash -c 'until [ "$(docker exec mqtt-broker emqx ctl listeners 2>/dev/null | grep -c "running *: true")" -ge 4 ]; do sleep 2; done'; then
+            docker logs mqtt-broker
+            exit 1
+          fi
+
+      - name: Run PHPUnit (MQTT 5 and TLS tests, EMQX 6.3.4)
+        run: |
+          composer test:mqtt5
+          vendor/bin/phpunit --fail-on-empty-test-suite --no-coverage tests/Feature/ConnectWithTlsSettingsTest.php
+        env:
+          # NOTE: The MQTT_BROKER_USERNAME and MQTT_BROKER_PASSWORD are fixed,
+          #       public values defined in .ci/emqx-users.csv for CI tests.
+          #       Do not use these credentials in production.
+          MQTT_BROKER_HOST: "localhost"
+          MQTT_BROKER_PORT: 1883
+          MQTT_BROKER_PORT_WITH_AUTHENTICATION: 1884
+          MQTT_BROKER_TLS_PORT: 8883
+          MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT: 8884

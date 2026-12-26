@@ -1236,7 +1236,7 @@ separate package and is not modified by this release. The current wrapper releas
   the minimum PHP version to 8.1 are breaking changes under semantic versioning. Do not release this
   work as a 2.x minor or patch.
 - **Release after CI is green.** Require PHPCS plus `Unit` and `Feature` on PHP 8.1–8.6 against both
-  Mosquitto 1.6 and 2.1, and `Unit`, `Feature` and `Mqtt5Feature` on Mosquitto 2.1 (see
+  Mosquitto 1.6 and 2.1, and `Mqtt5Feature` on Mosquitto 2.1 and EMQX 6.3.4 (see
   [Continuous Integration](#continuous-integration)), then rename the `Unreleased` section in
   [CHANGELOG.md](CHANGELOG.md) to `v3.0.0` with the release date, merge the `feature/mqtt-5` pull
   request into `master`, and tag `v3.0.0`.
@@ -1268,7 +1268,8 @@ Make sure the certificates are readable by the broker container (`chmod a+r .ci/
 ### MQTT Broker for Testing
 
 Running the broker-backed tests expects an MQTT broker to be running. The full suite, including the MQTT 5
-feature tests, requires Mosquitto 2.x. The easiest way to run it is through Docker:
+feature tests, requires an MQTT 5-capable broker such as Mosquitto 2.x or EMQX 6.x. The easiest way to run
+it is through Docker with Mosquitto:
 
 ```sh
 sh create-certificates.sh
@@ -1304,7 +1305,7 @@ Tests are split into explicit PHPUnit test suites so MQTT 5 coverage is selected
 | --- | --- | --- |
 | `composer test:unit` | `Unit` | None (no broker, no network) |
 | `composer test:feature` | `Feature` (MQTT 3 broker tests) | Mosquitto 1.6 or 2.x |
-| `composer test:mqtt5` | `Mqtt5Feature` (MQTT 5 broker tests) | Mosquitto 2.x |
+| `composer test:mqtt5` | `Mqtt5Feature` (MQTT 5 broker tests) | Mosquitto 2.x or EMQX 6.x |
 | `composer test:mqtt3` | `Unit` + `Feature` | Mosquitto 1.6 or 2.x |
 | `composer test:all` | `Unit` + `Feature` + `Mqtt5Feature` | Mosquitto 2.x |
 | `composer test:cs` | PHPCS code style | None |
@@ -1364,18 +1365,20 @@ $clock = new \Tests\Fakes\FakeClock(1_700_000_000.0);
 ### Continuous Integration
 
 The GitHub Actions workflow runs on pushes to `master` and on pull requests. Its matrix covers PHP 8.1
-through 8.6 against Mosquitto 1.6 and 2.1:
+through 8.6 against Mosquitto 1.6 and 2.1, and a separate PHP 8.4 job covers MQTT 5 against EMQX 6.3.4:
 
 - PHPCS runs for every matrix entry.
 - Mosquitto 1.6 jobs run the MQTT 3 suites (`Unit` + `Feature`) via `composer test:ci:mqtt3`.
 - Mosquitto 2.1 jobs run the MQTT 3 suites plus the MQTT 5 suite (`Unit` + `Feature` + `Mqtt5Feature`)
   via `composer test:ci:mqtt5`.
-- MQTT 5 tests are only expected to pass against Mosquitto 2.x, which is why they are selected only in
-  the Mosquitto 2.1 jobs. A missing broker or an MQTT 3-only broker fails the MQTT 5 suite loudly; it is
-  never silently skipped.
-- The workflow generates TLS certificates with `create-certificates.sh`, starts the same Mosquitto
-  containers used locally, waits for their health check, and has a 20-minute job timeout with fail-fast
-  disabled.
+- The EMQX 6.3.4 job runs `Mqtt5Feature` via `composer test:mqtt5` and the existing TLS settings tests in
+  `tests/Feature/ConnectWithTlsSettingsTest.php`, covering both TLS listeners configured in `.ci/emqx.conf`.
+- MQTT 5 tests are not expected to pass against Mosquitto 1.6, which is why they are selected only in
+  the Mosquitto 2.1 jobs and the separate EMQX job. A missing broker or an MQTT 3-only broker fails the
+  MQTT 5 suite loudly; it is never silently skipped.
+- The workflow generates TLS certificates with `create-certificates.sh`, starts the Mosquitto and EMQX
+  containers configured under `.ci/`, waits for their listeners to become ready, and has a 20-minute job
+  timeout. Fail-fast is disabled for the Mosquitto matrix.
 
 ### Optional External Broker Tests
 
