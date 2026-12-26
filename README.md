@@ -26,7 +26,7 @@ The package is available on [packagist.org](https://packagist.org/packages/php-m
 composer require php-mqtt/client
 ```
 
-The package requires PHP version 8.1 or higher.
+The package requires PHP version 8.3 or higher.
 
 ## Client classes and protocol versions
 
@@ -1233,9 +1233,9 @@ separate package and is not modified by this release. The current wrapper releas
 - **Version: next major (`v3.0.0`).** The latest 2.x release is `2.4.0` (Packagist). Renaming the public
   `MqttClient` class and `Contracts\MqttClient` interface, replacing the protocol version string
   constants with an enum, making `MessageType` a native enum, removing `myclabs/php-enum` and raising
-  the minimum PHP version to 8.1 are breaking changes under semantic versioning. Do not release this
+  the minimum PHP version to 8.3 are breaking changes under semantic versioning. Do not release this
   work as a 2.x minor or patch.
-- **Release after CI is green.** Require PHPCS plus `Unit` and `Feature` on PHP 8.1–8.6 against both
+- **Release after CI is green.** Require PHPCS plus `Unit` and `Feature` on PHP 8.3–8.6 against both
   Mosquitto 1.6 and 2.1, and `Mqtt5Feature` on Mosquitto 2.1 and EMQX 6.3.4 (see
   [Continuous Integration](#continuous-integration)), then rename the `Unreleased` section in
   [CHANGELOG.md](CHANGELOG.md) to `v3.0.0` with the release date, merge the `feature/mqtt-5` pull
@@ -1364,7 +1364,7 @@ $clock = new \Tests\Fakes\FakeClock(1_700_000_000.0);
 
 ### Continuous Integration
 
-The GitHub Actions workflow runs on pushes to `master` and on pull requests. Its matrix covers PHP 8.1
+The GitHub Actions workflow runs on pushes to `master` and on pull requests. Its matrix covers PHP 8.3
 through 8.6 against Mosquitto 1.6 and 2.1, and a separate PHP 8.4 job covers MQTT 5 against EMQX 6.3.4:
 
 - PHPCS runs for every matrix entry.

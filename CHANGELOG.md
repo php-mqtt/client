@@ -36,7 +36,7 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 - The MQTT 3 protocol version is now passed as the native `\PhpMqtt\Client\Mqtt3ProtocolVersion` enum
   (`MQTT_3_1` or `MQTT_3_1_1`) instead of the string constants `MqttClient::MQTT_3_1` /
   `MqttClient::MQTT_3_1_1`. Passing strings is no longer supported and results in a `TypeError`.
-- The minimum PHP version is now `8.1` to support native enums.
+- The minimum PHP version is now `8.3`; PHP 8.1 and 8.2 are no longer supported.
 - QoS level constants moved to `\PhpMqtt\Client\QualityOfService` (`AT_MOST_ONCE`, `AT_LEAST_ONCE`,
   `EXACTLY_ONCE`). The old `MqttClient::QOS_*`, `Mqtt3Client::QOS_*`, `Mqtt5Client::QOS_*` and
   `BaseMessageProcessor::QOS_*` constants are removed.
@@ -158,7 +158,7 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 - Added MQTT 5 broker feature tests against Mosquitto 2.x and split test suite selection into `Unit`,
   `Feature` (MQTT 3) and `Mqtt5Feature` (MQTT 5) so MQTT 5 coverage is selected explicitly instead of
   being skipped. Updated the GitHub Actions matrix to run MQTT 3 suites on Mosquitto 1.6 and 2.1 and the
-  MQTT 5 suite on Mosquitto 2.1 for PHP 8.1 through 8.6.
+  MQTT 5 suite on Mosquitto 2.1 for PHP 8.3 through 8.6.
 
 ### Changed
 
@@ -206,10 +206,10 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 ### Release and versioning guidance
 
 - Target `v3.0.0`. The latest 2.x release is `2.4.0`; the class/contract renames, enum changes, native
-  `MessageType` enum and PHP 8.1 minimum are breaking changes and require a major version. Do not publish
+  `MessageType` enum and PHP 8.3 minimum are breaking changes and require a major version. Do not publish
   this as a 2.x minor or patch release.
 - Before tagging, require PHPCS and the `Unit`, `Feature` and `Mqtt5Feature` suites to pass in CI (PHP
-  8.1–8.6, Mosquitto 1.6 and 2.1). On release, rename this section to `v3.0.0` with the release date, merge
+  8.3–8.6, Mosquitto 1.6 and 2.1). On release, rename this section to `v3.0.0` with the release date, merge
   the `feature/mqtt-5` pull request into `master`, and tag `v3.0.0`. If early feedback is wanted, publish a
   `3.0.0-alpha`/`3.0.0-beta` pre-release from the branch rather than a 2.x version.
 - MQTT 5 is opt-in through the separate `Mqtt5Client`; MQTT 3 users only need the rename and enum
