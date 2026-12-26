@@ -7,6 +7,7 @@ namespace PhpMqtt\Client;
 use PhpMqtt\Client\Concerns\GeneratesRandomClientIds;
 use PhpMqtt\Client\Concerns\OffersHooks;
 use PhpMqtt\Client\Concerns\ValidatesConfiguration;
+use PhpMqtt\Client\Contracts\MessageProcessor;
 use PhpMqtt\Client\Contracts\MqttClient as ClientContract;
 use PhpMqtt\Client\Contracts\Repository;
 use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
@@ -49,7 +50,7 @@ class MqttClient implements ClientContract
     private bool $connected                   = false;
     private ?float $lastPingAt                = null;
     private ?float $pingResponseExpectedUntil = null;
-    private Mqtt31MessageProcessor $messageProcessor;
+    private MessageProcessor $messageProcessor;
     private Repository $repository;
     private LoggerInterface $logger;
     private bool $interrupted  = false;
