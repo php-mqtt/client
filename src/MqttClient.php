@@ -46,6 +46,7 @@ class MqttClient implements ClientContract
     private string $clientId;
     private ConnectionSettings $settings;
     private string $buffer                    = '';
+    private ?bool $sessionPresent             = null;
     private bool $connected                   = false;
     private ?float $lastPingAt                = null;
     private ?float $pingResponseExpectedUntil = null;
@@ -351,6 +352,9 @@ class MqttClient implements ClientContract
 
                     // Process the acknowledgement message.
                     $this->messageProcessor->handleConnectAcknowledgement($message);
+                    $this->sessionPresent = $this->messageProcessor instanceof Mqtt311MessageProcessor
+                        ? (bool) (ord($message[2]) & 1)
+                        : null;
 
                     break;
                 }
@@ -458,6 +462,15 @@ class MqttClient implements ClientContract
     public function isConnected(): bool
     {
         return $this->connected;
+    }
+
+    /**
+     * Returns the Session Present flag received on this connection.
+     * Returns null when disconnected or using MQTT 3.1.
+     */
+    public function isSessionPresent(): ?bool
+    {
+        return $this->connected ? $this->sessionPresent : null;
     }
 
     /**

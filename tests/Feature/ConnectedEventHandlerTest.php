@@ -16,6 +16,23 @@ use Tests\TestCase;
  */
 class ConnectedEventHandlerTest extends TestCase
 {
+    public function test_connected_handlers_can_distinguish_new_and_resumed_sessions(): void
+    {
+        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, uniqid('session-'), MqttClient::MQTT_3_1_1);
+        $flags = [];
+        $client->registerConnectedEventHandler(function (MqttClient $client) use (&$flags) {
+            $flags[] = $client->isSessionPresent();
+        });
+
+        foreach ([false, false, true] as $clean) {
+            $client->connect(null, $clean);
+            $client->disconnect();
+            $this->assertNull($client->isSessionPresent());
+        }
+
+        $this->assertSame([false, true, false], $flags);
+    }
+
     public function test_connected_event_handlers_are_called_every_time_the_client_connects_successfully(): void
     {
         $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-connected-event-handler');
