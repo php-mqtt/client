@@ -62,7 +62,7 @@ class SocketWriteTest extends TestCase
         };
 
         $runtime = new ClientRuntime($transport, $clock, $logger);
-        $runtime->setSettings(new ConnectionSettings()->setSocketTimeout(5));
+        $runtime->setSettings((new ConnectionSettings())->setSocketTimeout(5));
         $runtime->openTransport();
         $runtime->markConnected();
 
