@@ -1687,16 +1687,63 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
+     * Checks PUBLISH packets against the new connection before replay starts.
+     *
+     * @throws ConnectingToBrokerFailedException
+     */
+    private function checkPendingPublishCapabilities(ConnectionInfo $info, Repository $repository): void
+    {
+        if ($info->maximumQos === 2 && $info->retainAvailable) {
+            return;
+        }
+
+        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $message) {
+            if (!$message instanceof PublishedMessage || $message->hasBeenReceived()) {
+                // PUBREL is independent of the broker's PUBLISH capabilities.
+                continue;
+            }
+
+            $reason = match (true) {
+                $message->getQualityOfServiceLevel() > $info->maximumQos => ReasonCode::QOS_NOT_SUPPORTED,
+                $message->wantsToBeRetained() && !$info->retainAvailable => ReasonCode::RETAIN_NOT_SUPPORTED,
+                default => null,
+            };
+            if ($reason === null) {
+                continue;
+            }
+
+            // An in-flight identifier must remain reserved until the exchange completes.
+            if ($message->hasBeenSent()) {
+                throw new ConnectingToBrokerFailedException(
+                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    sprintf('Cannot resume PUBLISH [%d] on this connection (%s).', $message->getMessageId(), $reason->name)
+                );
+            }
+
+            $id = $message->getMessageId();
+            $repository->removePendingOutgoingMessage($id);
+            $this->settlePublishHandle($id, new AcknowledgementResult(
+                $reason,
+                'The queued publish is unsupported on the resumed connection.',
+                [],
+                $id
+            ));
+        }
+    }
+
+    /**
      * Replays pending outgoing messages from logical repository state after connecting.
      *
      * QoS 2 messages which already received PUBREC are replayed as PUBREL, all other
      * QoS 1/2 messages are encoded again as duplicate PUBLISH packets. Replay respects
      * the negotiated receive maximum and message-expiry deadlines.
      *
+     * @throws ConnectingToBrokerFailedException
      * @throws DataTransferException
      */
     private function replayPendingOutgoingMessages(Mqtt5Session $session, ClientRuntime $runtime, Repository $repository): void
     {
+        $this->checkPendingPublishCapabilities($session->getConnectionInfo(), $repository);
         $this->flushPendingOutgoingMessages($session, $runtime, false);
 
         foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Unit\Mqtt5;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
@@ -673,6 +674,68 @@ class Mqtt5LimitsTest extends TestCase
 
         $this->assertSame([['events/expiring', 'payload']], $delivered);
         $this->assertSame(0, $repository->countPendingIncomingMessages());
+    }
+
+    public function testIncompatibleInFlightPublishSurvivesUntilCompatibleReconnect(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $client = $this->createClient($peer);
+        $settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(sessionExpiryInterval: 60));
+        $client->connect($settings);
+        $handle = $client->publishWithOptions('events', 'one', 2);
+
+        $peer->connackSessionPresent = true;
+        $peer->connackProperties = ['maximumQos' => 1];
+        try {
+            $client->connect($settings);
+            $this->fail('The outstanding QoS 2 PUBLISH cannot be replayed at Maximum QoS 1.');
+        } catch (ConnectingToBrokerFailedException $e) {
+            $this->assertFalse($client->isConnected());
+        }
+
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+        $this->assertFalse($handle->isSettled());
+
+        $peer->connackProperties = [];
+        $client->connect($settings);
+        $this->assertCount(2, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+        $peer->sendPubRec($handle->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        // Only PUBREL remains, so the new Maximum QoS no longer restricts replay.
+        $peer->connackProperties = ['maximumQos' => 1];
+        $client->connect($settings);
+        $this->assertCount(2, $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL));
+    }
+
+    public function testQueuedPublishesRespectRenegotiatedCapabilities(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $peer->connackProperties = ['receiveMaximum' => 1];
+        $client = $this->createClient($peer);
+        $settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(sessionExpiryInterval: 60));
+        $client->connect($settings);
+
+        $first = $client->publishWithOptions('first', 'one', 1);
+        $highQos = $client->publishWithOptions('high', 'two', 2);
+        $retained = $client->publishWithOptions('retained', 'three', 1, true);
+        $last = $client->publishWithOptions('last', 'four', 1);
+
+        $peer->connackSessionPresent = true;
+        $peer->connackProperties = ['receiveMaximum' => 1, 'maximumQos' => 1, 'retainAvailable' => 0];
+        $client->connect($settings);
+        $peer->sendPubAck($first->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+        $this->assertSame('last', $publishes[2]->decoded['topic']);
+        $this->assertSame(ReasonCode::QOS_NOT_SUPPORTED, $highQos->getResult()->reasonCode);
+        $this->assertSame(ReasonCode::RETAIN_NOT_SUPPORTED, $retained->getResult()->reasonCode);
+        $peer->sendPubAck($last->packetIdentifier);
+        $client->loopOnce(0.0);
+        $this->assertTrue($last->isSettled());
     }
 
     public function testReconnectReplayRespectsReceiveMaximum(): void

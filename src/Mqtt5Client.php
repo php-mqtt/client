@@ -65,7 +65,8 @@ class Mqtt5Client implements ClientContract
     private LoggerInterface $logger;
     private ClientRuntime $runtime;
     private ?ProtocolDriver $driver;
-    private ?Session $session = null;
+    private ?Session $session            = null;
+    private ?int $reconnectSessionExpiry = null;
 
     /**
      * Constructs a new MQTT 5 client which subsequently supports publishing and subscribing.
@@ -183,8 +184,6 @@ class Mqtt5Client implements ClientContract
      */
     protected function connectInternal(bool $isAutoReconnect = false): void
     {
-        $previousSession = $this->session;
-
         $this->session = null;
 
         $driver   = $this->getDriver();
@@ -196,7 +195,7 @@ class Mqtt5Client implements ClientContract
         // session expiry interval overridden by the broker in its previous CONNACK. Manual
         // connects keep the caller's Clean Start request. Server references are never followed.
         if ($isAutoReconnect) {
-            $options = $options->forReconnect($previousSession?->getConnectionInfo()?->sessionExpiryInterval);
+            $options = $options->forReconnect($this->reconnectSessionExpiry);
         }
 
         $runtime->openTransport();
@@ -209,7 +208,8 @@ class Mqtt5Client implements ClientContract
             throw $e;
         }
 
-        $this->session = $session;
+        $this->session                = $session;
+        $this->reconnectSessionExpiry = $session->getConnectionInfo()?->sessionExpiryInterval ?? $options->sessionExpiryInterval;
 
         $assignedClientIdentifier = $session->getConnectionInfo()?->assignedClientIdentifier;
 

@@ -138,6 +138,34 @@ class Mqtt5ReconnectWillTest extends TestCase
         $this->assertSame(30, $connects[1]->decoded['will']['properties']['willDelayInterval']);
     }
 
+    public function testNegotiatedExpirySurvivesFailedAndRepeatedReconnects(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackProperties = ['sessionExpiryInterval' => 300];
+        $client = $this->createClient($peer, 'expiry-client');
+        $settings = (new ConnectionSettings())
+            ->setReconnectAutomatically(true)
+            ->setMaxReconnectAttempts(2)
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(sessionExpiryInterval: 120));
+
+        $client->connect($settings);
+        $peer->connackProperties = [];
+        $peer->failNextConnects(1);
+
+        for ($i = 0; $i < 2; $i++) {
+            $peer->dropConnection();
+            $client->publish('events/trigger', 'go');
+        }
+
+        $client->connect($settings);
+        $intervals = [];
+        foreach ($peer->receivedPacketsOfType(Mqtt5Wire::CONNECT) as $connect) {
+            $intervals[] = $connect->decoded['properties']['sessionExpiryInterval'];
+        }
+
+        $this->assertSame([120, 300, 300, 120], $intervals);
+    }
+
     public function testReconnectRestoresLocalSubscriptionsWhenBrokerReportsNoSession(): void
     {
         $peer   = new ScriptedPeer();
