@@ -57,6 +57,11 @@ class MqttClient implements ClientContract
     private int $bytesReceived = 0;
     private int $bytesSent     = 0;
 
+    /** @var array<int, Subscription[]> Local recipients of incoming QoS 2 messages awaiting PUBREL. */
+    private array $pendingRecipients = [];
+
+    private ?int $releasingMessageId = null;
+
     /** @var resource|null */
     protected $socket;
 
@@ -120,6 +125,7 @@ class MqttClient implements ClientContract
         // When a clean session is requested, we have to reset the repository to forget about persisted states.
         if ($useCleanSession) {
             $this->repository->reset();
+            $this->pendingRecipients = [];
         }
 
         $this->connectInternal($useCleanSession);
@@ -754,6 +760,9 @@ class MqttClient implements ClientContract
                         $message->getRetained()
                     );
                     $this->repository->addPendingIncomingMessage($pendingMessage);
+                    // Subscriptions may change between PUBLISH and PUBREL. A duplicate PUBLISH
+                    // must not replace the original recipients.
+                    $this->pendingRecipients[$message->getMessageId()] = $this->matchingSubscriptions($message->getTopic());
                 } catch (PendingMessageAlreadyExistsException) {
                     // We already received and processed this message.
                 }
@@ -818,15 +827,23 @@ class MqttClient implements ClientContract
                     'messageId' => $message->getMessageId(),
                 ]);
             } else {
-                $this->deliverPublishedMessage(
-                    $pendingMessage->getTopicName(),
-                    $pendingMessage->getMessage(),
-                    $pendingMessage->getQualityOfServiceLevel(),
-                    $pendingMessage->wantsToBeRetained()
-                );
+                $previousId               = $this->releasingMessageId;
+                $this->releasingMessageId = $message->getMessageId();
+                try {
+                    $this->deliverPublishedMessage(
+                        $pendingMessage->getTopicName(),
+                        $pendingMessage->getMessage(),
+                        $pendingMessage->getQualityOfServiceLevel(),
+                        $pendingMessage->wantsToBeRetained()
+                    );
+                } finally {
+                    $this->releasingMessageId = $previousId;
+                }
 
                 $this->repository->removePendingIncomingMessage($message->getMessageId());
             }
+
+            unset($this->pendingRecipients[$message->getMessageId()]);
 
             // Always reply with the PUBCOMP packet so it stops resending it.
             $this->sendPublishComplete($message->getMessageId());
@@ -931,9 +948,9 @@ class MqttClient implements ClientContract
     }
 
     /**
-     * Delivers a published message to subscribed callbacks.
+     * @return Subscription[]
      */
-    protected function deliverPublishedMessage(string $topic, string $message, int $qualityOfServiceLevel, bool $retained = false): void
+    private function matchingSubscriptions(string $topic): array
     {
         $subscribers = $this->repository->getSubscriptionsMatchingTopic($topic);
 
@@ -952,6 +969,18 @@ class MqttClient implements ClientContract
                 }
             }
         }
+
+        return $subscribers;
+    }
+
+    /**
+     * Delivers a published message to subscribed callbacks.
+     */
+    protected function deliverPublishedMessage(string $topic, string $message, int $qualityOfServiceLevel, bool $retained = false): void
+    {
+        $subscribers = $qualityOfServiceLevel === self::QOS_EXACTLY_ONCE && $this->releasingMessageId !== null
+            ? $this->pendingRecipients[$this->releasingMessageId] ?? $this->matchingSubscriptions($topic)
+            : $this->matchingSubscriptions($topic);
 
         $this->logger->debug('Delivering message received on topic [{topic}] with QoS [{qos}] from the broker to [{subscribers}] subscribers.', [
             'topic' => $topic,
