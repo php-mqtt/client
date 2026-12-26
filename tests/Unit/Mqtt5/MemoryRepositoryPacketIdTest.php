@@ -30,7 +30,6 @@ class MemoryRepositoryPacketIdTest extends TestCase
         $repository->addPendingOutgoingMessage(new SubscribeRequest(2, [new Subscription('events/#')]));
 
         $property = new \ReflectionProperty(MemoryRepository::class, 'nextMessageId');
-        $property->setAccessible(true);
         $property->setValue($repository, 65535);
 
         $this->assertSame(65535, $repository->newMessageId());
@@ -45,7 +44,6 @@ class MemoryRepositoryPacketIdTest extends TestCase
         $repository = new MemoryRepository();
 
         $property = new \ReflectionProperty(MemoryRepository::class, 'pendingOutgoingMessages');
-        $property->setAccessible(true);
         $property->setValue($repository, array_fill(1, 65535, new \stdClass()));
 
         $this->expectException(RepositoryException::class);
