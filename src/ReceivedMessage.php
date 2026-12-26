@@ -32,8 +32,13 @@ final class ReceivedMessage
         public readonly PublishProperties $properties = new PublishProperties(),
     )
     {
-        self::validateTopicName('topic', $this->topic);
-        self::validateRange('quality of service', $this->qualityOfService, QualityOfService::AT_MOST_ONCE, QualityOfService::EXACTLY_ONCE);
+        self::validateTopicName(field: 'topic', topic: $this->topic);
+        self::validateRange(
+            field: 'quality of service',
+            value: $this->qualityOfService,
+            minimum: QualityOfService::AT_MOST_ONCE,
+            maximum: QualityOfService::EXACTLY_ONCE
+        );
         self::validatePacketIdentifier($this->packetId);
 
         if ($this->qualityOfService === QualityOfService::AT_MOST_ONCE && $this->packetId !== null) {

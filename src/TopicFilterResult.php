@@ -23,7 +23,7 @@ final class TopicFilterResult
         public readonly ReasonCode $reasonCode,
     )
     {
-        self::validateTopicFilter('topic filter', $this->topicFilter);
+        self::validateTopicFilter(field: 'topic filter', topicFilter: $this->topicFilter);
     }
 
     /**

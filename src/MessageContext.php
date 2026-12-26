@@ -70,7 +70,7 @@ final class MessageContext
             }
         }
 
-        if ($this->topicFilter !== null && str_contains($this->topicFilter, "\0")) {
+        if ($this->topicFilter !== null && str_contains(haystack: $this->topicFilter, needle: "\0")) {
             throw new \InvalidArgumentException('The topic filter may not contain NUL characters.');
         }
 

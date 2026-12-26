@@ -229,8 +229,8 @@ class Mqtt3Client implements ClientContract
                 // we abort the connection attempt and assume broker unavailability.
                 if ($this->runtime->now() - $settings->getConnectTimeout() > $connectionHandshakeStartedAt) {
                     throw new ConnectingToBrokerFailedException(
-                        ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
-                        'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
+                        code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
+                        error: 'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
                     );
                 }
             }
@@ -240,8 +240,8 @@ class Mqtt3Client implements ClientContract
         } catch (DataTransferException) {
             $this->logger->error('While connecting to the broker, a transfer error occurred.');
             throw new ConnectingToBrokerFailedException(
-                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
-                'A connection could not be established due to data transfer issues.'
+                code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                error: 'A connection could not be established due to data transfer issues.'
             );
         }
     }
@@ -397,7 +397,7 @@ class Mqtt3Client implements ClientContract
         bool $isDuplicate = false
     ): void
     {
-        $this->logger->debug('Publishing a message on topic [{topic}]: {message}', [
+        $this->logger->debug(message: 'Publishing a message on topic [{topic}]: {message}', context: [
             'topic' => $topic,
             'message' => $message,
             'qos' => $qualityOfService,
@@ -421,7 +421,7 @@ class Mqtt3Client implements ClientContract
         $this->ensureConnected();
         $this->validateQualityOfService($qualityOfService);
 
-        $this->logger->debug('Subscribing to topic [{topicFilter}] with maximum QoS [{qos}].', [
+        $this->logger->debug(message: 'Subscribing to topic [{topicFilter}] with maximum QoS [{qos}].', context: [
             'topicFilter' => $topicFilter,
             'qos' => $qualityOfService,
         ]);
@@ -446,7 +446,7 @@ class Mqtt3Client implements ClientContract
     {
         $this->ensureConnected();
 
-        $this->logger->debug('Unsubscribing from topic [{topicFilter}].', ['topicFilter' => $topicFilter]);
+        $this->logger->debug(message: 'Unsubscribing from topic [{topicFilter}].', context: ['topicFilter' => $topicFilter]);
 
         $messageId    = $this->repository->newMessageId();
         $topicFilters = [$topicFilter];
@@ -555,10 +555,10 @@ class Mqtt3Client implements ClientContract
             $data          = '';
             $requiredBytes = -1;
             $hasMessage    = $this->messageProcessor->tryFindMessageInBuffer(
-                $this->runtime->getBuffer(),
-                $this->runtime->bufferLength(),
-                $data,
-                $requiredBytes
+                buffer: $this->runtime->getBuffer(),
+                bufferLength: $this->runtime->bufferLength(),
+                message: $data,
+                requiredBytes: $requiredBytes
             );
 
             // When there is no full message in the buffer, we stop processing for now and go on
@@ -594,11 +594,11 @@ class Mqtt3Client implements ClientContract
                 // QoS 2, part 1.
                 try {
                     $pendingMessage = new PublishedMessage(
-                        $message->getMessageId(),
-                        $message->getTopic(),
-                        $message->getContent(),
-                        QualityOfService::EXACTLY_ONCE,
-                        $message->getRetained()
+                        messageId: $message->getMessageId(),
+                        topicName: $message->getTopic(),
+                        message: $message->getContent(),
+                        qualityOfService: QualityOfService::EXACTLY_ONCE,
+                        retain: $message->getRetained()
                     );
                     $this->repository->addPendingIncomingMessage($pendingMessage);
                     // Subscriptions may change between PUBLISH and PUBREL. A duplicate PUBLISH
@@ -631,7 +631,7 @@ class Mqtt3Client implements ClientContract
         if ($message->getType() === MessageType::PUBLISH_ACKNOWLEDGEMENT) {
             $result = $this->repository->removePendingOutgoingMessage($message->getMessageId());
             if ($result === false) {
-                $this->logger->notice('Received publish acknowledgement from the broker for already acknowledged message.', [
+                $this->logger->notice(message: 'Received publish acknowledgement from the broker for already acknowledged message.', context: [
                     'messageId' => $message->getMessageId()
                 ]);
             }
@@ -649,7 +649,7 @@ class Mqtt3Client implements ClientContract
                 $result = false;
             }
             if ($result === false) {
-                $this->logger->notice('Received publish receipt from the broker for already acknowledged message.', [
+                $this->logger->notice(message: 'Received publish receipt from the broker for already acknowledged message.', context: [
                     'messageId' => $message->getMessageId()
                 ]);
             }
@@ -664,7 +664,7 @@ class Mqtt3Client implements ClientContract
         if ($message->getType() === MessageType::PUBLISH_RELEASE) {
             $pendingMessage = $this->repository->getPendingIncomingMessage($message->getMessageId());
             if (!$pendingMessage || !$pendingMessage instanceof PublishedMessage) {
-                $this->logger->notice('Received publish release from the broker for already released message.', [
+                $this->logger->notice(message: 'Received publish release from the broker for already released message.', context: [
                     'messageId' => $message->getMessageId(),
                 ]);
             } else {
@@ -672,10 +672,10 @@ class Mqtt3Client implements ClientContract
                 $this->releasingMessageId = $message->getMessageId();
                 try {
                     $this->deliverPublishedMessage(
-                        $pendingMessage->getTopicName(),
-                        $pendingMessage->getMessage(),
-                        $pendingMessage->getQualityOfServiceLevel(),
-                        $pendingMessage->wantsToBeRetained()
+                        topic: $pendingMessage->getTopicName(),
+                        message: $pendingMessage->getMessage(),
+                        qualityOfServiceLevel: $pendingMessage->getQualityOfServiceLevel(),
+                        retained: $pendingMessage->wantsToBeRetained()
                     );
                 } finally {
                     $this->releasingMessageId = $previousId;
@@ -697,7 +697,7 @@ class Mqtt3Client implements ClientContract
         if ($message->getType() === MessageType::PUBLISH_COMPLETE) {
             $result = $this->repository->removePendingOutgoingMessage($message->getMessageId());
             if ($result === false) {
-                $this->logger->notice('Received publish completion from the broker for already acknowledged message.', [
+                $this->logger->notice(message: 'Received publish completion from the broker for already acknowledged message.', context: [
                     'messageId' => $message->getMessageId(),
                 ]);
             }
@@ -708,7 +708,7 @@ class Mqtt3Client implements ClientContract
         if ($message->getType() === MessageType::SUBSCRIBE_ACKNOWLEDGEMENT) {
             $pendingMessage = $this->repository->getPendingOutgoingMessage($message->getMessageId());
             if (!$pendingMessage || !$pendingMessage instanceof SubscribeRequest) {
-                $this->logger->notice('Received subscribe acknowledgement from the broker for already acknowledged request.', [
+                $this->logger->notice(message: 'Received subscribe acknowledgement from the broker for already acknowledged request.', context: [
                     'messageId' => $message->getMessageId(),
                 ]);
                 return;
@@ -727,7 +727,7 @@ class Mqtt3Client implements ClientContract
                 // Starting from MQTT 3.1.1, the broker is able to reject individual subscriptions.
                 // Instead of failing the whole bulk, we log the incident and skip the single subscription.
                 if ($qualityOfService === 128) {
-                    $this->logger->notice('The broker rejected the subscription to [{topicFilter}].', [
+                    $this->logger->notice(message: 'The broker rejected the subscription to [{topicFilter}].', context: [
                         'topicFilter' => $acknowledgedSubscriptions[$index]->getTopicFilter(),
                     ]);
                     continue;
@@ -749,7 +749,7 @@ class Mqtt3Client implements ClientContract
         if ($message->getType() === MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT) {
             $pendingMessage = $this->repository->getPendingOutgoingMessage($message->getMessageId());
             if (!$pendingMessage || !$pendingMessage instanceof UnsubscribeRequest) {
-                $this->logger->notice('Received unsubscribe acknowledgement from the broker for already acknowledged request.', [
+                $this->logger->notice(message: 'Received unsubscribe acknowledgement from the broker for already acknowledged request.', context: [
                     'messageId' => $message->getMessageId(),
                 ]);
                 return;
@@ -822,12 +822,16 @@ class Mqtt3Client implements ClientContract
             ? $this->pendingRecipients[$this->releasingMessageId] ?? $this->matchingSubscriptions($topic)
             : $this->matchingSubscriptions($topic);
 
-        $this->logger->debug('Delivering message received on topic [{topic}] with QoS [{qos}] from the broker to [{subscribers}] subscribers.', [
-            'topic' => $topic,
-            'message' => $message,
-            'qos' => $qualityOfServiceLevel,
-            'subscribers' => count($subscribers),
-        ]);
+        $this->logger->debug(
+            message: 'Delivering message received on topic [{topic}] with QoS [{qos}] '
+                . 'from the broker to [{subscribers}] subscribers.',
+            context: [
+                'topic' => $topic,
+                'message' => $message,
+                'qos' => $qualityOfServiceLevel,
+                'subscribers' => count($subscribers),
+            ]
+        );
 
         foreach ($subscribers as $subscriber) {
             if ($subscriber->getCallback() === null) {
@@ -837,7 +841,7 @@ class Mqtt3Client implements ClientContract
             try {
                 call_user_func($subscriber->getCallback(), $topic, $message, $retained, $subscriber->getMatchedWildcards($topic));
             } catch (\Throwable $e) {
-                $this->logger->error('Subscriber callback threw exception for published message on topic [{topic}].', [
+                $this->logger->error(message: 'Subscriber callback threw exception for published message on topic [{topic}].', context: [
                     'topic' => $topic,
                     'message' => $message,
                     'exception' => $e,
@@ -867,7 +871,7 @@ class Mqtt3Client implements ClientContract
             ) {
                 $this->sendPublishRelease($pendingMessage->getMessageId());
             } elseif ($pendingMessage instanceof PublishedMessage) {
-                $this->logger->debug('Re-publishing pending message to the broker.', [
+                $this->logger->debug(message: 'Re-publishing pending message to the broker.', context: [
                     'messageId' => $pendingMessage->getMessageId(),
                 ]);
 
@@ -880,14 +884,14 @@ class Mqtt3Client implements ClientContract
                     isDuplicate: true
                 );
             } elseif ($pendingMessage instanceof SubscribeRequest) {
-                $this->logger->debug('Re-sending pending subscribe request to the broker.', [
+                $this->logger->debug(message: 'Re-sending pending subscribe request to the broker.', context: [
                     'messageId' => $pendingMessage->getMessageId(),
                 ]);
 
                 $data = $this->messageProcessor->buildSubscribeMessage($pendingMessage->getMessageId(), $pendingMessage->getSubscriptions(), true);
                 $this->writeToSocketWithAutoReconnect($data);
             } elseif ($pendingMessage instanceof UnsubscribeRequest) {
-                $this->logger->debug('Re-sending pending unsubscribe request to the broker.', [
+                $this->logger->debug(message: 'Re-sending pending unsubscribe request to the broker.', context: [
                     'messageId' => $pendingMessage->getMessageId(),
                 ]);
 
@@ -909,7 +913,10 @@ class Mqtt3Client implements ClientContract
      */
     protected function sendPublishAcknowledgement(int $messageId): void
     {
-        $this->logger->debug('Sending publish acknowledgement to the broker (message id: {messageId}).', ['messageId' => $messageId]);
+        $this->logger->debug(
+            message: 'Sending publish acknowledgement to the broker (message id: {messageId}).',
+            context: ['messageId' => $messageId]
+        );
 
         $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPublishAcknowledgementMessage($messageId));
     }
@@ -921,7 +928,10 @@ class Mqtt3Client implements ClientContract
      */
     protected function sendPublishReceived(int $messageId): void
     {
-        $this->logger->debug('Sending publish received message to the broker (message id: {messageId}).', ['messageId' => $messageId]);
+        $this->logger->debug(
+            message: 'Sending publish received message to the broker (message id: {messageId}).',
+            context: ['messageId' => $messageId]
+        );
 
         $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPublishReceivedMessage($messageId));
     }
@@ -933,7 +943,10 @@ class Mqtt3Client implements ClientContract
      */
     protected function sendPublishRelease(int $messageId): void
     {
-        $this->logger->debug('Sending publish release message to the broker (message id: {messageId}).', ['messageId' => $messageId]);
+        $this->logger->debug(
+            message: 'Sending publish release message to the broker (message id: {messageId}).',
+            context: ['messageId' => $messageId]
+        );
 
         $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPublishReleaseMessage($messageId));
     }
@@ -945,7 +958,10 @@ class Mqtt3Client implements ClientContract
      */
     protected function sendPublishComplete(int $messageId): void
     {
-        $this->logger->debug('Sending publish complete message to the broker (message id: {messageId}).', ['messageId' => $messageId]);
+        $this->logger->debug(
+            message: 'Sending publish complete message to the broker (message id: {messageId}).',
+            context: ['messageId' => $messageId]
+        );
 
         $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPublishCompleteMessage($messageId));
     }

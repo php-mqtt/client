@@ -33,12 +33,17 @@ final class SubscriptionOptions
         ?callable $callback = null,
     )
     {
-        self::validateTopicFilter('topic filter', $this->topicFilter);
-        self::validateRange('quality of service', $this->qualityOfService, QualityOfService::AT_MOST_ONCE, QualityOfService::EXACTLY_ONCE);
+        self::validateTopicFilter(field: 'topic filter', topicFilter: $this->topicFilter);
+        self::validateRange(
+            field: 'quality of service',
+            value: $this->qualityOfService,
+            minimum: QualityOfService::AT_MOST_ONCE,
+            maximum: QualityOfService::EXACTLY_ONCE
+        );
         self::validateSubscriptionIdentifier($this->subscriptionIdentifier);
         self::validateUserProperties($this->userProperties);
 
-        if ($this->noLocal && str_starts_with($this->topicFilter, '$share/')) {
+        if ($this->noLocal && str_starts_with(haystack: $this->topicFilter, needle: '$share/')) {
             throw new \InvalidArgumentException('The no local option cannot be used with a shared subscription.');
         }
 

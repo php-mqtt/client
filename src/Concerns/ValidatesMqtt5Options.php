@@ -39,7 +39,7 @@ trait ValidatesMqtt5Options
             throw new \InvalidArgumentException(sprintf('The %s may not be empty.', $field));
         }
 
-        if (str_contains($value, "\0")) {
+        if (str_contains(haystack: $value, needle: "\0")) {
             throw new \InvalidArgumentException(sprintf('The %s may not contain NUL characters.', $field));
         }
     }
@@ -51,7 +51,7 @@ trait ValidatesMqtt5Options
     {
         self::validateMqttString($field, $topic, false);
 
-        if (str_contains($topic, '+') || str_contains($topic, '#')) {
+        if (str_contains(haystack: $topic, needle: '+') || str_contains(haystack: $topic, needle: '#')) {
             throw new \InvalidArgumentException(sprintf('The %s may not contain wildcard characters.', $field));
         }
     }
@@ -63,15 +63,15 @@ trait ValidatesMqtt5Options
     {
         self::validateMqttString($field, $topicFilter, false);
 
-        $levels    = explode('/', $topicFilter);
+        $levels    = explode(separator: '/', string: $topicFilter);
         $lastIndex = array_key_last($levels);
 
         foreach ($levels as $index => $level) {
-            if (str_contains($level, '#') && ($level !== '#' || $index !== $lastIndex)) {
+            if (str_contains(haystack: $level, needle: '#') && ($level !== '#' || $index !== $lastIndex)) {
                 throw new \InvalidArgumentException(sprintf('The %s contains an invalid multi-level wildcard.', $field));
             }
 
-            if (str_contains($level, '+') && $level !== '+') {
+            if (str_contains(haystack: $level, needle: '+') && $level !== '+') {
                 throw new \InvalidArgumentException(sprintf('The %s contains an invalid single-level wildcard.', $field));
             }
         }
@@ -101,7 +101,7 @@ trait ValidatesMqtt5Options
     protected static function validateSubscriptionIdentifier(?int $subscriptionIdentifier): void
     {
         if ($subscriptionIdentifier !== null) {
-            self::validateRange('subscription identifier', $subscriptionIdentifier, 1, 268_435_455);
+            self::validateRange(field: 'subscription identifier', value: $subscriptionIdentifier, minimum: 1, maximum: 268_435_455);
         }
     }
 
@@ -111,7 +111,7 @@ trait ValidatesMqtt5Options
     protected static function validatePacketIdentifier(?int $packetIdentifier): void
     {
         if ($packetIdentifier !== null) {
-            self::validateRange('packet identifier', $packetIdentifier, 1, 65535);
+            self::validateRange(field: 'packet identifier', value: $packetIdentifier, minimum: 1, maximum: 65535);
         }
     }
 }

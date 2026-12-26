@@ -16,6 +16,6 @@ trait GeneratesRandomClientIds
      */
     protected function generateRandomClientId(): string
     {
-        return substr(md5(uniqid((string) random_int(0, PHP_INT_MAX), true)), 0, 20);
+        return substr(string: md5(uniqid((string) random_int(min: 0, max: PHP_INT_MAX), true)), offset: 0, length: 20);
     }
 }

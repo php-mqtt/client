@@ -37,20 +37,25 @@ final class WillOptions
         public readonly array $userProperties = [],
     )
     {
-        self::validateTopicName('will topic', $this->topic);
-        self::validateRange('will quality of service', $this->qualityOfService, QualityOfService::AT_MOST_ONCE, QualityOfService::EXACTLY_ONCE);
-        self::validateRange('will delay interval', $this->willDelayInterval, 0, 4_294_967_295);
+        self::validateTopicName(field: 'will topic', topic: $this->topic);
+        self::validateRange(
+            field: 'will quality of service',
+            value: $this->qualityOfService,
+            minimum: QualityOfService::AT_MOST_ONCE,
+            maximum: QualityOfService::EXACTLY_ONCE
+        );
+        self::validateRange(field: 'will delay interval', value: $this->willDelayInterval, minimum: 0, maximum: 4_294_967_295);
 
         if ($this->messageExpiryInterval !== null) {
-            self::validateRange('will message expiry interval', $this->messageExpiryInterval, 0, 4_294_967_295);
+            self::validateRange(field: 'will message expiry interval', value: $this->messageExpiryInterval, minimum: 0, maximum: 4_294_967_295);
         }
 
         if ($this->contentType !== null) {
-            self::validateMqttString('will content type', $this->contentType);
+            self::validateMqttString(field: 'will content type', value: $this->contentType);
         }
 
         if ($this->responseTopic !== null) {
-            self::validateTopicName('will response topic', $this->responseTopic);
+            self::validateTopicName(field: 'will response topic', topic: $this->responseTopic);
         }
 
         self::validateUserProperties($this->userProperties);
@@ -65,7 +70,7 @@ final class WillOptions
      */
     public function getEffectiveWillDelayInterval(int $sessionExpiryInterval): int
     {
-        self::validateRange('session expiry interval', $sessionExpiryInterval, 0, 4_294_967_295);
+        self::validateRange(field: 'session expiry interval', value: $sessionExpiryInterval, minimum: 0, maximum: 4_294_967_295);
 
         if ($sessionExpiryInterval === 0) {
             return 0;

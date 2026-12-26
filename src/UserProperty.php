@@ -22,11 +22,11 @@ final class UserProperty
         public readonly string $value,
     )
     {
-        if (str_contains($this->name, "\0")) {
+        if (str_contains(haystack: $this->name, needle: "\0")) {
             throw new \InvalidArgumentException('A user property name may not contain NUL characters.');
         }
 
-        if (str_contains($this->value, "\0")) {
+        if (str_contains(haystack: $this->value, needle: "\0")) {
             throw new \InvalidArgumentException('A user property value may not contain NUL characters.');
         }
     }

@@ -46,36 +46,41 @@ final class ConnectionInfo
     )
     {
         if ($this->assignedClientIdentifier !== null) {
-            self::validateMqttString('assigned client identifier', $this->assignedClientIdentifier, false);
+            self::validateMqttString(field: 'assigned client identifier', value: $this->assignedClientIdentifier, allowEmpty: false);
         }
 
         if ($this->serverKeepAlive !== null) {
-            self::validateRange('server keep alive', $this->serverKeepAlive, 0, 65535);
+            self::validateRange(field: 'server keep alive', value: $this->serverKeepAlive, minimum: 0, maximum: 65535);
         }
 
-        self::validateRange('receive maximum', $this->receiveMaximum, 1, 65535);
-        self::validateRange('maximum packet size', $this->maximumPacketSize, 1, 4_294_967_295);
-        self::validateRange('maximum QoS', $this->maximumQos, QualityOfService::AT_MOST_ONCE, QualityOfService::EXACTLY_ONCE);
-        self::validateRange('topic alias maximum', $this->topicAliasMaximum, 0, 65535);
+        self::validateRange(field: 'receive maximum', value: $this->receiveMaximum, minimum: 1, maximum: 65535);
+        self::validateRange(field: 'maximum packet size', value: $this->maximumPacketSize, minimum: 1, maximum: 4_294_967_295);
+        self::validateRange(
+            field: 'maximum QoS',
+            value: $this->maximumQos,
+            minimum: QualityOfService::AT_MOST_ONCE,
+            maximum: QualityOfService::EXACTLY_ONCE
+        );
+        self::validateRange(field: 'topic alias maximum', value: $this->topicAliasMaximum, minimum: 0, maximum: 65535);
 
         if ($this->sessionExpiryInterval !== null) {
-            self::validateRange('session expiry interval', $this->sessionExpiryInterval, 0, 4_294_967_295);
+            self::validateRange(field: 'session expiry interval', value: $this->sessionExpiryInterval, minimum: 0, maximum: 4_294_967_295);
         }
 
         if ($this->responseInformation !== null) {
-            self::validateMqttString('response information', $this->responseInformation);
+            self::validateMqttString(field: 'response information', value: $this->responseInformation);
         }
 
         if ($this->serverReference !== null) {
-            self::validateMqttString('server reference', $this->serverReference);
+            self::validateMqttString(field: 'server reference', value: $this->serverReference);
         }
 
         if ($this->authenticationMethod !== null) {
-            self::validateMqttString('authentication method', $this->authenticationMethod, false);
+            self::validateMqttString(field: 'authentication method', value: $this->authenticationMethod, allowEmpty: false);
         }
 
         if ($this->reasonString !== null) {
-            self::validateMqttString('reason string', $this->reasonString);
+            self::validateMqttString(field: 'reason string', value: $this->reasonString);
         }
 
         self::validateUserProperties($this->userProperties);

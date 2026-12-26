@@ -38,7 +38,7 @@ final class Wire
 
         do {
             $byte     = $value % 128;
-            $value    = intdiv($value, 128);
+            $value    = intdiv(num1: $value, num2: 128);
             $encoded .= chr($value > 0 ? $byte | 0x80 : $byte);
         } while ($value > 0);
 
@@ -216,7 +216,7 @@ final class Wire
 
         self::validateUtf8String($topicName, $field);
 
-        if (str_contains($topicName, '+') || str_contains($topicName, '#')) {
+        if (str_contains(haystack: $topicName, needle: '+') || str_contains(haystack: $topicName, needle: '#')) {
             throw new ProtocolViolationException(sprintf('The %s must not contain wildcard characters', $field));
         }
     }
@@ -235,14 +235,14 @@ final class Wire
 
         self::validateUtf8String($topicFilter, $field);
 
-        if (str_starts_with($topicFilter, '$share/')) {
-            $sharedParts = explode('/', $topicFilter, 3);
+        if (str_starts_with(haystack: $topicFilter, needle: '$share/')) {
+            $sharedParts = explode(separator: '/', string: $topicFilter, limit: 3);
 
             if (count($sharedParts) < 3
                 || $sharedParts[1] === ''
                 || $sharedParts[2] === ''
-                || str_contains($sharedParts[1], '+')
-                || str_contains($sharedParts[1], '#')
+                || str_contains(haystack: $sharedParts[1], needle: '+')
+                || str_contains(haystack: $sharedParts[1], needle: '#')
             ) {
                 throw new ProtocolViolationException(sprintf(
                     'The %s contains an invalid shared subscription',
@@ -251,15 +251,15 @@ final class Wire
             }
         }
 
-        $levels    = explode('/', $topicFilter);
+        $levels    = explode(separator: '/', string: $topicFilter);
         $lastIndex = array_key_last($levels);
 
         foreach ($levels as $index => $level) {
-            if (str_contains($level, '#') && ($level !== '#' || $index !== $lastIndex)) {
+            if (str_contains(haystack: $level, needle: '#') && ($level !== '#' || $index !== $lastIndex)) {
                 throw new ProtocolViolationException(sprintf('The %s contains an invalid multi-level wildcard', $field));
             }
 
-            if (str_contains($level, '+') && $level !== '+') {
+            if (str_contains(haystack: $level, needle: '+') && $level !== '+') {
                 throw new ProtocolViolationException(sprintf('The %s contains an invalid single-level wildcard', $field));
             }
         }

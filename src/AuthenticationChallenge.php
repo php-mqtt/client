@@ -35,7 +35,7 @@ final class AuthenticationChallenge
         public readonly array $userProperties = [],
     )
     {
-        self::validateMqttString('authentication method', $this->authenticationMethod, false);
+        self::validateMqttString(field: 'authentication method', value: $this->authenticationMethod, allowEmpty: false);
 
         if ($this->reasonCode !== ReasonCode::CONTINUE_AUTHENTICATION
             && $this->reasonCode !== ReasonCode::REAUTHENTICATE
@@ -46,10 +46,10 @@ final class AuthenticationChallenge
             ));
         }
 
-        self::validateRange('authentication round', $this->round, 0, PHP_INT_MAX);
+        self::validateRange(field: 'authentication round', value: $this->round, minimum: 0, maximum: PHP_INT_MAX);
 
         if ($this->reasonString !== null) {
-            self::validateMqttString('reason string', $this->reasonString);
+            self::validateMqttString(field: 'reason string', value: $this->reasonString);
         }
 
         self::validateUserProperties($this->userProperties);

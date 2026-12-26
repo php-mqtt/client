@@ -103,26 +103,30 @@ class StreamTransport implements Transport
         $socketContext    = stream_context_create($contextOptions);
 
         $socket = @stream_socket_client(
-            $connectionString,
-            $errorCode,
-            $errorMessage,
-            $settings->getConnectTimeout(),
-            STREAM_CLIENT_CONNECT,
-            $socketContext
+            address: $connectionString,
+            error_code: $errorCode,
+            error_message: $errorMessage,
+            timeout: $settings->getConnectTimeout(),
+            flags: STREAM_CLIENT_CONNECT,
+            context: $socketContext
         );
 
         // The socket will be set to false if stream_socket_client() returned an error.
         if ($socket === false) {
-            $this->logger->error('Establishing a connection with the broker using the connection string [{connectionString}] failed: {error}', [
-                'connectionString' => $connectionString,
-                'error' => $errorMessage,
-                'code' => $errorCode,
-            ]);
+            $this->logger->error(
+                message: 'Establishing a connection with the broker using the connection string '
+                    . '[{connectionString}] failed: {error}',
+                context: [
+                    'connectionString' => $connectionString,
+                    'error' => $errorMessage,
+                    'code' => $errorCode,
+                ]
+            );
             throw new ConnectingToBrokerFailedException(
-                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_SOCKET_ERROR,
-                sprintf('Socket error [%d]: %s', $errorCode, $errorMessage),
-                (string) $errorCode,
-                $errorMessage
+                code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_SOCKET_ERROR,
+                error: sprintf('Socket error [%d]: %s', $errorCode, $errorMessage),
+                connectionErrorCode: (string) $errorCode,
+                connectionErrorMessage: $errorMessage
             );
         }
 
@@ -154,16 +158,20 @@ class StreamTransport implements Transport
                 // Before returning an exception, we need to close the already opened socket.
                 @fclose($socket);
 
-                $this->logger->error('Enabling TLS on the connection with the MQTT broker failed (code {errorCode}): {errorMessage}', [
-                    'errorMessage' => $tlsErrorMessage,
-                    'errorCode' => $tlsErrorCode,
-                ]);
+                $this->logger->error(
+                    message: 'Enabling TLS on the connection with the MQTT broker failed '
+                        . '(code {errorCode}): {errorMessage}',
+                    context: [
+                        'errorMessage' => $tlsErrorMessage,
+                        'errorCode' => $tlsErrorCode,
+                    ]
+                );
 
                 throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_TLS_ERROR,
-                    sprintf('TLS error [%s]: %s', $tlsErrorCode, $tlsErrorMessage),
-                    $tlsErrorCode,
-                    $tlsErrorMessage
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_TLS_ERROR,
+                    error: sprintf('TLS error [%s]: %s', $tlsErrorCode, $tlsErrorMessage),
+                    connectionErrorCode: $tlsErrorCode,
+                    connectionErrorMessage: $tlsErrorMessage
                 );
             }
 
@@ -189,7 +197,7 @@ class StreamTransport implements Transport
             return;
         }
 
-        if (!preg_match('/:\n(?:error:([0-9A-Z]+):)?(.+)$/', $phpError['message'], $matches)) {
+        if (!preg_match(pattern: '/:\n(?:error:([0-9A-Z]+):)?(.+)$/', subject: $phpError['message'], matches: $matches)) {
             $tlsErrorCode    = "UNKNOWN:2";
             $tlsErrorMessage = $phpError['message'];
             return;
@@ -213,8 +221,8 @@ class StreamTransport implements Transport
         if ($this->socket === null || !is_resource($this->socket)) {
             $this->logger->error('Sending data over the socket to the broker failed.');
             throw new DataTransferException(
-                DataTransferException::EXCEPTION_TX_DATA,
-                'Sending data over the socket failed. Has it been closed?'
+                code: DataTransferException::EXCEPTION_TX_DATA,
+                error: 'Sending data over the socket failed. Has it been closed?'
             );
         }
 
@@ -264,8 +272,8 @@ class StreamTransport implements Transport
 
             $this->logger->error('Sending data over the socket to the broker failed.');
             throw new DataTransferException(
-                DataTransferException::EXCEPTION_TX_DATA,
-                'Sending data over the socket failed. Has it been closed?'
+                code: DataTransferException::EXCEPTION_TX_DATA,
+                error: 'Sending data over the socket failed. Has it been closed?'
             );
         }
 
@@ -281,8 +289,8 @@ class StreamTransport implements Transport
             $this->close();
             $this->logger->error('The socket has been closed (by the broker) and reached EOF.');
             throw new DataTransferException(
-                DataTransferException::EXCEPTION_RX_DATA,
-                'The socket has reached EOF which indicates it has been closed by the broker.'
+                code: DataTransferException::EXCEPTION_RX_DATA,
+                error: 'The socket has reached EOF which indicates it has been closed by the broker.'
             );
         }
 
@@ -292,8 +300,8 @@ class StreamTransport implements Transport
             if ($result === false) {
                 $this->logger->error('Reading data from the socket of the broker failed.');
                 throw new DataTransferException(
-                    DataTransferException::EXCEPTION_RX_DATA,
-                    self::READ_FAILURE_MESSAGE
+                    code: DataTransferException::EXCEPTION_RX_DATA,
+                    error: self::READ_FAILURE_MESSAGE
                 );
             }
 
@@ -311,22 +319,22 @@ class StreamTransport implements Transport
             if ($remainingNanos <= 0) {
                 $this->logger->error('Reading data from the socket of the broker timed out.');
                 throw new DataTransferException(
-                    DataTransferException::EXCEPTION_RX_DATA,
-                    'Reading data from the socket timed out.'
+                    code: DataTransferException::EXCEPTION_RX_DATA,
+                    error: 'Reading data from the socket timed out.'
                 );
             }
 
             $read         = [$this->socket];
             $write        = $except = null;
-            $seconds      = intdiv($remainingNanos, 1_000_000_000);
-            $microseconds = intdiv($remainingNanos % 1_000_000_000, 1_000);
+            $seconds      = intdiv(num1: $remainingNanos, num2: 1_000_000_000);
+            $microseconds = intdiv(num1: $remainingNanos % 1_000_000_000, num2: 1_000);
 
             $selected = @stream_select($read, $write, $except, $seconds, $microseconds);
             if ($selected === false) {
                 $this->logger->error('Waiting for data from the socket of the broker failed.');
                 throw new DataTransferException(
-                    DataTransferException::EXCEPTION_RX_DATA,
-                    self::READ_FAILURE_MESSAGE
+                    code: DataTransferException::EXCEPTION_RX_DATA,
+                    error: self::READ_FAILURE_MESSAGE
                 );
             }
 
@@ -338,8 +346,8 @@ class StreamTransport implements Transport
             if ($receivedData === false) {
                 $this->logger->error('Reading data from the socket of the broker failed.');
                 throw new DataTransferException(
-                    DataTransferException::EXCEPTION_RX_DATA,
-                    self::READ_FAILURE_MESSAGE
+                    code: DataTransferException::EXCEPTION_RX_DATA,
+                    error: self::READ_FAILURE_MESSAGE
                 );
             }
 
@@ -399,7 +407,7 @@ class StreamTransport implements Transport
             $this->logger->debug('Successfully closed socket connection to the broker.');
         } else {
             $phpError = error_get_last();
-            $this->logger->notice('Closing socket connection failed: {error}', [
+            $this->logger->notice(message: 'Closing socket connection failed: {error}', context: [
                 'error' => $phpError ? $phpError['message'] : 'undefined',
             ]);
         }

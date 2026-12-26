@@ -20,8 +20,8 @@ class DataTransferException extends MqttClientException
     public function __construct(int $code, string $error)
     {
         parent::__construct(
-            sprintf('[%s] Transferring data over socket failed: %s', $code, $error),
-            $code
+            message: sprintf('[%s] Transferring data over socket failed: %s', $code, $error),
+            code: $code
         );
     }
 }

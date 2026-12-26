@@ -41,17 +41,17 @@ final class ServerDisconnect
         }
 
         if ($this->sessionExpiryInterval !== null) {
-            self::validateRange('session expiry interval', $this->sessionExpiryInterval, 0, 4_294_967_295);
+            self::validateRange(field: 'session expiry interval', value: $this->sessionExpiryInterval, minimum: 0, maximum: 4_294_967_295);
         }
 
         if ($this->reasonString !== null) {
-            self::validateMqttString('reason string', $this->reasonString);
+            self::validateMqttString(field: 'reason string', value: $this->reasonString);
         }
 
         self::validateUserProperties($this->userProperties);
 
         if ($this->serverReference !== null) {
-            self::validateMqttString('server reference', $this->serverReference);
+            self::validateMqttString(field: 'server reference', value: $this->serverReference);
         }
     }
 

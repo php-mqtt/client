@@ -52,7 +52,7 @@ final class PropertyValueValidator
             Wire::validateUtf8String($value, $label);
 
             if ($identifier === PropertyIdentifier::RESPONSE_TOPIC) {
-                Wire::validateTopicName($value, 'response topic');
+                Wire::validateTopicName(topicName: $value, field: 'response topic');
             }
 
             if ($identifier === PropertyIdentifier::AUTHENTICATION_METHOD && $value === '') {
@@ -74,21 +74,26 @@ final class PropertyValueValidator
             PropertyIdentifier::RETAIN_AVAILABLE,
             PropertyIdentifier::WILDCARD_SUBSCRIPTION_AVAILABLE,
             PropertyIdentifier::SUBSCRIPTION_IDENTIFIER_AVAILABLE,
-            PropertyIdentifier::SHARED_SUBSCRIPTION_AVAILABLE => self::assertRange($identifier, $value, 0, 1),
+            PropertyIdentifier::SHARED_SUBSCRIPTION_AVAILABLE => self::assertRange(identifier: $identifier, value: $value, minimum: 0, maximum: 1),
 
             PropertyIdentifier::SERVER_KEEP_ALIVE,
-            PropertyIdentifier::TOPIC_ALIAS_MAXIMUM => self::assertRange($identifier, $value, 0, 65_535),
+            PropertyIdentifier::TOPIC_ALIAS_MAXIMUM => self::assertRange(identifier: $identifier, value: $value, minimum: 0, maximum: 65_535),
 
             PropertyIdentifier::RECEIVE_MAXIMUM,
-            PropertyIdentifier::TOPIC_ALIAS => self::assertRange($identifier, $value, 1, 65_535),
+            PropertyIdentifier::TOPIC_ALIAS => self::assertRange(identifier: $identifier, value: $value, minimum: 1, maximum: 65_535),
 
             PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL,
             PropertyIdentifier::SESSION_EXPIRY_INTERVAL,
-            PropertyIdentifier::WILL_DELAY_INTERVAL => self::assertRange($identifier, $value, 0, 4_294_967_295),
+            PropertyIdentifier::WILL_DELAY_INTERVAL => self::assertRange(identifier: $identifier, value: $value, minimum: 0, maximum: 4_294_967_295),
 
-            PropertyIdentifier::MAXIMUM_PACKET_SIZE => self::assertRange($identifier, $value, 1, 4_294_967_295),
+            PropertyIdentifier::MAXIMUM_PACKET_SIZE => self::assertRange(identifier: $identifier, value: $value, minimum: 1, maximum: 4_294_967_295),
 
-            PropertyIdentifier::SUBSCRIPTION_IDENTIFIER => self::assertRange($identifier, $value, 1, Wire::MAX_VARIABLE_BYTE_INTEGER),
+            PropertyIdentifier::SUBSCRIPTION_IDENTIFIER => self::assertRange(
+                identifier: $identifier,
+                value: $value,
+                minimum: 1,
+                maximum: Wire::MAX_VARIABLE_BYTE_INTEGER
+            ),
 
             default => throw new ProtocolViolationException(sprintf(
                 'The %s property does not accept a numeric value',

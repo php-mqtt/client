@@ -139,12 +139,20 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $method = $options->authenticationMethod;
 
         $initialData = $this->authenticationHandler !== null
-            ? $this->invokeAuthenticationHandler($method, null, ReasonCode::REAUTHENTICATE, true, 0, null, [])
+            ? $this->invokeAuthenticationHandler(
+                method: $method,
+                serverData: null,
+                reasonCode: ReasonCode::REAUTHENTICATE,
+                reauthentication: true,
+                round: 0,
+                reasonString: null,
+                userProperties: []
+            )
             : $options->authenticationData;
 
         $encoded = $this->encodeOutboundPacket(
-            $session,
-            new AuthPacket(ReasonCode::REAUTHENTICATE, $method, $initialData)
+            session: $session,
+            packet: new AuthPacket(ReasonCode::REAUTHENTICATE, $method, $initialData)
         );
 
         $runtime->writeToSocket($encoded);
@@ -155,10 +163,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         while (true) {
             $packet = $this->readNextPacket(
-                $runtime,
-                $settings,
-                $startedAt,
-                $this->maximumInboundPacketSize($runtime)
+                runtime: $runtime,
+                settings: $settings,
+                startedAt: $startedAt,
+                maximumPacketSize: $this->maximumInboundPacketSize($runtime)
             );
 
             if ($packet instanceof AuthPacket) {
@@ -166,10 +174,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                     && ($packet->reasonString !== null || $packet->userProperties !== [])
                 ) {
                     $this->failWithDisconnect(
-                        $session,
-                        $runtime,
-                        ReasonCode::PROTOCOL_ERROR,
-                        'The broker sent Reason String or User Properties on AUTH although Request Problem Information was zero.'
+                        session: $session,
+                        runtime: $runtime,
+                        reasonCode: ReasonCode::PROTOCOL_ERROR,
+                        message: 'The broker sent Reason String or User Properties on AUTH although Request Problem Information was zero.'
                     );
                 }
 
@@ -200,13 +208,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 }
 
                 $responseData = $this->invokeAuthenticationHandler(
-                    $method,
-                    $packet->authenticationData,
-                    $packet->reasonCode,
-                    true,
-                    $rounds,
-                    $packet->reasonString,
-                    $packet->userProperties
+                    method: $method,
+                    serverData: $packet->authenticationData,
+                    reasonCode: $packet->reasonCode,
+                    reauthentication: true,
+                    round: $rounds,
+                    reasonString: $packet->reasonString,
+                    userProperties: $packet->userProperties
                 );
 
                 $response = new AuthPacket(ReasonCode::CONTINUE_AUTHENTICATION, $method, $responseData);
@@ -220,7 +228,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 $serverDisconnect = $this->buildServerDisconnect($packet);
 
                 $this->lastServerDisconnect = $serverDisconnect;
-                $this->logServerDisconnect($runtime, $serverDisconnect, 'during re-authentication');
+                $this->logServerDisconnect(runtime: $runtime, disconnect: $serverDisconnect, when: 'during re-authentication');
 
                 $session->markDisconnected();
                 $runtime->closeTransport();
@@ -290,10 +298,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $runtime->writeToSocket($this->codec->encode($connectPacket));
         } catch (DataTransferException $e) {
             throw new ConnectingToBrokerFailedException(
-                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
-                'A connection could not be established due to data transfer issues while sending CONNECT.',
-                null,
-                $e->getMessage()
+                code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                error: 'A connection could not be established due to data transfer issues while sending CONNECT.',
+                connectionErrorCode: null,
+                connectionErrorMessage: $e->getMessage()
             );
         }
 
@@ -301,10 +309,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $connAck = $this->performHandshake($runtime, $settings, $options, $connectPacket);
         } catch (DataTransferException $e) {
             throw new ConnectingToBrokerFailedException(
-                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
-                'A connection could not be established due to data transfer issues while waiting for CONNACK.',
-                null,
-                $e->getMessage()
+                code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                error: 'A connection could not be established due to data transfer issues while waiting for CONNACK.',
+                connectionErrorCode: null,
+                connectionErrorMessage: $e->getMessage()
             );
         }
 
@@ -321,9 +329,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($connectionInfo->serverReference !== null) {
             $runtime->getLogger()->warning(
-                'The broker supplied server reference [{serverReference}]. Automatic redirection is not supported; '
+                message: 'The broker supplied server reference [{serverReference}]. Automatic redirection is not supported; '
                     . 'the client never follows server references automatically.',
-                ['serverReference' => $connectionInfo->serverReference]
+                context: ['serverReference' => $connectionInfo->serverReference]
             );
         }
 
@@ -375,10 +383,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         $packet = new DisconnectPacket(
-            $options?->reasonCode ?? ReasonCode::SUCCESS,
-            $options?->sessionExpiryInterval,
-            $options?->reasonString,
-            $options?->userProperties ?? []
+            reasonCode: $options?->reasonCode ?? ReasonCode::SUCCESS,
+            sessionExpiryInterval: $options?->sessionExpiryInterval,
+            reasonString: $options?->reasonString,
+            userProperties: $options?->userProperties ?? []
         );
 
         $runtime->writeToSocket($this->encodeOutboundPacket($this->getSession($session), $packet));
@@ -622,7 +630,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             messageType: MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT
         );
 
-        $encoded = $this->encodeOutboundPacket($session, new UnsubscribePacket(
+        $encoded = $this->encodeOutboundPacket(session: $session, packet: new UnsubscribePacket(
             packetId: $packetId,
             topicFilters: $options->topicFilters,
             userProperties: $options->userProperties
@@ -653,14 +661,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             return;
         }
 
-        if (str_starts_with($options->topicFilter, '$share/') && !$connectionInfo->sharedSubscriptionAvailable) {
+        if (str_starts_with(haystack: $options->topicFilter, needle: '$share/') && !$connectionInfo->sharedSubscriptionAvailable) {
             throw new UnsupportedFeatureException(sprintf(
                 'The broker does not support shared subscriptions, but [%s] was requested.',
                 $options->topicFilter
             ));
         }
 
-        if ((str_contains($options->topicFilter, '+') || str_contains($options->topicFilter, '#'))
+        if ((str_contains(haystack: $options->topicFilter, needle: '+') || str_contains(haystack: $options->topicFilter, needle: '#'))
             && !$connectionInfo->wildcardSubscriptionAvailable
         ) {
             throw new UnsupportedFeatureException(sprintf(
@@ -689,8 +697,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         foreach ($subscriptions as $index => $subscription) {
             $userProperties = array_map(
-                static fn ($property): array => [$property->name, $property->value],
-                $subscription->getUserProperties()
+                callback: static fn ($property): array => [$property->name, $property->value],
+                array: $subscription->getUserProperties()
             );
 
             $key = serialize([$subscription->getSubscriptionIdentifier(), $userProperties]);
@@ -943,7 +951,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 $serverDisconnect = $this->buildServerDisconnect($packet);
 
                 $this->lastServerDisconnect = $serverDisconnect;
-                $this->logServerDisconnect($runtime, $serverDisconnect, 'during the handshake');
+                $this->logServerDisconnect(runtime: $runtime, disconnect: $serverDisconnect, when: 'during the handshake');
 
                 $this->throwDisconnectFailure($packet);
             }
@@ -986,16 +994,17 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($connAck === null) {
             throw new ConnectingToBrokerFailedException(
-                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
-                'The MQTT 5 connection handshake ended without a CONNACK packet.'
+                code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                error: 'The MQTT 5 connection handshake ended without a CONNACK packet.'
             );
         }
 
         if ($connAck->reasonCode->isError()) {
             if ($connAck->properties->serverReference !== null) {
                 $runtime->getLogger()->warning(
-                    'The broker rejected the connection and supplied server reference [{serverReference}]. Automatic redirection is not supported.',
-                    ['serverReference' => $connAck->properties->serverReference]
+                    message: 'The broker rejected the connection and supplied server reference [{serverReference}]. '
+                        . 'Automatic redirection is not supported.',
+                    context: ['serverReference' => $connAck->properties->serverReference]
                 );
             }
 
@@ -1034,8 +1043,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             if ($runtime->now() - $startedAt > $settings->getConnectTimeout()) {
                 throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
-                    'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
+                    error: 'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
                 );
             }
 
@@ -1047,8 +1056,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             if ($remainingConnectTimeout <= 0) {
                 throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
-                    'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
+                    error: 'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
                 );
             }
 
@@ -1105,10 +1114,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             : sprintf('The broker rejected the connection with reason code [%s].', $reasonCode->name);
 
         throw new ConnectingToBrokerFailedException(
-            $this->mapReasonCodeToConnectionError($reasonCode),
-            $message,
-            sprintf('0x%02X', $reasonCode->value),
-            $reasonText ?? $message
+            code: $this->mapReasonCodeToConnectionError($reasonCode),
+            error: $message,
+            connectionErrorCode: sprintf('0x%02X', $reasonCode->value),
+            connectionErrorMessage: $reasonText ?? $message
         );
     }
 
@@ -1127,10 +1136,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             : sprintf('The broker closed the connection during the handshake with reason code [%s].', $reasonCode->name);
 
         throw new ConnectingToBrokerFailedException(
-            $this->mapReasonCodeToConnectionError($reasonCode),
-            $message,
-            sprintf('0x%02X', $reasonCode->value),
-            $reasonText ?? $message
+            code: $this->mapReasonCodeToConnectionError($reasonCode),
+            error: $message,
+            connectionErrorCode: sprintf('0x%02X', $reasonCode->value),
+            connectionErrorMessage: $reasonText ?? $message
         );
     }
 
@@ -1216,8 +1225,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         } catch (\Throwable $e) {
             // Deliberately do not include server or client authentication data in the message.
             throw new EnhancedAuthenticationException(
-                sprintf('The enhanced authentication handler failed for method [%s].', $method),
-                $e
+                message: sprintf('The enhanced authentication handler failed for method [%s].', $method),
+                previous: $e
             );
         }
 
@@ -1280,17 +1289,17 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($disconnect->isRedirection()) {
             $logger->warning(
-                $message . ' Automatic redirection to server reference [{serverReference}] is not supported; '
+                message: $message . ' Automatic redirection to server reference [{serverReference}] is not supported; '
                     . 'reconnect manually to the desired broker.',
-                ['serverReference' => $disconnect->serverReference]
+                context: ['serverReference' => $disconnect->serverReference]
             );
 
             return;
         }
 
         $logger->notice(
-            $message . ' A server reference [{serverReference}] was supplied but is not followed automatically.',
-            ['serverReference' => $disconnect->serverReference]
+            message: $message . ' A server reference [{serverReference}] was supplied but is not followed automatically.',
+            context: ['serverReference' => $disconnect->serverReference]
         );
     }
 
@@ -1308,7 +1317,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $this->lastServerDisconnect = $serverDisconnect;
 
-        $this->logServerDisconnect($runtime, $serverDisconnect, 'after the connection was established');
+        $this->logServerDisconnect(runtime: $runtime, disconnect: $serverDisconnect, when: 'after the connection was established');
 
         $session->markDisconnected();
         $runtime->closeTransport();
@@ -1344,10 +1353,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             if (!$handle->isSettled()) {
                 try {
                     $handle->settle(new AcknowledgementResult(
-                        ReasonCode::UNSPECIFIED_ERROR,
-                        $message,
-                        [],
-                        $packetId
+                        reasonCode: ReasonCode::UNSPECIFIED_ERROR,
+                        reasonString: $message,
+                        userProperties: [],
+                        packetId: $packetId
                     ));
                 } catch (\Throwable) {
                     // User callbacks must not prevent the client from discarding stale session state.
@@ -1370,10 +1379,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             if (!$handle->isSettled()) {
                 try {
                     $handle->settle(new AcknowledgementResult(
-                        ReasonCode::UNSPECIFIED_ERROR,
-                        $message,
-                        [],
-                        $operation->firstPacketId
+                        reasonCode: ReasonCode::UNSPECIFIED_ERROR,
+                        reasonString: $message,
+                        userProperties: [],
+                        packetId: $operation->firstPacketId
                     ));
                 } catch (\Throwable) {
                     // Continue discarding stale state even if a completion callback throws.
@@ -1386,10 +1395,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             if (!$pending['handle']->isSettled()) {
                 try {
                     $pending['handle']->settle(new AcknowledgementResult(
-                        ReasonCode::UNSPECIFIED_ERROR,
-                        $message,
-                        [],
-                        $pending['handle']->packetIdentifier
+                        reasonCode: ReasonCode::UNSPECIFIED_ERROR,
+                        reasonString: $message,
+                        userProperties: [],
+                        packetId: $pending['handle']->packetIdentifier
                     ));
                 } catch (\Throwable) {
                     // Continue discarding stale state even if a completion callback throws.
@@ -1562,13 +1571,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         return new PublishProperties(
-            $options->payloadFormatIndicator,
-            $messageExpiryInterval ?? $options->messageExpiryInterval,
-            $options->contentType,
-            $options->responseTopic,
-            $options->correlationData,
-            $options->userProperties,
-            $omitTopicAlias ? null : $options->topicAlias
+            payloadFormatIndicator: $options->payloadFormatIndicator,
+            messageExpiryInterval: $messageExpiryInterval ?? $options->messageExpiryInterval,
+            contentType: $options->contentType,
+            responseTopic: $options->responseTopic,
+            correlationData: $options->correlationData,
+            userProperties: $options->userProperties,
+            topicAlias: $omitTopicAlias ? null : $options->topicAlias
         );
     }
 
@@ -1750,18 +1759,18 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             // An in-flight identifier must remain reserved until the exchange completes.
             if ($message->hasBeenSent()) {
                 throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
-                    sprintf('Cannot resume PUBLISH [%d] on this connection (%s).', $message->getMessageId(), $reason->name)
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    error: sprintf('Cannot resume PUBLISH [%d] on this connection (%s).', $message->getMessageId(), $reason->name)
                 );
             }
 
             $id = $message->getMessageId();
             $repository->removePendingOutgoingMessage($id);
-            $this->settlePublishHandle($id, new AcknowledgementResult(
-                $reason,
-                'The queued publish is unsupported on the resumed connection.',
-                [],
-                $id
+            $this->settlePublishHandle(packetId: $id, result: new AcknowledgementResult(
+                reasonCode: $reason,
+                reasonString: 'The queued publish is unsupported on the resumed connection.',
+                userProperties: [],
+                packetId: $id
             ));
         }
     }
@@ -1787,10 +1796,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 $encoded = $this->encodeOutboundPacket($session, $this->buildSubscribePacketFromRequest($pendingMessage));
             } elseif ($pendingMessage instanceof UnsubscribeRequest) {
                 $this->ensurePendingUnsubscribeFromRequest($pendingMessage);
-                $encoded = $this->encodeOutboundPacket($session, new UnsubscribePacket(
-                    $pendingMessage->getMessageId(),
-                    $pendingMessage->getTopicFilters(),
-                    $pendingMessage->getUserProperties()
+                $encoded = $this->encodeOutboundPacket(session: $session, packet: new UnsubscribePacket(
+                    packetId: $pendingMessage->getMessageId(),
+                    topicFilters: $pendingMessage->getTopicFilters(),
+                    userProperties: $pendingMessage->getUserProperties()
                 ));
             } else {
                 continue;
@@ -1815,8 +1824,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $subscriptions = $request->getSubscriptions();
         $operation     = new PendingSubscribeOperation(
-            new AcknowledgementHandle($packetId, MessageType::SUBSCRIBE_ACKNOWLEDGEMENT),
-            $packetId
+            handle: new AcknowledgementHandle($packetId, MessageType::SUBSCRIBE_ACKNOWLEDGEMENT),
+            firstPacketId: $packetId
         );
 
         $operation->subscriptionsByIndex             = $subscriptions;
@@ -1902,8 +1911,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         usort(
-            $pubRelMessages,
-            static fn (PublishedMessage $left, PublishedMessage $right): int => ($left->getReceivedSequence() ?? PHP_INT_MAX)
+            array: $pubRelMessages,
+            callback: static fn (PublishedMessage $left, PublishedMessage $right): int => ($left->getReceivedSequence() ?? PHP_INT_MAX)
                 <=> ($right->getReceivedSequence() ?? PHP_INT_MAX)
         );
         $pendingMessages = array_merge($pubRelMessages, $otherMessages);
@@ -1949,19 +1958,19 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             $options    = $pendingMessage->getPublishOptions();
             $properties = $this->buildPublishProperties(
-                $options,
-                $this->effectiveExpiryInterval($pendingMessage, $now),
-                $this->shouldOmitTopicAliasOnReplay($session, $options)
+                options: $options,
+                messageExpiryInterval: $this->effectiveExpiryInterval($pendingMessage, $now),
+                omitTopicAlias: $this->shouldOmitTopicAliasOnReplay($session, $options)
             );
 
             $packet = new PublishPacket(
-                $pendingMessage->getTopicName(),
-                $pendingMessage->getMessage(),
-                $pendingMessage->getQualityOfServiceLevel(),
-                $pendingMessage->hasBeenSent(),
-                $pendingMessage->wantsToBeRetained(),
-                $packetId,
-                $properties
+                topic: $pendingMessage->getTopicName(),
+                payload: $pendingMessage->getMessage(),
+                qualityOfService: $pendingMessage->getQualityOfServiceLevel(),
+                duplicate: $pendingMessage->hasBeenSent(),
+                retain: $pendingMessage->wantsToBeRetained(),
+                packetId: $packetId,
+                properties: $properties
             );
 
             $encoded = $this->codec->encode($packet);
@@ -1969,11 +1978,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             if ($maximum !== null && strlen($encoded) > $maximum) {
                 $repository->removePendingOutgoingMessage($packetId);
-                $this->settlePublishHandle($packetId, new AcknowledgementResult(
-                    ReasonCode::PACKET_TOO_LARGE,
-                    'The pending message exceeds the maximum packet size negotiated by the broker.',
-                    [],
-                    $packetId
+                $this->settlePublishHandle(packetId: $packetId, result: new AcknowledgementResult(
+                    reasonCode: ReasonCode::PACKET_TOO_LARGE,
+                    reasonString: 'The pending message exceeds the maximum packet size negotiated by the broker.',
+                    userProperties: [],
+                    packetId: $packetId
                 ));
 
                 continue;
@@ -2107,11 +2116,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $this->getRepository()->removePendingOutgoingMessage($packetId);
         $session->releasePublishCredit($packetId);
 
-        $this->settlePublishHandle($packetId, new AcknowledgementResult(
-            ReasonCode::UNSPECIFIED_ERROR,
-            'The message expired before it could be sent.',
-            [],
-            $packetId
+        $this->settlePublishHandle(packetId: $packetId, result: new AcknowledgementResult(
+            reasonCode: ReasonCode::UNSPECIFIED_ERROR,
+            reasonString: 'The message expired before it could be sent.',
+            userProperties: [],
+            packetId: $packetId
         ));
     }
 
@@ -2297,22 +2306,22 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 && $repository->countPendingIncomingMessages() >= $session->getInboundReceiveMaximum()
             ) {
                 $this->failWithDisconnect(
-                    $session,
-                    $runtime,
-                    ReasonCode::RECEIVE_MAXIMUM_EXCEEDED,
-                    'The broker sent more unacknowledged QoS 1/2 PUBLISH packets than the client Receive Maximum allows.'
+                    session: $session,
+                    runtime: $runtime,
+                    reasonCode: ReasonCode::RECEIVE_MAXIMUM_EXCEEDED,
+                    message: 'The broker sent more unacknowledged QoS 1/2 PUBLISH packets than the client Receive Maximum allows.'
                 );
             }
         }
 
         $message = new ReceivedMessage(
-            $topic,
-            $packet->payload,
-            $packet->qualityOfService,
-            $packet->duplicate,
-            $packet->retain,
-            $packet->packetId,
-            $packet->properties
+            topic: $topic,
+            payload: $packet->payload,
+            qualityOfService: $packet->qualityOfService,
+            duplicate: $packet->duplicate,
+            retain: $packet->retain,
+            packetId: $packet->packetId,
+            properties: $packet->properties
         );
 
         if ($packet->qualityOfService === QualityOfService::EXACTLY_ONCE) {
@@ -2332,10 +2341,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             try {
                 $this->getRepository()->addPendingIncomingMessage(
                     new PendingIncomingPublish(
-                        (int) $packet->packetId,
-                        $message,
-                        $expiresAt,
-                        $matchingSubscriptions
+                        messageId: (int) $packet->packetId,
+                        message: $message,
+                        expiresAt: $expiresAt,
+                        matchingSubscriptions: $matchingSubscriptions
                     )
                 );
             } catch (PendingMessageAlreadyExistsException) {
@@ -2444,18 +2453,18 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         foreach ($operation->subscriptionsByIndex as $index => $subscription) {
             $filterResults[] = new TopicFilterResult(
-                $subscription->getTopicFilter(),
-                $operation->reasonCodesByIndex[$index]
+                topicFilter: $subscription->getTopicFilter(),
+                reasonCode: $operation->reasonCodesByIndex[$index]
             );
         }
 
         if (!$operation->handle->isSettled()) {
             $operation->handle->settle(new AcknowledgementResult(
-                $this->aggregateFilterReasonCode($operation->reasonCodesByIndex),
-                $packet->reasonString,
-                $packet->userProperties,
-                $operation->firstPacketId,
-                $filterResults
+                reasonCode: $this->aggregateFilterReasonCode($operation->reasonCodesByIndex),
+                reasonString: $packet->reasonString,
+                userProperties: $packet->userProperties,
+                packetId: $operation->firstPacketId,
+                filterResults: $filterResults
             ));
         }
     }
@@ -2504,11 +2513,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if (!$pending['handle']->isSettled()) {
             $pending['handle']->settle(new AcknowledgementResult(
-                $this->aggregateFilterReasonCode($reasonCodes),
-                $packet->reasonString,
-                $packet->userProperties,
-                $packet->packetId,
-                $filterResults
+                reasonCode: $this->aggregateFilterReasonCode($reasonCodes),
+                reasonString: $packet->reasonString,
+                userProperties: $packet->userProperties,
+                packetId: $packet->packetId,
+                filterResults: $filterResults
             ));
         }
     }
@@ -2637,20 +2646,20 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if (($client = $runtime->getClient()) !== null) {
             $hookContext = new MessageContext(
-                $message,
-                $message->properties->subscriptionIdentifiers,
-                [],
-                null,
-                $message->retain
+                message: $message,
+                subscriptionIdentifiers: $message->properties->subscriptionIdentifiers,
+                matchedWildcards: [],
+                topicFilter: null,
+                deliveredRetained: $message->retain
             );
 
             $runtime->runMessageReceivedEventHandlers(
-                $client,
-                $message->topic,
-                $message->payload,
-                $message->qualityOfService,
-                $message->retain,
-                $hookContext
+                client: $client,
+                topic: $message->topic,
+                message: $message->payload,
+                qualityOfService: $message->qualityOfService,
+                retained: $message->retain,
+                context: $hookContext
             );
         }
     }
@@ -2677,14 +2686,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $retainAsPublished = $subscription->isRetainAsPublished();
 
         return new MessageContext(
-            $message,
-            $identifiers,
-            $subscription->getMatchedWildcards($message->topic),
-            $subscription->getTopicFilter(),
-            $message->retain && !$retainAsPublished,
-            $retainAsPublished,
-            $subscription->getRetainHandling(),
-            $subscriptionIdentifier
+            message: $message,
+            subscriptionIdentifiers: $identifiers,
+            matchedWildcards: $subscription->getMatchedWildcards($message->topic),
+            topicFilter: $subscription->getTopicFilter(),
+            deliveredRetained: $message->retain && !$retainAsPublished,
+            retainAsPublished: $retainAsPublished,
+            retainHandling: $subscription->getRetainHandling(),
+            subscriptionIdentifier: $subscriptionIdentifier
         );
     }
 
@@ -2694,10 +2703,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function buildAcknowledgementResult(AcknowledgementPacket $packet): AcknowledgementResult
     {
         return new AcknowledgementResult(
-            $packet->reasonCode,
-            $packet->reasonString,
-            $packet->userProperties,
-            $packet->packetId
+            reasonCode: $packet->reasonCode,
+            reasonString: $packet->reasonString,
+            userProperties: $packet->userProperties,
+            packetId: $packet->packetId
         );
     }
 
@@ -2771,10 +2780,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($hasForbiddenProperties) {
             $this->failWithDisconnect(
-                $session,
-                $runtime,
-                ReasonCode::PROTOCOL_ERROR,
-                'The broker sent Reason String or User Properties although Request Problem Information was zero.'
+                session: $session,
+                runtime: $runtime,
+                reasonCode: ReasonCode::PROTOCOL_ERROR,
+                message: 'The broker sent Reason String or User Properties although Request Problem Information was zero.'
             );
         }
     }

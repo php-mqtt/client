@@ -52,7 +52,7 @@ final class WireReader
      */
     public function readByte(string $field = 'byte'): int
     {
-        return ord($this->readBytes(1, $field));
+        return ord($this->readBytes(length: 1, field: $field));
     }
 
     /**
@@ -60,7 +60,7 @@ final class WireReader
      */
     public function readTwoByteInteger(string $field = 'two byte integer'): int
     {
-        $bytes = $this->readBytes(2, $field);
+        $bytes = $this->readBytes(length: 2, field: $field);
 
         return (ord($bytes[0]) << 8) | ord($bytes[1]);
     }
@@ -70,7 +70,7 @@ final class WireReader
      */
     public function readFourByteInteger(string $field = 'four byte integer'): int
     {
-        $bytes = $this->readBytes(4, $field);
+        $bytes = $this->readBytes(length: 4, field: $field);
 
         return (ord($bytes[0]) << 24)
             | (ord($bytes[1]) << 16)

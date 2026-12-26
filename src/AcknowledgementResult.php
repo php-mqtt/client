@@ -36,7 +36,7 @@ final class AcknowledgementResult
     )
     {
         if ($this->reasonString !== null) {
-            self::validateMqttString('reason string', $this->reasonString);
+            self::validateMqttString(field: 'reason string', value: $this->reasonString);
         }
 
         self::validateUserProperties($this->userProperties);

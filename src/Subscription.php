@@ -46,14 +46,15 @@ class Subscription
         // from the topic filter. To do so, we look for the $share keyword and then try to find the second topic separator to
         // calculate the substring containing the actual topic filter.
         // Note: shared subscriptions always have the form: $share/<group>/<topic>
-        if (str_starts_with($topicFilter, '$share/') && ($separatorIndex = strpos($topicFilter, '/', 7)) !== false) {
+        if (str_starts_with(haystack: $topicFilter, needle: '$share/')
+            && ($separatorIndex = strpos(haystack: $topicFilter, needle: '/', offset: 7)) !== false) {
             $topicFilter = substr($topicFilter, $separatorIndex + 1);
         }
 
         // A leading wildcard must not match topics starting with a dollar sign.
-        $pattern = str_starts_with($topicFilter, '+') || $topicFilter === '#' ? '(?!\$)' : '';
+        $pattern = str_starts_with(haystack: $topicFilter, needle: '+') || $topicFilter === '#' ? '(?!\$)' : '';
 
-        $levels = explode('/', $topicFilter);
+        $levels = explode(separator: '/', string: $topicFilter);
         foreach ($levels as $index => $level) {
             if ($level === '#' && $index === array_key_last($levels)) {
                 // A trailing /# also matches the parent topic itself.
@@ -65,7 +66,7 @@ class Subscription
                 $pattern .= '/';
             }
 
-            $pattern .= $level === '+' ? '([^/]*)' : preg_quote($level, '~');
+            $pattern .= $level === '+' ? '([^/]*)' : preg_quote(str: $level, delimiter: '~');
         }
 
         $this->regexifiedTopicFilter = '~^' . $pattern . '$~sD';
@@ -106,7 +107,7 @@ class Subscription
             return [];
         }
 
-        return array_slice($matches, 1);
+        return array_slice(array: $matches, offset: 1);
     }
 
     /**

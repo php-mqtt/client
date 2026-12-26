@@ -38,7 +38,7 @@ final class ReasonCodeValidator
     public static function isValid(MessageType $packetType, ReasonCode $reasonCode): bool
     {
         return match ($packetType) {
-            MessageType::CONNECT_ACKNOWLEDGEMENT => in_array($reasonCode, [
+            MessageType::CONNECT_ACKNOWLEDGEMENT => in_array(needle: $reasonCode, haystack: [
                 ReasonCode::SUCCESS,
                 ReasonCode::UNSPECIFIED_ERROR,
                 ReasonCode::MALFORMED_PACKET,
@@ -61,10 +61,10 @@ final class ReasonCodeValidator
                 ReasonCode::USE_ANOTHER_SERVER,
                 ReasonCode::SERVER_MOVED,
                 ReasonCode::CONNECTION_RATE_EXCEEDED,
-            ], true),
+            ], strict: true),
 
             MessageType::PUBLISH_ACKNOWLEDGEMENT,
-            MessageType::PUBLISH_RECEIPT => in_array($reasonCode, [
+            MessageType::PUBLISH_RECEIPT => in_array(needle: $reasonCode, haystack: [
                 ReasonCode::SUCCESS,
                 ReasonCode::NO_MATCHING_SUBSCRIBERS,
                 ReasonCode::UNSPECIFIED_ERROR,
@@ -74,15 +74,15 @@ final class ReasonCodeValidator
                 ReasonCode::PACKET_IDENTIFIER_IN_COLLISION,
                 ReasonCode::QUOTA_EXCEEDED,
                 ReasonCode::PAYLOAD_FORMAT_INVALID,
-            ], true),
+            ], strict: true),
 
             MessageType::PUBLISH_RELEASE,
-            MessageType::PUBLISH_COMPLETE => in_array($reasonCode, [
+            MessageType::PUBLISH_COMPLETE => in_array(needle: $reasonCode, haystack: [
                 ReasonCode::SUCCESS,
                 ReasonCode::PACKET_IDENTIFIER_NOT_FOUND,
-            ], true),
+            ], strict: true),
 
-            MessageType::SUBSCRIBE_ACKNOWLEDGEMENT => in_array($reasonCode, [
+            MessageType::SUBSCRIBE_ACKNOWLEDGEMENT => in_array(needle: $reasonCode, haystack: [
                 ReasonCode::SUCCESS,
                 ReasonCode::GRANTED_QOS_1,
                 ReasonCode::GRANTED_QOS_2,
@@ -95,9 +95,9 @@ final class ReasonCodeValidator
                 ReasonCode::SHARED_SUBSCRIPTIONS_NOT_SUPPORTED,
                 ReasonCode::SUBSCRIPTION_IDENTIFIERS_NOT_SUPPORTED,
                 ReasonCode::WILDCARD_SUBSCRIPTIONS_NOT_SUPPORTED,
-            ], true),
+            ], strict: true),
 
-            MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT => in_array($reasonCode, [
+            MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT => in_array(needle: $reasonCode, haystack: [
                 ReasonCode::SUCCESS,
                 ReasonCode::NO_SUBSCRIPTION_EXISTED,
                 ReasonCode::UNSPECIFIED_ERROR,
@@ -105,15 +105,15 @@ final class ReasonCodeValidator
                 ReasonCode::NOT_AUTHORIZED,
                 ReasonCode::TOPIC_FILTER_INVALID,
                 ReasonCode::PACKET_IDENTIFIER_IN_COLLISION,
-            ], true),
+            ], strict: true),
 
             MessageType::DISCONNECT => $reasonCode->isValidForDisconnect(),
 
-            MessageType::AUTH => in_array($reasonCode, [
+            MessageType::AUTH => in_array(needle: $reasonCode, haystack: [
                 ReasonCode::SUCCESS,
                 ReasonCode::CONTINUE_AUTHENTICATION,
                 ReasonCode::REAUTHENTICATE,
-            ], true),
+            ], strict: true),
 
             default => false,
         };

@@ -9,8 +9,9 @@ use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\QualityOfService;
 
 /**
- * Provides methods to validate the configuration of an {@see Mqtt3Client} and
- * the {@see ConnectionSettings} being used to connect to a broker.
+ * Provides methods to validate the configuration of the {@see Mqtt3Client} and
+ * {@see Mqtt5Client} clients as well as the {@see ConnectionSettings} being
+ * used to connect to a broker.
  *
  * @package PhpMqtt\Client\Concerns
  */

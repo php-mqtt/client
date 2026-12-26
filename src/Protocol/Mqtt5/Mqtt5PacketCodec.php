@@ -204,7 +204,7 @@ final class Mqtt5PacketCodec implements PacketCodec
             return false;
         }
 
-        $packet        = $this->decode(substr($buffer, 0, $total));
+        $packet        = $this->decode(substr(string: $buffer, offset: 0, length: $total));
         $requiredBytes = $total;
 
         return true;
@@ -1035,7 +1035,7 @@ final class Mqtt5PacketCodec implements PacketCodec
                 field: 'subscription quality of service'
             );
 
-            if ($subscription->noLocal && str_starts_with($subscription->topicFilter, '$share/')) {
+            if ($subscription->noLocal && str_starts_with(haystack: $subscription->topicFilter, needle: '$share/')) {
                 throw new ProtocolViolationException('The no local option must not be set for a shared subscription');
             }
 
@@ -1091,7 +1091,7 @@ final class Mqtt5PacketCodec implements PacketCodec
 
             $noLocal = ($options & 0x04) !== 0;
 
-            if ($noLocal && str_starts_with($topicFilter, '$share/')) {
+            if ($noLocal && str_starts_with(haystack: $topicFilter, needle: '$share/')) {
                 throw new ProtocolViolationException('The no local option must not be set for a shared subscription');
             }
 

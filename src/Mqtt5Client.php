@@ -341,8 +341,8 @@ class Mqtt5Client implements ClientContract
             onAcknowledged: function (AcknowledgementResult $result) use ($topic): void {
                 if ($result->isError()) {
                     $this->logger->warning(
-                        'The broker rejected a publish to topic [{topic}] with reason code [{reasonCode}].',
-                        ['topic' => $topic, 'reasonCode' => $result->reasonCode->name]
+                        message: 'The broker rejected a publish to topic [{topic}] with reason code [{reasonCode}].',
+                        context: ['topic' => $topic, 'reasonCode' => $result->reasonCode->name]
                     );
                 }
             }
@@ -369,22 +369,27 @@ class Mqtt5Client implements ClientContract
     {
         $this->ensureConnected();
         if ($topic !== '') {
-            self::validateTopicName('topic', $topic);
+            self::validateTopicName(field: 'topic', topic: $topic);
         }
-        self::validateRange('quality of service', $qualityOfService, QualityOfService::AT_MOST_ONCE, QualityOfService::EXACTLY_ONCE);
+        self::validateRange(
+            field: 'quality of service',
+            value: $qualityOfService,
+            minimum: QualityOfService::AT_MOST_ONCE,
+            maximum: QualityOfService::EXACTLY_ONCE
+        );
 
         if ($topic === '' && ($options === null || $options->topicAlias === null)) {
             throw new ProtocolViolationException('An empty topic name requires a topic alias');
         }
 
         $handle = $this->getDriver()->publish(
-            $this->ensureSession(),
-            $this->runtime,
-            $topic,
-            $message,
-            $qualityOfService,
-            $retain,
-            $options
+            session: $this->ensureSession(),
+            runtime: $this->runtime,
+            topic: $topic,
+            message: $message,
+            qualityOfService: $qualityOfService,
+            retain: $retain,
+            options: $options
         );
 
         if ($handle !== null && $onAcknowledged !== null) {
@@ -410,8 +415,8 @@ class Mqtt5Client implements ClientContract
             onAcknowledged: function (AcknowledgementResult $result) use ($topicFilter): void {
                 if ($result->hasFilterErrors() || $result->isError()) {
                     $this->logger->warning(
-                        'The broker rejected a subscribe request for topic filter [{topicFilter}] with reason code [{reasonCode}].',
-                        ['topicFilter' => $topicFilter, 'reasonCode' => $result->reasonCode->name]
+                        message: 'The broker rejected a subscribe request for topic filter [{topicFilter}] with reason code [{reasonCode}].',
+                        context: ['topicFilter' => $topicFilter, 'reasonCode' => $result->reasonCode->name]
                     );
                 }
             }
@@ -456,8 +461,8 @@ class Mqtt5Client implements ClientContract
             onAcknowledged: function (AcknowledgementResult $result) use ($topicFilter): void {
                 if ($result->hasFilterErrors() || $result->isError()) {
                     $this->logger->warning(
-                        'The broker rejected an unsubscribe request for topic filter [{topicFilter}] with reason code [{reasonCode}].',
-                        ['topicFilter' => $topicFilter, 'reasonCode' => $result->reasonCode->name]
+                        message: 'The broker rejected an unsubscribe request for topic filter [{topicFilter}] with reason code [{reasonCode}].',
+                        context: ['topicFilter' => $topicFilter, 'reasonCode' => $result->reasonCode->name]
                     );
                 }
             }

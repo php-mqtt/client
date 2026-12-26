@@ -158,6 +158,6 @@ enum PropertyIdentifier: int
      */
     public function label(): string
     {
-        return strtolower(str_replace('_', ' ', $this->name));
+        return strtolower(str_replace(search: '_', replace: ' ', subject: $this->name));
     }
 }

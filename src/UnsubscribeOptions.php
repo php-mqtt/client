@@ -51,7 +51,7 @@ final class UnsubscribeOptions
                 ));
             }
 
-            self::validateTopicFilter('topic filter', $topicFilter);
+            self::validateTopicFilter(field: 'topic filter', topicFilter: $topicFilter);
         }
 
         self::validateUserProperties($userProperties);

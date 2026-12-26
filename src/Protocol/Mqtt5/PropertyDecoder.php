@@ -87,8 +87,8 @@ final class PropertyDecoder
             PropertyValueType::UTF8_STRING       => $reader->readUtf8String($identifier->label()),
             PropertyValueType::BINARY_DATA       => $reader->readBinaryData($identifier->label()),
             PropertyValueType::UTF8_STRING_PAIR  => new UserProperty(
-                $reader->readUtf8String($packetName . ' user property name'),
-                $reader->readUtf8String($packetName . ' user property value')
+                name: $reader->readUtf8String($packetName . ' user property name'),
+                value: $reader->readUtf8String($packetName . ' user property value')
             ),
         };
     }

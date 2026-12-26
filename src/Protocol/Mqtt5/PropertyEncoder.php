@@ -73,8 +73,8 @@ final class PropertyEncoder
             PropertyValueType::VARIABLE_BYTE     => Wire::encodeVariableByteInteger($value),
             PropertyValueType::UTF8_STRING       => Wire::encodeUtf8String($value, $identifier->label()),
             PropertyValueType::BINARY_DATA       => Wire::encodeBinaryData($value, $identifier->label()),
-            PropertyValueType::UTF8_STRING_PAIR  => Wire::encodeUtf8String($value->name, 'user property name')
-                . Wire::encodeUtf8String($value->value, 'user property value'),
+            PropertyValueType::UTF8_STRING_PAIR  => Wire::encodeUtf8String(value: $value->name, field: 'user property name')
+                . Wire::encodeUtf8String(value: $value->value, field: 'user property value'),
         };
 
         $this->counts[$identifier->value] = $count + 1;

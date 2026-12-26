@@ -33,21 +33,21 @@ final class PublishProperties
     )
     {
         if ($this->messageExpiryInterval !== null) {
-            self::validateRange('message expiry interval', $this->messageExpiryInterval, 0, 4_294_967_295);
+            self::validateRange(field: 'message expiry interval', value: $this->messageExpiryInterval, minimum: 0, maximum: 4_294_967_295);
         }
 
         if ($this->contentType !== null) {
-            self::validateMqttString('content type', $this->contentType);
+            self::validateMqttString(field: 'content type', value: $this->contentType);
         }
 
         if ($this->responseTopic !== null) {
-            self::validateTopicName('response topic', $this->responseTopic);
+            self::validateTopicName(field: 'response topic', topic: $this->responseTopic);
         }
 
         self::validateUserProperties($this->userProperties);
 
         if ($this->topicAlias !== null) {
-            self::validateRange('topic alias', $this->topicAlias, 1, 65535);
+            self::validateRange(field: 'topic alias', value: $this->topicAlias, minimum: 1, maximum: 65535);
         }
 
         foreach ($this->subscriptionIdentifiers as $index => $subscriptionIdentifier) {

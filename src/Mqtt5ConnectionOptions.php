@@ -38,14 +38,14 @@ final class Mqtt5ConnectionOptions
         public readonly ?WillOptions $will = null,
     )
     {
-        self::validateRange('session expiry interval', $this->sessionExpiryInterval, 0, 4_294_967_295);
-        self::validateRange('receive maximum', $this->receiveMaximum, 1, 65535);
-        self::validateRange('maximum packet size', $this->maximumPacketSize, 1, 4_294_967_295);
-        self::validateRange('topic alias maximum', $this->topicAliasMaximum, 0, 65535);
+        self::validateRange(field: 'session expiry interval', value: $this->sessionExpiryInterval, minimum: 0, maximum: 4_294_967_295);
+        self::validateRange(field: 'receive maximum', value: $this->receiveMaximum, minimum: 1, maximum: 65535);
+        self::validateRange(field: 'maximum packet size', value: $this->maximumPacketSize, minimum: 1, maximum: 4_294_967_295);
+        self::validateRange(field: 'topic alias maximum', value: $this->topicAliasMaximum, minimum: 0, maximum: 65535);
         self::validateUserProperties($this->userProperties);
 
         if ($this->authenticationMethod !== null) {
-            self::validateMqttString('authentication method', $this->authenticationMethod, false);
+            self::validateMqttString(field: 'authentication method', value: $this->authenticationMethod, allowEmpty: false);
         }
 
         if ($this->authenticationData !== null && $this->authenticationMethod === null) {
@@ -71,17 +71,17 @@ final class Mqtt5ConnectionOptions
     public function forReconnect(?int $negotiatedSessionExpiryInterval = null): self
     {
         return new self(
-            false,
-            $negotiatedSessionExpiryInterval ?? $this->sessionExpiryInterval,
-            $this->receiveMaximum,
-            $this->maximumPacketSize,
-            $this->topicAliasMaximum,
-            $this->requestResponseInformation,
-            $this->requestProblemInformation,
-            $this->userProperties,
-            $this->authenticationMethod,
-            $this->authenticationData,
-            $this->will
+            cleanStart: false,
+            sessionExpiryInterval: $negotiatedSessionExpiryInterval ?? $this->sessionExpiryInterval,
+            receiveMaximum: $this->receiveMaximum,
+            maximumPacketSize: $this->maximumPacketSize,
+            topicAliasMaximum: $this->topicAliasMaximum,
+            requestResponseInformation: $this->requestResponseInformation,
+            requestProblemInformation: $this->requestProblemInformation,
+            userProperties: $this->userProperties,
+            authenticationMethod: $this->authenticationMethod,
+            authenticationData: $this->authenticationData,
+            will: $this->will
         );
     }
 }
