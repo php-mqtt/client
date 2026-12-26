@@ -318,7 +318,7 @@ class MqttClient implements ClientContract
     protected function performConnectionHandshake(bool $useCleanSession = false): void
     {
         try {
-            $connectionHandshakeStartedAt = microtime(true);
+            $deadline = hrtime(true) + $this->settings->getConnectTimeout() * 1_000_000_000;
 
             $data = $this->messageProcessor->buildConnectMessage($this->settings, $useCleanSession);
 
@@ -326,42 +326,33 @@ class MqttClient implements ClientContract
 
             $this->writeToSocket($data);
 
-            // Start by waiting for the first byte, then using polling logic to fetch all remaining
-            // data from the socket.
-            $buffer        = $this->readFromSocket(1);
-            $requiredBytes = -1;
+            $buffer = '';
             while (true) {
-                if ($requiredBytes > 0) {
-                    $buffer .= $this->readFromSocket($requiredBytes);
-                } else {
-                    $buffer .= $this->readAllAvailableDataFromSocket();
-                }
-
-                $message = null;
-                $result  = $this->messageProcessor->tryFindMessageInBuffer($buffer, strlen($buffer), $message, $requiredBytes);
-
-                // We only need to wait for the bytes we don't have in the buffer yet.
-                $requiredBytes = $requiredBytes - strlen($buffer);
-
-                if ($result === true) {
-                    /** @var string $message */
-
-                    // Remove the parsed data from the buffer.
-                    $buffer = substr($buffer, strlen($message));
-
-                    // Process the acknowledgement message.
-                    $this->messageProcessor->handleConnectAcknowledgement($message);
-
-                    break;
-                }
-
-                // If no acknowledgement has been received from the broker within the configured connection timeout period,
-                // we abort the connection attempt and assume broker unavailability.
-                if (microtime(true) - $this->settings->getConnectTimeout() > $connectionHandshakeStartedAt) {
+                $remaining = $deadline - hrtime(true);
+                if ($remaining <= 0) {
                     throw new ConnectingToBrokerFailedException(
                         ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
                         'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
                     );
+                }
+
+                $read  = [$this->socket];
+                $write = $except = null;
+                $ready = @stream_select($read, $write, $except, (int) ($remaining / 1_000_000_000), (int) ($remaining / 1_000) % 1_000_000);
+                if ($ready === false) {
+                    throw new DataTransferException(DataTransferException::EXCEPTION_RX_DATA, 'Waiting for CONNACK failed.');
+                }
+                if ($ready === 0) {
+                    continue;
+                }
+
+                $buffer .= $this->readFromSocket(self::SOCKET_READ_BUFFER_SIZE, true);
+                $message = null;
+                if ($this->messageProcessor->tryFindMessageInBuffer($buffer, strlen($buffer), $message)) {
+                    /** @var string $message */
+                    $this->messageProcessor->handleConnectAcknowledgement($message);
+                    $buffer = substr($buffer, strlen($message));
+                    break;
                 }
             }
 
