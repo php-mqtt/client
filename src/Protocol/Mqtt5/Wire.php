@@ -119,6 +119,16 @@ final class Wire
     {
         $length = strlen($value);
 
+        // Fast path for the common case: pure ASCII is valid UTF-8, and the only
+        // ASCII code point forbidden in MQTT UTF-8 Encoded Strings is U+0000.
+        if ($mqttString) {
+            if (preg_match('/[\x00\x80-\xFF]/', $value) === 0) {
+                return;
+            }
+        } elseif (preg_match('/[\x80-\xFF]/', $value) === 0) {
+            return;
+        }
+
         $offset = 0;
 
         while ($offset < $length) {
@@ -216,7 +226,7 @@ final class Wire
 
         self::validateUtf8String($topicName, $field);
 
-        if (str_contains(haystack: $topicName, needle: '+') || str_contains(haystack: $topicName, needle: '#')) {
+        if (strpbrk($topicName, '+#') !== false) {
             throw new ProtocolViolationException(sprintf('The %s must not contain wildcard characters', $field));
         }
     }
