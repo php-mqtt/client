@@ -127,6 +127,41 @@ class QoS1AcknowledgementTest extends TestCase
         $this->assertSame(['subscriber'], $client->events);
     }
 
+    public function testQoS2KeepsRecipientsAcrossUnsubscribeAndDuplicatePackets(): void
+    {
+        $client = $this->client;
+        $this->repository->addSubscription(new Subscription('events', 2, static function () use ($client): void {
+            $client->events[] = 'original';
+        }));
+
+        $publish = (new Message(MessageType::PUBLISH(), 2))->setMessageId(42)->setTopic('events')->setContent('value');
+        $client->receivePublish($publish);
+        $client->unsubscribe('events');
+        $client->receivePublish((new Message(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT()))->setMessageId(1));
+        $client->events = [];
+        $client->receivePublish($publish);
+        $release = (new Message(MessageType::PUBLISH_RELEASE()))->setMessageId(42);
+        $client->receivePublish($release);
+        $client->receivePublish($release);
+
+        $this->assertSame(['5002002a', 'original', '7002002a', '7002002a'], $client->events);
+    }
+
+    public function testQoS2DoesNotDeliverToAReplacementCallback(): void
+    {
+        $client = $this->client;
+        $this->repository->addSubscription(new Subscription('events', 2, static function () use ($client): void {
+            $client->events[] = 'original';
+        }));
+        $client->receivePublish((new Message(MessageType::PUBLISH(), 2))->setMessageId(42)->setTopic('events')->setContent('value'));
+        $this->repository->addSubscription(new Subscription('events', 2, static function () use ($client): void {
+            $client->events[] = 'replacement';
+        }));
+        $client->receivePublish((new Message(MessageType::PUBLISH_RELEASE()))->setMessageId(42));
+
+        $this->assertSame(['5002002a', 'original', '7002002a'], $client->events);
+    }
+
     private function qos1Publish(int $messageId, string $topic, string $content): Message
     {
         return (new Message(MessageType::PUBLISH(), 1))
