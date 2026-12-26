@@ -1640,7 +1640,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $packet        = null;
         $requiredBytes = -1;
 
-        $decoded = $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
+        $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
 
         $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumPacketSize, $session, $runtime);
     }
@@ -2571,8 +2571,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $matching  ??= $this->matchingSubscriptionsForMessage($message, $session, $runtime);
 
         foreach ($matching as $subscriber) {
-            $topicFilter = $subscriber->getTopicFilter();
-
             // Each distinct subscription object receives a given PUBLISH at most once.
             $subscriptionKey = spl_object_id($subscriber);
 

@@ -716,6 +716,21 @@ final class ScriptedPeer
                 }
 
                 return;
+
+            case Mqtt5Wire::PUBACK:
+            case Mqtt5Wire::PUBREC:
+            case Mqtt5Wire::PUBCOMP:
+            case Mqtt5Wire::SUBACK:
+            case Mqtt5Wire::UNSUBACK:
+            case Mqtt5Wire::PINGRESP:
+            case Mqtt5Wire::AUTH:
+                return;
+
+            default:
+                throw new \LogicException(sprintf(
+                    'Unsupported packet type [%d] for automatic response.',
+                    $packet->type
+                ));
         }
     }
 }

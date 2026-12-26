@@ -772,7 +772,6 @@ class Mqtt3Client implements ClientContract
             // Set the ping response expectation to null, so we know the broker responded.
             $this->logger->debug('Received ping response from the broker.');
             $this->runtime->clearPingResponseExpectation();
-            return;
         }
     }
 

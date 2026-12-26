@@ -119,7 +119,9 @@ final class Wire
     {
         $length = strlen($value);
 
-        for ($offset = 0; $offset < $length;) {
+        $offset = 0;
+
+        while ($offset < $length) {
             $first = ord($value[$offset]);
 
             if ($first <= 0x7F) {
@@ -152,15 +154,10 @@ final class Wire
                 $codePoint = ($codePoint << 6) | ($continuation & 0x3F);
             }
 
-            if ($bytes === 2 && $codePoint < 0x80) {
-                throw new InvalidMessageException(sprintf('The %s contains overlong UTF-8.', $field));
-            }
-
-            if ($bytes === 3 && $codePoint < 0x800) {
-                throw new InvalidMessageException(sprintf('The %s contains overlong UTF-8.', $field));
-            }
-
-            if ($bytes === 4 && $codePoint < 0x10000) {
+            if (($bytes === 2 && $codePoint < 0x80)
+                || ($bytes === 3 && $codePoint < 0x800)
+                || ($bytes === 4 && $codePoint < 0x10000)
+            ) {
                 throw new InvalidMessageException(sprintf('The %s contains overlong UTF-8.', $field));
             }
 
