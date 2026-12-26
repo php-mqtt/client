@@ -1226,6 +1226,7 @@ class MqttClient implements ClientContract
     protected function readFromSocket(int $limit = self::SOCKET_READ_BUFFER_SIZE, bool $withoutBlocking = false): string
     {
         if (feof($this->socket)) {
+            $this->closeSocket();
             $this->logger->error('The socket has been closed (by the broker) and reached EOF.');
             throw new DataTransferException(
                 DataTransferException::EXCEPTION_RX_DATA,
