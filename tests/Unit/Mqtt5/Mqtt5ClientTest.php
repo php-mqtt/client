@@ -8,7 +8,7 @@ use PhpMqtt\Client\AcknowledgementHandle;
 use PhpMqtt\Client\AcknowledgementResult;
 use PhpMqtt\Client\ConnectionInfo;
 use PhpMqtt\Client\ConnectionSettings;
-use PhpMqtt\Client\Contracts\Client as ClientContract;
+use PhpMqtt\Client\Contracts\MqttClient;
 use PhpMqtt\Client\DisconnectOptions;
 use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Mqtt5Client;
@@ -50,7 +50,7 @@ class Mqtt5ClientTest extends TestCase
     {
         $client = $this->createClient();
 
-        $this->assertInstanceOf(ClientContract::class, $client);
+        $this->assertInstanceOf(MqttClient::class, $client);
         $this->assertSame('localhost', $client->getHost());
         $this->assertSame(1883, $client->getPort());
         $this->assertSame('test-client', $client->getClientId());

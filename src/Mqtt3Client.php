@@ -7,8 +7,8 @@ namespace PhpMqtt\Client;
 use PhpMqtt\Client\Concerns\GeneratesRandomClientIds;
 use PhpMqtt\Client\Concerns\OffersHooks;
 use PhpMqtt\Client\Concerns\ValidatesConfiguration;
-use PhpMqtt\Client\Contracts\Client as ClientContract;
 use PhpMqtt\Client\Contracts\Clock;
+use PhpMqtt\Client\Contracts\MqttClient;
 use PhpMqtt\Client\Contracts\MessageProcessor;
 use PhpMqtt\Client\Contracts\Repository;
 use PhpMqtt\Client\Contracts\Transport;
@@ -37,7 +37,7 @@ use Psr\Log\LoggerInterface;
  *
  * @package PhpMqtt\Client
  */
-class Mqtt3Client implements ClientContract
+class Mqtt3Client implements MqttClient
 {
     use GeneratesRandomClientIds;
     use OffersHooks;

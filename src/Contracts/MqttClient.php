@@ -24,7 +24,7 @@ use PhpMqtt\Client\MessageContext;
  *
  * @package PhpMqtt\Client\Contracts
  */
-interface Client
+interface MqttClient
 {
     /**
      * Connect to the MQTT broker using the given settings.
@@ -188,7 +188,7 @@ interface Client
      * Example:
      * ```php
      * $mqtt->registerLoopEventHandler(function (
-     *     Client $mqtt,
+     *     MqttClient $mqtt,
      *     float $elapsedTime
      * ) use ($logger) {
      *     $logger->info("Running for [{$elapsedTime}] seconds already.");
@@ -220,7 +220,7 @@ interface Client
      * Example:
      * ```php
      * $mqtt->registerPublishEventHandler(function (
-     *     Client $mqtt,
+     *     MqttClient $mqtt,
      *     string $topic,
      *     string $message,
      *     ?int $messageId,
@@ -254,7 +254,7 @@ interface Client
      * Example:
      * ```php
      * $mqtt->registerMessageReceivedEventHandler(function (
-     *     Client $mqtt,
+     *     MqttClient $mqtt,
      *     string $topic,
      *     string $message,
      *     int $qualityOfService,
@@ -286,7 +286,7 @@ interface Client
      * Example:
      * ```php
      * $mqtt->registerConnectedEventHandler(function (
-     *     Client $mqtt,
+     *     MqttClient $mqtt,
      *     bool $isAutoReconnect
      * ) use ($logger) {
      *     if ($isAutoReconnect) {

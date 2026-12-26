@@ -7,8 +7,8 @@ namespace PhpMqtt\Client\Runtime;
 use DateTime;
 use DateTimeZone;
 use PhpMqtt\Client\ConnectionSettings;
-use PhpMqtt\Client\Contracts\Client;
 use PhpMqtt\Client\Contracts\Clock;
+use PhpMqtt\Client\Contracts\MqttClient;
 use PhpMqtt\Client\Contracts\Transport;
 use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
@@ -33,7 +33,7 @@ class ClientRuntime
     public const SOCKET_READ_BUFFER_SIZE = 8192;
 
     private ?ConnectionSettings $settings     = null;
-    private ?Client $client                   = null;
+    private ?MqttClient $client               = null;
     private string $buffer                    = '';
     private bool $connected                   = false;
     private bool $interrupted                 = false;
@@ -88,7 +88,7 @@ class ClientRuntime
     /**
      * Sets the client instance used for hook invocation.
      */
-    public function setClient(Client $client): void
+    public function setClient(MqttClient $client): void
     {
         $this->client = $client;
     }
@@ -96,7 +96,7 @@ class ClientRuntime
     /**
      * Returns the client instance used for hook invocation, if configured.
      */
-    public function getClient(): ?Client
+    public function getClient(): ?MqttClient
     {
         return $this->client;
     }
@@ -633,7 +633,7 @@ class ClientRuntime
      * Runs all registered loop event handlers with the given parameters.
      * Each event handler is executed in a try-catch block to avoid spilling exceptions.
      */
-    public function runLoopEventHandlers(Client $client, float $elapsedTime): void
+    public function runLoopEventHandlers(MqttClient $client, float $elapsedTime): void
     {
         foreach ($this->loopEventHandlers as $handler) {
             try {
@@ -669,7 +669,7 @@ class ClientRuntime
      * Each event handler is executed in a try-catch block to avoid spilling exceptions.
      */
     public function runPublishEventHandlers(
-        Client $client,
+        MqttClient $client,
         string $topic,
         string $message,
         ?int $messageId,
@@ -717,7 +717,7 @@ class ClientRuntime
      * argument. Existing handlers declaring five parameters keep working unchanged.
      */
     public function runMessageReceivedEventHandlers(
-        Client $client,
+        MqttClient $client,
         string $topic,
         string $message,
         int $qualityOfService,
@@ -765,7 +765,7 @@ class ClientRuntime
      * Runs all registered connected event handlers.
      * Each event handler is executed in a try-catch block to avoid spilling exceptions.
      */
-    public function runConnectedEventHandlers(Client $client, bool $isAutoReconnect): void
+    public function runConnectedEventHandlers(MqttClient $client, bool $isAutoReconnect): void
     {
         foreach ($this->connectedEventHandlers as $handler) {
             try {
@@ -800,7 +800,7 @@ class ClientRuntime
      * Runs all registered server disconnect event handlers.
      * Each event handler is executed in a try-catch block to avoid spilling exceptions.
      */
-    public function runServerDisconnectEventHandlers(Client $client, ServerDisconnect $disconnect): void
+    public function runServerDisconnectEventHandlers(MqttClient $client, ServerDisconnect $disconnect): void
     {
         foreach ($this->serverDisconnectEventHandlers as $handler) {
             try {

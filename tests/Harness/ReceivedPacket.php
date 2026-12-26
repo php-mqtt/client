@@ -25,12 +25,4 @@ final class ReceivedPacket
         public readonly array $decoded,
     ) {
     }
-
-    /**
-     * Determines whether the packet has the given MQTT control packet type.
-     */
-    public function is(int $type): bool
-    {
-        return $this->type === $type;
-    }
 }

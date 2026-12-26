@@ -29,14 +29,6 @@ class UnsubscribeRequest extends PendingMessage
     }
 
     /**
-     * Returns the options of this unsubscribe request.
-     */
-    public function getOptions(): UnsubscribeOptions
-    {
-        return $this->options;
-    }
-
-    /**
      * Returns the topic filters in this request.
      *
      * @return string[]

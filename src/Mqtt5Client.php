@@ -8,8 +8,8 @@ use PhpMqtt\Client\Concerns\GeneratesRandomClientIds;
 use PhpMqtt\Client\Concerns\OffersHooks;
 use PhpMqtt\Client\Concerns\ValidatesConfiguration;
 use PhpMqtt\Client\Concerns\ValidatesMqtt5Options;
-use PhpMqtt\Client\Contracts\Client as ClientContract;
 use PhpMqtt\Client\Contracts\Clock;
+use PhpMqtt\Client\Contracts\MqttClient;
 use PhpMqtt\Client\Contracts\Repository;
 use PhpMqtt\Client\Contracts\Transport;
 use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
@@ -17,7 +17,6 @@ use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Exceptions\EnhancedAuthenticationException;
-use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\MqttClientException;
 use PhpMqtt\Client\Exceptions\NotImplementedException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
@@ -47,7 +46,7 @@ use Psr\Log\LoggerInterface;
  *
  * @package PhpMqtt\Client
  */
-class Mqtt5Client implements ClientContract
+class Mqtt5Client implements MqttClient
 {
     use GeneratesRandomClientIds;
     use OffersHooks;

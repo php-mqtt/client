@@ -166,14 +166,6 @@ final class BrokerConnection
     }
 
     /**
-     * Determines whether the socket is currently open.
-     */
-    public function isOpen(): bool
-    {
-        return $this->socket !== null;
-    }
-
-    /**
      * Closes the socket when the connection object is destroyed.
      */
     public function __destruct()

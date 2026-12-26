@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Concerns;
 
-use PhpMqtt\Client\Contracts\Client;
+use PhpMqtt\Client\Contracts\MqttClient;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 
 /**
@@ -13,7 +13,7 @@ use PhpMqtt\Client\Runtime\ClientRuntime;
  * The hook registry and invocation live in the shared {@see ClientRuntime},
  * while this trait exposes the fluent public hook API on clients.
  *
- * @mixin Client
+ * @mixin MqttClient
  * @package PhpMqtt\Client\Concerns
  */
 trait OffersHooks

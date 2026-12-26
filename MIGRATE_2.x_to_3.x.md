@@ -1,14 +1,15 @@
 # Migrating from `php-mqtt/client` 2.x to 3.x
 
-The MQTT 3 client class has been renamed from `MqttClient` to `Mqtt3Client`, and the shared client
-contract is now `PhpMqtt\Client\Contracts\Client`. For an existing MQTT 3 application the code migration
-is limited to these renames, the native enum changes and the QoS constant extraction below; MQTT 3 wire behavior is unchanged. The
+The MQTT 3 client class has been renamed from `MqttClient` to `Mqtt3Client`. The shared client
+contract remains `PhpMqtt\Client\Contracts\MqttClient` and is implemented by both `Mqtt3Client` and
+`Mqtt5Client`. For an existing MQTT 3 application the code migration is limited to the class rename,
+the native enum changes and the QoS constant extraction below; MQTT 3 wire behavior is unchanged. The
 package now also requires PHP 8.3 or higher.
 
 | 2.x | This release |
 | --- | --- |
 | `PhpMqtt\Client\MqttClient` | `PhpMqtt\Client\Mqtt3Client` |
-| `PhpMqtt\Client\Contracts\MqttClient` | `PhpMqtt\Client\Contracts\Client` |
+| `PhpMqtt\Client\Contracts\MqttClient` | Unchanged name; now shared by both protocol clients |
 | `MqttClient::MQTT_3_1` / `MqttClient::MQTT_3_1_1` string constants | `Mqtt3ProtocolVersion::MQTT_3_1` / `Mqtt3ProtocolVersion::MQTT_3_1_1` enum cases |
 | `MessageType::PUBLISH()` and `$type->equals(...)` | `MessageType::PUBLISH` and `$type === ...` |
 | `myclabs/php-enum` dependency | Removed; enums are native PHP enums (this release requires PHP 8.3+) |
@@ -44,12 +45,12 @@ if ($message->getType() === MessageType::PUBLISH) {
 - The `Mqtt3Client` constructor keeps the same parameter order as the old `MqttClient`: host, port,
   client id, protocol version enum, repository, logger, and then the optional `Transport` and `Clock`
   test seams. Only the protocol version type changed (string constants became the enum).
-- Type-hint `PhpMqtt\Client\Contracts\Client` where only common client operations and hooks are
+- Type-hint `PhpMqtt\Client\Contracts\MqttClient` where only common client operations and hooks are
   needed, or `Mqtt3Client` when MQTT 3 specific APIs are required.
-- No compatibility alias for the old `MqttClient` class or `Contracts\MqttClient` interface is
-  provided. Update imports and type hints before upgrading.
+- No compatibility alias for the old `MqttClient` class is provided. `Contracts\MqttClient` keeps its
+  name as the shared contract. Update imports and type hints before upgrading.
 - Custom `Repository` implementations must add `getSubscriptions(): array` (used to restore local
-  subscriptions after a session loss); custom `Contracts\Client` implementations must match the current
+  subscriptions after a session loss); custom `Contracts\MqttClient` implementations must match the current
   interface, including the server-disconnect hook methods. See `CHANGELOG.md` for the full list.
 - The QoS level constants moved from `MqttClient`, `Mqtt3Client`, `Mqtt5Client` and `BaseMessageProcessor` to the shared
   `PhpMqtt\Client\QualityOfService` class (`AT_MOST_ONCE`, `AT_LEAST_ONCE`, `EXACTLY_ONCE`).

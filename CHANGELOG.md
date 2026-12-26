@@ -17,9 +17,9 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
   identifiers, typed inbound `MessageContext` delivery, flow control, packet-size limits, topic aliases,
   message expiry, wills and will delay, enhanced authentication and re-authentication, client/server
   DISCONNECT handling, and session recovery on reconnect.
-- Renamed `PhpMqtt\Client\MqttClient` to `PhpMqtt\Client\Mqtt3Client` and replaced
-  `PhpMqtt\Client\Contracts\MqttClient` with `PhpMqtt\Client\Contracts\Client`. MQTT 3 wire behavior is
-  unchanged.
+- Renamed `PhpMqtt\Client\MqttClient` to `PhpMqtt\Client\Mqtt3Client`. Both `Mqtt3Client` and
+  `Mqtt5Client` implement the shared `PhpMqtt\Client\Contracts\MqttClient` contract. MQTT 3 wire
+  behavior is unchanged.
 - MQTT 3 and MQTT 5 are separate protocol families with distinct `Mqtt3ProtocolVersion` and
   `Mqtt5ProtocolVersion` enums and separate client classes. Both share protocol-neutral transport,
   runtime, hook and reconnect infrastructure.
@@ -31,8 +31,9 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 
 - The public `\PhpMqtt\Client\MqttClient` class has been renamed to `\PhpMqtt\Client\Mqtt3Client`.
   No compatibility alias is provided.
-- The shared contract `\PhpMqtt\Client\Contracts\MqttClient` has been replaced by
-  `\PhpMqtt\Client\Contracts\Client`.
+- The shared contract `\PhpMqtt\Client\Contracts\MqttClient` keeps its name and is now implemented by
+  both protocol clients, but adds connected event handler methods and changes fluent hook return types
+  to `static`. Custom implementations must be updated accordingly.
 - The MQTT 3 protocol version is now passed as the native `\PhpMqtt\Client\Mqtt3ProtocolVersion` enum
   (`MQTT_3_1` or `MQTT_3_1_1`) instead of the string constants `MqttClient::MQTT_3_1` /
   `MqttClient::MQTT_3_1_1`. Passing strings is no longer supported and results in a `TypeError`.
@@ -56,7 +57,7 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 
 #### MQTT 5 public API
 
-- Added `Mqtt5Client` implementing `Contracts\Client` together with the distinct
+- Added `Mqtt5Client` implementing `Contracts\MqttClient` together with the distinct
   `Mqtt5ProtocolVersion` enum (`MQTT_5_0`). MQTT 3 and MQTT 5 keep separate version enums.
 - Added immutable, typed MQTT 5 value objects and options: `PublishOptions`, `PublishProperties`,
   `SubscribeOptions`, `SubscriptionOptions`, `UnsubscribeOptions`, `Mqtt5ConnectionOptions`, `WillOptions`, `DisconnectOptions`,
@@ -192,10 +193,10 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 
 ### Upgrade and migration notes
 
-- MQTT 3 applications: rename `MqttClient` to `Mqtt3Client`, replace `Contracts\MqttClient` with
-  `Contracts\Client`, pass `Mqtt3ProtocolVersion` enum cases instead of string constants, and replace
-  `MessageType` method calls with enum cases/strict comparisons, and replace `QOS_*` constants with
-  `QualityOfService` constants. See [MIGRATE_2.x_to_3.x.md](MIGRATE_2.x_to_3.x.md).
+- MQTT 3 applications: rename `MqttClient` to `Mqtt3Client`, pass `Mqtt3ProtocolVersion` enum cases
+  instead of string constants, replace `MessageType` method calls with enum cases/strict comparisons,
+  and replace `QOS_*` constants with `QualityOfService` constants. `Contracts\MqttClient` keeps its
+  name and is the shared MQTT 3 / MQTT 5 contract. See [MIGRATE_2.x_to_3.x.md](MIGRATE_2.x_to_3.x.md).
 - MQTT 5 applications: create an `Mqtt5Client` and pass `Mqtt5ConnectionOptions` through
   `ConnectionSettings::setMqtt5Options()`. When running both protocol families, use separate client
   instances and separate repositories; never share a repository between clients.
@@ -205,9 +206,9 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 
 ### Release and versioning guidance
 
-- Target `v3.0.0`. The latest 2.x release is `2.4.0`; the class/contract renames, enum changes, native
-  `MessageType` enum and PHP 8.3 minimum are breaking changes and require a major version. Do not publish
-  this as a 2.x minor or patch release.
+- Target `v3.0.0`. The latest 2.x release is `2.4.0`; the class rename, interface updates, enum
+  changes, native `MessageType` enum and PHP 8.3 minimum are breaking changes and require a major
+  version. Do not publish this as a 2.x minor or patch release.
 - Before tagging, require PHPCS and the `Unit`, `Feature` and `Mqtt5Feature` suites to pass in CI (PHP
   8.3–8.6, Mosquitto 1.6 and 2.1). On release, rename this section to `v3.0.0` with the release date, merge
   the `feature/mqtt-5` pull request into `master`, and tag `v3.0.0`. If early feedback is wanted, publish a

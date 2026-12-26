@@ -34,7 +34,6 @@ use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\PublishProperties;
 use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\ReceivedMessage;
-use PhpMqtt\Client\RetainHandling;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;

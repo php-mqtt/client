@@ -7,7 +7,6 @@ namespace Tests\Fakes;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\Transport;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
-use PhpMqtt\Client\Exceptions\DataTransferException;
 
 /**
  * An in-memory transport double for deterministic client and runtime tests.
@@ -28,14 +27,6 @@ class FakeTransport implements Transport
     public array $connectAttempts = [];
 
     public int $failConnectAttempts = 0;
-
-    /** @var DataTransferException[] */
-    public array $writeExceptions = [];
-
-    /** @var DataTransferException[] */
-    public array $readExceptions = [];
-
-    public bool $closeOnWriteFailure = false;
 
     public ?bool $readiness = null;
 
@@ -60,16 +51,6 @@ class FakeTransport implements Transport
 
     public function write(string $data, ?int $length = null): int
     {
-        if ($this->writeExceptions !== []) {
-            $exception = array_shift($this->writeExceptions);
-
-            if ($this->closeOnWriteFailure) {
-                $this->connected = false;
-            }
-
-            throw $exception;
-        }
-
         $length = min($length ?? strlen($data), strlen($data));
         $this->written[] = substr($data, 0, $length);
 
@@ -78,10 +59,6 @@ class FakeTransport implements Transport
 
     public function read(int $limit = 8192, bool $withoutBlocking = false, ?float $timeout = null): string
     {
-        if ($this->readExceptions !== []) {
-            throw array_shift($this->readExceptions);
-        }
-
         if ($this->reads !== []) {
             return substr(array_shift($this->reads), 0, $limit);
         }
@@ -107,15 +84,5 @@ class FakeTransport implements Transport
     public function isConnected(): bool
     {
         return $this->connected;
-    }
-
-    public function queueWriteException(DataTransferException $exception): void
-    {
-        $this->writeExceptions[] = $exception;
-    }
-
-    public function queueReadException(DataTransferException $exception): void
-    {
-        $this->readExceptions[] = $exception;
     }
 }

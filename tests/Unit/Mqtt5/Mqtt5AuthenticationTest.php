@@ -12,7 +12,6 @@ use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\ReasonCode;
-use PhpMqtt\Client\UserProperty;
 use PhpMqtt\Client\WillOptions;
 use PHPUnit\Framework\TestCase;
 use Tests\Fakes\FakeClock;

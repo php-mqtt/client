@@ -189,12 +189,4 @@ final class FakePeerTransport implements Transport
     {
         $this->maxReadSize = $size;
     }
-
-    /**
-     * Returns the number of response bytes waiting to be read by the client.
-     */
-    public function outboundBytesAvailable(): int
-    {
-        return $this->peer->outboundLength();
-    }
 }

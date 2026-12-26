@@ -645,44 +645,6 @@ final class Mqtt5Wire // NOSONAR
     }
 
     /**
-     * Decodes any supported MQTT 5 packet into a structured array.
-     *
-     * @return array<string, mixed>
-     */
-    public static function decodePacket(string $raw): array
-    {
-        $packet = self::parsePacket($raw);
-
-        switch ($packet['type']) {
-            case self::CONNECT:
-                return self::decodeConnect($raw);
-            case self::CONNACK:
-                return self::decodeConnack($raw);
-            case self::PUBLISH:
-                return self::decodePublish($raw);
-            case self::PUBACK:
-            case self::PUBREC:
-            case self::PUBREL:
-            case self::PUBCOMP:
-                return self::decodeAck($raw);
-            case self::SUBSCRIBE:
-                return self::decodeSubscribe($raw);
-            case self::SUBACK:
-                return self::decodeSuback($raw);
-            case self::UNSUBSCRIBE:
-                return self::decodeUnsubscribe($raw);
-            case self::UNSUBACK:
-                return self::decodeUnsuback($raw);
-            case self::DISCONNECT:
-                return self::decodeDisconnect($raw);
-            case self::AUTH:
-                return self::decodeAuth($raw);
-            default:
-                return ['type' => $packet['type'], 'flags' => $packet['flags']];
-        }
-    }
-
-    /**
      * Decodes a CONNECT packet.
      *
      * @return array<string, mixed>

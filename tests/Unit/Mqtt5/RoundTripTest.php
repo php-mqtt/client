@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
-use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\PayloadFormatIndicator;
 use PhpMqtt\Client\Protocol\Mqtt5\AuthPacket;
 use PhpMqtt\Client\Protocol\Mqtt5\ConnAckPacket;
