@@ -33,7 +33,6 @@ class ConnectionHandshakeTest extends TestCase
         $this->assertSame(ConnectionHandshakeState::COMPLETED, $handshake->getState());
         $this->assertTrue($handshake->getState()->isTerminal());
         $this->assertSame($connAck, $handshake->getConnAck());
-        $this->assertNull($handshake->getDisconnect());
         $this->assertSame(0, $handshake->getAuthPacketCount());
     }
 

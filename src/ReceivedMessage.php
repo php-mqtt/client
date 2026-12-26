@@ -25,7 +25,7 @@ final class ReceivedMessage
     public function __construct(
         public readonly string $topic,
         public readonly string $payload,
-        public readonly int $qualityOfService = 0,
+        public readonly int $qualityOfService = QualityOfService::AT_MOST_ONCE,
         public readonly bool $duplicate = false,
         public readonly bool $retain = false,
         public readonly ?int $packetId = null,
@@ -33,14 +33,14 @@ final class ReceivedMessage
     )
     {
         self::validateTopicName('topic', $this->topic);
-        self::validateRange('quality of service', $this->qualityOfService, 0, 2);
+        self::validateRange('quality of service', $this->qualityOfService, QualityOfService::AT_MOST_ONCE, QualityOfService::EXACTLY_ONCE);
         self::validatePacketIdentifier($this->packetId);
 
-        if ($this->qualityOfService === 0 && $this->packetId !== null) {
+        if ($this->qualityOfService === QualityOfService::AT_MOST_ONCE && $this->packetId !== null) {
             throw new \InvalidArgumentException('A QoS 0 message cannot have a packet identifier.');
         }
 
-        if ($this->qualityOfService === 0 && $this->duplicate) {
+        if ($this->qualityOfService === QualityOfService::AT_MOST_ONCE && $this->duplicate) {
             throw new \InvalidArgumentException('A QoS 0 message cannot have the duplicate flag set.');
         }
     }

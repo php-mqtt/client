@@ -26,7 +26,7 @@ class ConnectionSettings
     private int $delayBetweenReconnectAttempts         = 0;
     private ?string $lastWillTopic                     = null;
     private ?string $lastWillMessage                   = null;
-    private int $lastWillQualityOfService              = 0;
+    private int $lastWillQualityOfService              = QualityOfService::AT_MOST_ONCE;
     private bool $lastWillRetain                       = false;
     private bool $useTls                               = false;
     private bool $tlsVerifyPeer                        = true;

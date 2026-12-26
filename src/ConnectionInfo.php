@@ -30,7 +30,7 @@ final class ConnectionInfo
         public readonly ?int $serverKeepAlive = null,
         public readonly int $receiveMaximum = 65535,
         public readonly int $maximumPacketSize = 268_435_455,
-        public readonly int $maximumQos = 2,
+        public readonly int $maximumQos = QualityOfService::EXACTLY_ONCE,
         public readonly bool $retainAvailable = true,
         public readonly int $topicAliasMaximum = 0,
         public readonly bool $wildcardSubscriptionAvailable = true,
@@ -55,7 +55,7 @@ final class ConnectionInfo
 
         self::validateRange('receive maximum', $this->receiveMaximum, 1, 65535);
         self::validateRange('maximum packet size', $this->maximumPacketSize, 1, 4_294_967_295);
-        self::validateRange('maximum QoS', $this->maximumQos, 0, 2);
+        self::validateRange('maximum QoS', $this->maximumQos, QualityOfService::AT_MOST_ONCE, QualityOfService::EXACTLY_ONCE);
         self::validateRange('topic alias maximum', $this->topicAliasMaximum, 0, 65535);
 
         if ($this->sessionExpiryInterval !== null) {

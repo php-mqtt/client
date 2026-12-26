@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Unit\Mqtt5;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
@@ -676,6 +677,31 @@ class Mqtt5RegressionTest extends TestCase
             [$second->packetIdentifier, $first->packetIdentifier],
             array_map(static fn ($packet): int => $packet->decoded['packetId'], $pubrels)
         );
+    }
+
+    public function testServerDisconnectBeforeConnackFailsWithServerDisconnect(): void
+    {
+        $peer              = new ScriptedPeer();
+        $peer->autoConnack = false;
+        $peer->on(Mqtt5Wire::CONNECT, static function ($packet, ScriptedPeer $peer): bool {
+            $peer->sendDisconnect(ReasonCode::SERVER_SHUTTING_DOWN->value, ['reasonString' => 'maintenance']);
+            return false;
+        });
+
+        $client = $this->createClient($peer);
+
+        try {
+            $client->connect();
+            $this->fail('Expected a connection failure for a pre-CONNACK server DISCONNECT.');
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertStringContainsString('SERVER_SHUTTING_DOWN', $exception->getMessage());
+        }
+
+        $disconnect = $client->getLastServerDisconnect();
+
+        $this->assertNotNull($disconnect);
+        $this->assertSame(ReasonCode::SERVER_SHUTTING_DOWN, $disconnect->reasonCode);
+        $this->assertSame('maintenance', $disconnect->reasonString);
     }
 
     private function createClient(

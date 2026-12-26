@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\MessageProcessors;
 
+use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\MessageProcessor;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
@@ -158,7 +159,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             $this->logger->debug('Using the [will] flag for the connection.');
             $flags += 1 << 2;
 
-            if ($connectionSettings->getLastWillQualityOfService() > self::QOS_AT_MOST_ONCE) {
+            if ($connectionSettings->getLastWillQualityOfService() > QualityOfService::AT_MOST_ONCE) {
                 $this->logger->debug('Using last will QoS level [{qos}] for the connection.', [
                     'qos' => $connectionSettings->getLastWillQualityOfService(),
                 ]);
@@ -349,10 +350,10 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         if ($retain) {
             $command += 1 << 0;
         }
-        if ($qualityOfService > self::QOS_AT_MOST_ONCE) {
+        if ($qualityOfService > QualityOfService::AT_MOST_ONCE) {
             $command += $qualityOfService << 1;
         }
-        if ($qualityOfService > self::QOS_AT_MOST_ONCE && $isDuplicate) {
+        if ($qualityOfService > QualityOfService::AT_MOST_ONCE && $isDuplicate) {
             $command += 1 << 3;
         }
 
@@ -399,7 +400,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     public function parseAndValidateMessage(string $message): ?Message
     {
-        $qualityOfService = 0;
+        $qualityOfService = QualityOfService::AT_MOST_ONCE;
         $retained         = false;
         $data             = '';
         $result           = $this->tryDecodeMessage($message, $command, $qualityOfService, $retained, $data);
@@ -535,7 +536,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         $message = new Message(MessageType::PUBLISH, $qualityOfServiceLevel, $retained);
 
-        if ($qualityOfServiceLevel > self::QOS_AT_MOST_ONCE) {
+        if ($qualityOfServiceLevel > QualityOfService::AT_MOST_ONCE) {
             if (strlen($content) < 2) {
                 $this->logger->error('Received a message with QoS level [{qos}] without message identifier. Waiting for retransmission.', [
                     'qos' => $qualityOfServiceLevel,

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Contracts;
 
+use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
@@ -61,7 +62,7 @@ interface Client
      * @throws RepositoryException
      * @throws \InvalidArgumentException If the QoS level is outside the range 0 to 2.
      */
-    public function publish(string $topic, string $message, int $qualityOfService = 0, bool $retain = false): void;
+    public function publish(string $topic, string $message, int $qualityOfService = QualityOfService::AT_MOST_ONCE, bool $retain = false): void;
 
     /**
      * Subscribe to the given topic with the given quality of service.
@@ -94,7 +95,7 @@ interface Client
      * @throws RepositoryException
      * @throws \InvalidArgumentException If the QoS level is outside the range 0 to 2.
      */
-    public function subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = 0): void;
+    public function subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = QualityOfService::AT_MOST_ONCE): void;
 
     /**
      * Unsubscribe from the given topic.

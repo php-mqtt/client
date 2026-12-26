@@ -43,9 +43,6 @@ class Mqtt3Client implements ClientContract
     use OffersHooks;
     use ValidatesConfiguration;
 
-    public const QOS_AT_MOST_ONCE        = 0;
-    public const QOS_AT_LEAST_ONCE       = 1;
-    public const QOS_EXACTLY_ONCE        = 2;
     public const SOCKET_READ_BUFFER_SIZE = ClientRuntime::SOCKET_READ_BUFFER_SIZE;
 
     private string $clientId;
@@ -351,21 +348,27 @@ class Mqtt3Client implements ClientContract
     /**
      * {@inheritDoc}
      */
-    public function publish(string $topic, string $message, int $qualityOfService = 0, bool $retain = false): void
+    public function publish(string $topic, string $message, int $qualityOfService = QualityOfService::AT_MOST_ONCE, bool $retain = false): void
     {
         $this->ensureConnected();
         $this->validateQualityOfService($qualityOfService);
 
         $messageId = null;
 
-        if ($qualityOfService > self::QOS_AT_MOST_ONCE) {
+        if ($qualityOfService > QualityOfService::AT_MOST_ONCE) {
             $messageId = $this->repository->newMessageId();
 
             $pendingMessage = new PublishedMessage($messageId, $topic, $message, $qualityOfService, $retain);
             $this->repository->addPendingOutgoingMessage($pendingMessage);
         }
 
-        $this->publishMessage($topic, $message, $qualityOfService, $retain, $messageId);
+        $this->publishMessage(
+            topic: $topic,
+            message: $message,
+            qualityOfService: $qualityOfService,
+            retain: $retain,
+            messageId: $messageId
+        );
     }
 
     /**
@@ -413,7 +416,7 @@ class Mqtt3Client implements ClientContract
     /**
      * {@inheritDoc}
      */
-    public function subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = self::QOS_AT_MOST_ONCE): void
+    public function subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = QualityOfService::AT_MOST_ONCE): void
     {
         $this->ensureConnected();
         $this->validateQualityOfService($qualityOfService);
@@ -587,14 +590,14 @@ class Mqtt3Client implements ClientContract
     {
         // PUBLISH (incoming)
         if ($message->getType() === MessageType::PUBLISH) {
-            if ($message->getQualityOfService() === self::QOS_EXACTLY_ONCE) {
+            if ($message->getQualityOfService() === QualityOfService::EXACTLY_ONCE) {
                 // QoS 2, part 1.
                 try {
                     $pendingMessage = new PublishedMessage(
                         $message->getMessageId(),
                         $message->getTopic(),
                         $message->getContent(),
-                        2,
+                        QualityOfService::EXACTLY_ONCE,
                         $message->getRetained()
                     );
                     $this->repository->addPendingIncomingMessage($pendingMessage);
@@ -615,7 +618,7 @@ class Mqtt3Client implements ClientContract
             // For QoS 0 and QoS 1 we can deliver right away.
             $this->deliverPublishedMessage($message->getTopic(), $message->getContent(), $message->getQualityOfService(), $message->getRetained());
 
-            if ($message->getQualityOfService() === self::QOS_AT_LEAST_ONCE) {
+            if ($message->getQualityOfService() === QualityOfService::AT_LEAST_ONCE) {
                 // Acknowledge only after all matching callbacks and hooks had the chance to process the message.
                 $this->sendPublishAcknowledgement($message->getMessageId());
             }
@@ -869,12 +872,12 @@ class Mqtt3Client implements ClientContract
                 ]);
 
                 $this->publishMessage(
-                    $pendingMessage->getTopicName(),
-                    $pendingMessage->getMessage(),
-                    $pendingMessage->getQualityOfServiceLevel(),
-                    $pendingMessage->wantsToBeRetained(),
-                    $pendingMessage->getMessageId(),
-                    true
+                    topic: $pendingMessage->getTopicName(),
+                    message: $pendingMessage->getMessage(),
+                    qualityOfService: $pendingMessage->getQualityOfServiceLevel(),
+                    retain: $pendingMessage->wantsToBeRetained(),
+                    messageId: $pendingMessage->getMessageId(),
+                    isDuplicate: true
                 );
             } elseif ($pendingMessage instanceof SubscribeRequest) {
                 $this->logger->debug('Re-sending pending subscribe request to the broker.', [

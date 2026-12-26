@@ -26,7 +26,7 @@ final class WillOptions
     public function __construct(
         public readonly string $topic,
         public readonly string $payload,
-        public readonly int $qualityOfService = 0,
+        public readonly int $qualityOfService = QualityOfService::AT_MOST_ONCE,
         public readonly bool $retain = false,
         public readonly int $willDelayInterval = 0,
         public readonly ?PayloadFormatIndicator $payloadFormatIndicator = null,
@@ -38,7 +38,7 @@ final class WillOptions
     )
     {
         self::validateTopicName('will topic', $this->topic);
-        self::validateRange('will quality of service', $this->qualityOfService, 0, 2);
+        self::validateRange('will quality of service', $this->qualityOfService, QualityOfService::AT_MOST_ONCE, QualityOfService::EXACTLY_ONCE);
         self::validateRange('will delay interval', $this->willDelayInterval, 0, 4_294_967_295);
 
         if ($this->messageExpiryInterval !== null) {

@@ -28,7 +28,7 @@ class Message
      */
     public function __construct(
         private MessageType $type,
-        private int $qualityOfService = 0,
+        private int $qualityOfService = QualityOfService::AT_MOST_ONCE,
         private bool $retained = false,
     )
     {

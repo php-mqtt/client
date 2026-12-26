@@ -6,6 +6,8 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use PhpMqtt\Client\QualityOfService;
+
 use PhpMqtt\Client\Mqtt3Client;
 use Tests\TestCase;
 
@@ -30,9 +32,9 @@ class ClientUtilsTest extends TestCase
         $sentBytesBeforePublish     = $client->getSentBytes();
         $receivedBytesBeforePublish = $client->getReceivedBytes();
 
-        $client->publish('foo/bar', 'baz-01', Mqtt3Client::QOS_AT_MOST_ONCE);
-        $client->publish('foo/bar', 'baz-02', Mqtt3Client::QOS_AT_LEAST_ONCE);
-        $client->publish('foo/bar', 'baz-03', Mqtt3Client::QOS_EXACTLY_ONCE);
+        $client->publish('foo/bar', 'baz-01', QualityOfService::AT_MOST_ONCE);
+        $client->publish('foo/bar', 'baz-02', QualityOfService::AT_LEAST_ONCE);
+        $client->publish('foo/bar', 'baz-03', QualityOfService::EXACTLY_ONCE);
 
         $this->assertGreaterThan($sentBytesBeforePublish, $client->getSentBytes());
         $this->assertSame($receivedBytesBeforePublish, $client->getReceivedBytes());

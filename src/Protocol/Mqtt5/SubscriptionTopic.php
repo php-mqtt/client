@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Protocol\Mqtt5;
 
+use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\RetainHandling;
 
 /**
@@ -19,7 +20,7 @@ final class SubscriptionTopic
      */
     public function __construct(
         public readonly string $topicFilter,
-        public readonly int $qualityOfService = 0,
+        public readonly int $qualityOfService = QualityOfService::AT_MOST_ONCE,
         public readonly bool $noLocal = false,
         public readonly bool $retainAsPublished = false,
         public readonly RetainHandling $retainHandling = RetainHandling::SEND_ALWAYS,

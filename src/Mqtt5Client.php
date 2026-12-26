@@ -54,11 +54,6 @@ class Mqtt5Client implements ClientContract
     use ValidatesConfiguration;
     use ValidatesMqtt5Options;
 
-    public const QOS_AT_MOST_ONCE        = 0;
-    public const QOS_AT_LEAST_ONCE       = 1;
-    public const QOS_EXACTLY_ONCE        = 2;
-    public const SOCKET_READ_BUFFER_SIZE = ClientRuntime::SOCKET_READ_BUFFER_SIZE;
-
     private string $clientId;
     private Mqtt5ProtocolVersion $protocol;
     private Repository $repository;
@@ -161,7 +156,7 @@ class Mqtt5Client implements ClientContract
 
         if ($options === null) {
             // Only map the legacy clean session flag when no explicit MQTT 5 options were provided.
-            $options = new Mqtt5ConnectionOptions($useCleanSession);
+            $options = new Mqtt5ConnectionOptions(cleanStart: $useCleanSession);
         }
 
         $settings = $settings->setMqtt5Options($options);
@@ -336,13 +331,13 @@ class Mqtt5Client implements ClientContract
     /**
      * {@inheritDoc}
      */
-    public function publish(string $topic, string $message, int $qualityOfService = 0, bool $retain = false): void
+    public function publish(string $topic, string $message, int $qualityOfService = QualityOfService::AT_MOST_ONCE, bool $retain = false): void
     {
         $this->publishWithOptions(
-            $topic,
-            $message,
-            $qualityOfService,
-            $retain,
+            topic: $topic,
+            message: $message,
+            qualityOfService: $qualityOfService,
+            retain: $retain,
             onAcknowledged: function (AcknowledgementResult $result) use ($topic): void {
                 if ($result->isError()) {
                     $this->logger->warning(
@@ -366,7 +361,7 @@ class Mqtt5Client implements ClientContract
     public function publishWithOptions(
         string $topic,
         string $message,
-        int $qualityOfService = 0,
+        int $qualityOfService = QualityOfService::AT_MOST_ONCE,
         bool $retain = false,
         ?PublishOptions $options = null,
         ?callable $onAcknowledged = null,
@@ -376,7 +371,7 @@ class Mqtt5Client implements ClientContract
         if ($topic !== '') {
             self::validateTopicName('topic', $topic);
         }
-        self::validateRange('quality of service', $qualityOfService, 0, 2);
+        self::validateRange('quality of service', $qualityOfService, QualityOfService::AT_MOST_ONCE, QualityOfService::EXACTLY_ONCE);
 
         if ($topic === '' && ($options === null || $options->topicAlias === null)) {
             throw new ProtocolViolationException('An empty topic name requires a topic alias');
@@ -402,9 +397,13 @@ class Mqtt5Client implements ClientContract
     /**
      * {@inheritDoc}
      */
-    public function subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = self::QOS_AT_MOST_ONCE): void
+    public function subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = QualityOfService::AT_MOST_ONCE): void
     {
-        $options = SubscribeOptions::single(new SubscriptionOptions($topicFilter, $qualityOfService, callback: $callback));
+        $options = SubscribeOptions::single(new SubscriptionOptions(
+            topicFilter: $topicFilter,
+            qualityOfService: $qualityOfService,
+            callback: $callback
+        ));
 
         $this->subscribeWithOptions(
             $options,

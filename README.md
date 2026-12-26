@@ -14,7 +14,9 @@
 by [Marvin Mall](https://github.com/namoshek).
 It allows you to connect to an MQTT broker where you can publish messages and subscribe to topics.
 The package provides two protocol-specific clients: `Mqtt3Client` for MQTT 3.1 and 3.1.1 and
-`Mqtt5Client` for MQTT 5.0. Both support all QoS levels ([with limitations](#limitations)).
+`Mqtt5Client` for MQTT 5.0. Both support all QoS levels ([with limitations](#limitations)). QoS levels are
+available as `PhpMqtt\Client\QualityOfService` constants (`AT_MOST_ONCE`, `AT_LEAST_ONCE`,
+`EXACTLY_ONCE`).
 
 ## Installation
 
@@ -42,62 +44,12 @@ where a version enum is expected throws a `TypeError`.
 You choose the client class that matches the protocol your broker connection must speak. The clients
 do not negotiate or fall back between MQTT 3 and MQTT 5 automatically.
 
-## Migrating from `MqttClient` (2.x) to `Mqtt3Client`
+## Upgrading from 2.x
 
-The MQTT 3 client class has been renamed from `MqttClient` to `Mqtt3Client`, and the shared client
-contract is now `PhpMqtt\Client\Contracts\Client`. For an existing MQTT 3 application the code migration
-is limited to these renames plus the native enum changes below; MQTT 3 wire behavior is unchanged. The
-package now also requires PHP 8.1 or higher.
+See [MIGRATE_2.x_to_3.x.md](MIGRATE_2.x_to_3.x.md) for the migration guide covering the `MqttClient`
+to `Mqtt3Client` rename, protocol-version enums and QoS constants, and other breaking changes.
 
-| 2.x | This release |
-| --- | --- |
-| `PhpMqtt\Client\MqttClient` | `PhpMqtt\Client\Mqtt3Client` |
-| `PhpMqtt\Client\Contracts\MqttClient` | `PhpMqtt\Client\Contracts\Client` |
-| `MqttClient::MQTT_3_1` / `MqttClient::MQTT_3_1_1` string constants | `Mqtt3ProtocolVersion::MQTT_3_1` / `Mqtt3ProtocolVersion::MQTT_3_1_1` enum cases |
-| `MessageType::PUBLISH()` and `$type->equals(...)` | `MessageType::PUBLISH` and `$type === ...` |
-| `myclabs/php-enum` dependency | Removed; enums are native PHP enums (PHP 8.1+) |
-
-Before:
-
-```php
-use PhpMqtt\Client\MqttClient;
-use PhpMqtt\Client\MessageType;
-
-$mqtt = new MqttClient($server, $port, $clientId, MqttClient::MQTT_3_1_1);
-
-if ($message->getType()->equals(MessageType::PUBLISH())) {
-    // handle publish
-}
-```
-
-After:
-
-```php
-use PhpMqtt\Client\MessageType;
-use PhpMqtt\Client\Mqtt3Client;
-use PhpMqtt\Client\Mqtt3ProtocolVersion;
-
-$mqtt = new Mqtt3Client($server, $port, $clientId, Mqtt3ProtocolVersion::MQTT_3_1_1);
-
-if ($message->getType() === MessageType::PUBLISH) {
-    // handle publish
-}
-```
-
-- The `Mqtt3Client` constructor keeps the same parameter order as the old `MqttClient`: host, port,
-  client id, protocol version enum, repository, logger, and then the optional `Transport` and `Clock`
-  test seams. Only the protocol version type changed (string constants became the enum).
-- Type-hint `PhpMqtt\Client\Contracts\Client` where only common client operations and hooks are
-  needed, or `Mqtt3Client` when MQTT 3 specific APIs are required.
-- No compatibility alias for the old `MqttClient` class or `Contracts\MqttClient` interface is
-  provided. Update imports and type hints before upgrading.
-- Custom `Repository` implementations must add `getSubscriptions(): array` (used to restore local
-  subscriptions after a session loss); custom `Contracts\Client` implementations must match the current
-  interface, including the server-disconnect hook methods. See `CHANGELOG.md` for the full list.
-- There is no MQTT 5 packet behavior in `Mqtt3Client`. MQTT 5 is provided exclusively by the separate
-  `Mqtt5Client` described in [MQTT 5 support](#mqtt-5-support).
-
-### Using MQTT 3 and MQTT 5 side by side
+## Using MQTT 3 and MQTT 5 side by side
 
 Dual-protocol applications use separate client instances:
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Protocol\Mqtt5;
 
+use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\MessageType;
@@ -46,68 +47,96 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     public function encode(Packet $packet): string
     {
-        if ($packet instanceof ConnectPacket) {
-            return $this->frame(
-                MessageType::CONNECT,
-                0,
-                $this->encodeConnectBody($packet)
-            );
-        }
-
-        if ($packet instanceof ConnAckPacket) {
-            return $this->frame(
-                MessageType::CONNECT_ACKNOWLEDGEMENT,
-                0,
-                $this->encodeConnAckBody($packet)
-            );
-        }
-
         if ($packet instanceof PublishPacket) {
             $flags = ($packet->duplicate ? 0x08 : 0)
                 | (($packet->qualityOfService & 0x03) << 1)
                 | ($packet->retain ? 0x01 : 0);
 
-            return $this->frame(MessageType::PUBLISH, $flags, $this->encodePublishBody($packet));
+            return $this->frame(
+                type: MessageType::PUBLISH,
+                flags: $flags,
+                body: $this->encodePublishBody(packet: $packet)
+            );
         }
 
         if ($packet instanceof AcknowledgementPacket) {
             return $this->frame(
-                $packet->getType(),
-                $packet instanceof PubRelPacket ? 0x02 : 0,
-                $this->encodeAcknowledgementBody($packet)
+                type: $packet->getType(),
+                flags: $packet instanceof PubRelPacket ? 0x02 : 0,
+                body: $this->encodeAcknowledgementBody(packet: $packet)
             );
         }
 
-        if ($packet instanceof SubscribePacket) {
-            return $this->frame(MessageType::SUBSCRIBE, 0x02, $this->encodeSubscribeBody($packet));
-        }
-
-        if ($packet instanceof SubAckPacket) {
-            return $this->frame(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT, 0, $this->encodeSubAckBody($packet));
-        }
-
-        if ($packet instanceof UnsubscribePacket) {
-            return $this->frame(MessageType::UNSUBSCRIBE, 0x02, $this->encodeUnsubscribeBody($packet));
-        }
-
-        if ($packet instanceof UnsubAckPacket) {
-            return $this->frame(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT, 0, $this->encodeUnsubAckBody($packet));
-        }
-
         if ($packet instanceof PingReqPacket) {
-            return $this->frame(MessageType::PING_REQUEST, 0, '');
+            return $this->frame(type: MessageType::PING_REQUEST, flags: 0, body: '');
         }
 
         if ($packet instanceof PingRespPacket) {
-            return $this->frame(MessageType::PING_RESPONSE, 0, '');
+            return $this->frame(type: MessageType::PING_RESPONSE, flags: 0, body: '');
+        }
+
+        if ($packet instanceof SubscribePacket) {
+            return $this->frame(
+                type: MessageType::SUBSCRIBE,
+                flags: 0x02,
+                body: $this->encodeSubscribeBody(packet: $packet)
+            );
+        }
+
+        if ($packet instanceof SubAckPacket) {
+            return $this->frame(
+                type: MessageType::SUBSCRIBE_ACKNOWLEDGEMENT,
+                flags: 0,
+                body: $this->encodeSubAckBody(packet: $packet)
+            );
+        }
+
+        if ($packet instanceof UnsubscribePacket) {
+            return $this->frame(
+                type: MessageType::UNSUBSCRIBE,
+                flags: 0x02,
+                body: $this->encodeUnsubscribeBody(packet: $packet)
+            );
+        }
+
+        if ($packet instanceof UnsubAckPacket) {
+            return $this->frame(
+                type: MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT,
+                flags: 0,
+                body: $this->encodeUnsubAckBody(packet: $packet)
+            );
         }
 
         if ($packet instanceof DisconnectPacket) {
-            return $this->frame(MessageType::DISCONNECT, 0, $this->encodeDisconnectBody($packet));
+            return $this->frame(
+                type: MessageType::DISCONNECT,
+                flags: 0,
+                body: $this->encodeDisconnectBody(packet: $packet)
+            );
         }
 
         if ($packet instanceof AuthPacket) {
-            return $this->frame(MessageType::AUTH, 0, $this->encodeAuthBody($packet));
+            return $this->frame(
+                type: MessageType::AUTH,
+                flags: 0,
+                body: $this->encodeAuthBody(packet: $packet)
+            );
+        }
+
+        if ($packet instanceof ConnectPacket) {
+            return $this->frame(
+                type: MessageType::CONNECT,
+                flags: 0,
+                body: $this->encodeConnectBody(packet: $packet)
+            );
+        }
+
+        if ($packet instanceof ConnAckPacket) {
+            return $this->frame(
+                type: MessageType::CONNECT_ACKNOWLEDGEMENT,
+                flags: 0,
+                body: $this->encodeConnAckBody(packet: $packet)
+            );
         }
 
         throw new ProtocolViolationException(sprintf(
@@ -244,7 +273,7 @@ final class Mqtt5PacketCodec implements PacketCodec
             throw new InvalidMessageException('The MQTT 5 packet contains unexpected trailing bytes.');
         }
 
-        return $this->decodeBody($type, $flags, substr($packet, $headerLength, $remaining));
+        return $this->decodeBody(type: $type, flags: $flags, body: substr($packet, $headerLength, $remaining));
     }
 
     /**
@@ -253,21 +282,21 @@ final class Mqtt5PacketCodec implements PacketCodec
     private function decodeBody(MessageType $type, int $flags, string $body): Packet
     {
         return match ($type) {
-            MessageType::CONNECT                     => $this->decodeConnectBody($body),
-            MessageType::CONNECT_ACKNOWLEDGEMENT     => $this->decodeConnAckBody($body),
-            MessageType::PUBLISH                     => $this->decodePublishBody($body, $flags),
-            MessageType::PUBLISH_ACKNOWLEDGEMENT     => $this->decodeAcknowledgementBody($body, $type),
-            MessageType::PUBLISH_RECEIPT             => $this->decodeAcknowledgementBody($body, $type),
-            MessageType::PUBLISH_RELEASE             => $this->decodeAcknowledgementBody($body, $type),
-            MessageType::PUBLISH_COMPLETE            => $this->decodeAcknowledgementBody($body, $type),
-            MessageType::SUBSCRIBE                   => $this->decodeSubscribeBody($body),
-            MessageType::SUBSCRIBE_ACKNOWLEDGEMENT   => $this->decodeSubAckBody($body),
-            MessageType::UNSUBSCRIBE                 => $this->decodeUnsubscribeBody($body),
-            MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT => $this->decodeUnsubAckBody($body),
-            MessageType::PING_REQUEST                => $this->decodePingBody($body, MessageType::PING_REQUEST),
-            MessageType::PING_RESPONSE               => $this->decodePingBody($body, MessageType::PING_RESPONSE),
-            MessageType::DISCONNECT                  => $this->decodeDisconnectBody($body),
-            MessageType::AUTH                        => $this->decodeAuthBody($body),
+            MessageType::PUBLISH                     => $this->decodePublishBody(body: $body, flags: $flags),
+            MessageType::PUBLISH_ACKNOWLEDGEMENT     => $this->decodeAcknowledgementBody(body: $body, type: $type),
+            MessageType::PUBLISH_RECEIPT             => $this->decodeAcknowledgementBody(body: $body, type: $type),
+            MessageType::PUBLISH_RELEASE             => $this->decodeAcknowledgementBody(body: $body, type: $type),
+            MessageType::PUBLISH_COMPLETE            => $this->decodeAcknowledgementBody(body: $body, type: $type),
+            MessageType::PING_REQUEST                => $this->decodePingBody(body: $body, type: MessageType::PING_REQUEST),
+            MessageType::PING_RESPONSE               => $this->decodePingBody(body: $body, type: MessageType::PING_RESPONSE),
+            MessageType::SUBSCRIBE                   => $this->decodeSubscribeBody(body: $body),
+            MessageType::SUBSCRIBE_ACKNOWLEDGEMENT   => $this->decodeSubAckBody(body: $body),
+            MessageType::UNSUBSCRIBE                 => $this->decodeUnsubscribeBody(body: $body),
+            MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT => $this->decodeUnsubAckBody(body: $body),
+            MessageType::DISCONNECT                  => $this->decodeDisconnectBody(body: $body),
+            MessageType::AUTH                        => $this->decodeAuthBody(body: $body),
+            MessageType::CONNECT                     => $this->decodeConnectBody(body: $body),
+            MessageType::CONNECT_ACKNOWLEDGEMENT     => $this->decodeConnAckBody(body: $body),
         };
     }
 
@@ -276,11 +305,11 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function encodeConnectBody(ConnectPacket $packet): string
     {
-        Wire::validateUtf8String($packet->clientId, self::FIELD_CLIENT_IDENTIFIER);
-        $this->assertRange($packet->keepAlive, 0, 65_535, 'CONNECT keep alive');
+        Wire::validateUtf8String(value: $packet->clientId, field: self::FIELD_CLIENT_IDENTIFIER);
+        $this->assertRange(value: $packet->keepAlive, minimum: 0, maximum: 65_535, field: 'CONNECT keep alive');
 
         if ($packet->username !== null) {
-            Wire::validateUtf8String($packet->username, self::FIELD_USER_NAME);
+            Wire::validateUtf8String(value: $packet->username, field: self::FIELD_USER_NAME);
         }
 
         $flags = 0;
@@ -295,11 +324,16 @@ final class Mqtt5PacketCodec implements PacketCodec
 
         if ($packet->will !== null) {
             $will = $packet->will;
-            $this->assertRange($will->qualityOfService, 0, 2, 'will quality of service');
-            Wire::validateTopicName($will->topic, self::FIELD_WILL_TOPIC);
+            $this->assertRange(
+                value: $will->qualityOfService,
+                minimum: QualityOfService::AT_MOST_ONCE,
+                maximum: QualityOfService::EXACTLY_ONCE,
+                field: 'will quality of service'
+            );
+            Wire::validateTopicName(topicName: $will->topic, field: self::FIELD_WILL_TOPIC);
 
             if ($will->properties->payloadFormatIndicator === PayloadFormatIndicator::UTF8) {
-                Wire::validateUtf8Payload($will->payload, self::FIELD_WILL_PAYLOAD);
+                Wire::validateUtf8Payload(value: $will->payload, field: self::FIELD_WILL_PAYLOAD);
             }
 
             if ($will->retain) {
@@ -313,25 +347,25 @@ final class Mqtt5PacketCodec implements PacketCodec
             $flags |= 0x02;
         }
 
-        $body = Wire::encodeUtf8String('MQTT', 'protocol name')
+        $body = Wire::encodeUtf8String(value: 'MQTT', field: 'protocol name')
             . chr(0x05)
             . chr($flags)
-            . Wire::encodeTwoByteInteger($packet->keepAlive)
+            . Wire::encodeTwoByteInteger(value: $packet->keepAlive)
             . $this->encodeConnectProperties($packet->properties)
-            . Wire::encodeUtf8String($packet->clientId, self::FIELD_CLIENT_IDENTIFIER);
+            . Wire::encodeUtf8String(value: $packet->clientId, field: self::FIELD_CLIENT_IDENTIFIER);
 
         if ($packet->will !== null) {
             $body .= $this->encodeWillProperties($packet->will->properties)
-                . Wire::encodeUtf8String($packet->will->topic, self::FIELD_WILL_TOPIC)
-                . Wire::encodeBinaryData($packet->will->payload, self::FIELD_WILL_PAYLOAD);
+                . Wire::encodeUtf8String(value: $packet->will->topic, field: self::FIELD_WILL_TOPIC)
+                . Wire::encodeBinaryData(value: $packet->will->payload, field: self::FIELD_WILL_PAYLOAD);
         }
 
         if ($packet->username !== null) {
-            $body .= Wire::encodeUtf8String($packet->username, self::FIELD_USER_NAME);
+            $body .= Wire::encodeUtf8String(value: $packet->username, field: self::FIELD_USER_NAME);
         }
 
         if ($packet->password !== null) {
-            $body .= Wire::encodeBinaryData($packet->password, 'password');
+            $body .= Wire::encodeBinaryData(value: $packet->password, field: 'password');
         }
 
         return $body;
@@ -343,51 +377,51 @@ final class Mqtt5PacketCodec implements PacketCodec
     private function encodeConnectProperties(ConnectProperties $properties): string
     {
         $this->assertAuthenticationConsistency(
-            $properties->authenticationMethod,
-            $properties->authenticationData,
-            'CONNECT'
+            authenticationMethod: $properties->authenticationMethod,
+            authenticationData: $properties->authenticationData,
+            packetName: 'CONNECT'
         );
 
-        $encoder = new PropertyEncoder(PropertyContext::CONNECT);
+        $encoder = new PropertyEncoder(context: PropertyContext::CONNECT);
 
         if ($properties->sessionExpiryInterval !== null) {
-            $encoder->add(PropertyIdentifier::SESSION_EXPIRY_INTERVAL, $properties->sessionExpiryInterval);
+            $encoder->add(identifier: PropertyIdentifier::SESSION_EXPIRY_INTERVAL, value: $properties->sessionExpiryInterval);
         }
 
         if ($properties->receiveMaximum !== null) {
-            $encoder->add(PropertyIdentifier::RECEIVE_MAXIMUM, $properties->receiveMaximum);
+            $encoder->add(identifier: PropertyIdentifier::RECEIVE_MAXIMUM, value: $properties->receiveMaximum);
         }
 
         if ($properties->maximumPacketSize !== null) {
-            $encoder->add(PropertyIdentifier::MAXIMUM_PACKET_SIZE, $properties->maximumPacketSize);
+            $encoder->add(identifier: PropertyIdentifier::MAXIMUM_PACKET_SIZE, value: $properties->maximumPacketSize);
         }
 
         if ($properties->topicAliasMaximum !== null) {
-            $encoder->add(PropertyIdentifier::TOPIC_ALIAS_MAXIMUM, $properties->topicAliasMaximum);
+            $encoder->add(identifier: PropertyIdentifier::TOPIC_ALIAS_MAXIMUM, value: $properties->topicAliasMaximum);
         }
 
         if ($properties->requestResponseInformation !== null) {
             $encoder->add(
-                PropertyIdentifier::REQUEST_RESPONSE_INFORMATION,
-                $properties->requestResponseInformation ? 1 : 0
+                identifier: PropertyIdentifier::REQUEST_RESPONSE_INFORMATION,
+                value: $properties->requestResponseInformation ? 1 : 0
             );
         }
 
         if ($properties->requestProblemInformation !== null) {
             $encoder->add(
-                PropertyIdentifier::REQUEST_PROBLEM_INFORMATION,
-                $properties->requestProblemInformation ? 1 : 0
+                identifier: PropertyIdentifier::REQUEST_PROBLEM_INFORMATION,
+                value: $properties->requestProblemInformation ? 1 : 0
             );
         }
 
         $this->addUserProperties($encoder, $properties->userProperties);
 
         if ($properties->authenticationMethod !== null) {
-            $encoder->add(PropertyIdentifier::AUTHENTICATION_METHOD, $properties->authenticationMethod);
+            $encoder->add(identifier: PropertyIdentifier::AUTHENTICATION_METHOD, value: $properties->authenticationMethod);
         }
 
         if ($properties->authenticationData !== null) {
-            $encoder->add(PropertyIdentifier::AUTHENTICATION_DATA, $properties->authenticationData);
+            $encoder->add(identifier: PropertyIdentifier::AUTHENTICATION_DATA, value: $properties->authenticationData);
         }
 
         return $encoder->finish();
@@ -398,30 +432,30 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function encodeWillProperties(WillProperties $properties): string
     {
-        $encoder = new PropertyEncoder(PropertyContext::WILL);
+        $encoder = new PropertyEncoder(context: PropertyContext::WILL);
 
         if ($properties->willDelayInterval !== null) {
-            $encoder->add(PropertyIdentifier::WILL_DELAY_INTERVAL, $properties->willDelayInterval);
+            $encoder->add(identifier: PropertyIdentifier::WILL_DELAY_INTERVAL, value: $properties->willDelayInterval);
         }
 
         if ($properties->payloadFormatIndicator !== null) {
-            $encoder->add(PropertyIdentifier::PAYLOAD_FORMAT_INDICATOR, $properties->payloadFormatIndicator->value);
+            $encoder->add(identifier: PropertyIdentifier::PAYLOAD_FORMAT_INDICATOR, value: $properties->payloadFormatIndicator->value);
         }
 
         if ($properties->messageExpiryInterval !== null) {
-            $encoder->add(PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL, $properties->messageExpiryInterval);
+            $encoder->add(identifier: PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL, value: $properties->messageExpiryInterval);
         }
 
         if ($properties->contentType !== null) {
-            $encoder->add(PropertyIdentifier::CONTENT_TYPE, $properties->contentType);
+            $encoder->add(identifier: PropertyIdentifier::CONTENT_TYPE, value: $properties->contentType);
         }
 
         if ($properties->responseTopic !== null) {
-            $encoder->add(PropertyIdentifier::RESPONSE_TOPIC, $properties->responseTopic);
+            $encoder->add(identifier: PropertyIdentifier::RESPONSE_TOPIC, value: $properties->responseTopic);
         }
 
         if ($properties->correlationData !== null) {
-            $encoder->add(PropertyIdentifier::CORRELATION_DATA, $properties->correlationData);
+            $encoder->add(identifier: PropertyIdentifier::CORRELATION_DATA, value: $properties->correlationData);
         }
 
         $this->addUserProperties($encoder, $properties->userProperties);
@@ -434,15 +468,15 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function decodeConnectBody(string $body): ConnectPacket
     {
-        $reader = new WireReader($body);
+        $reader = new WireReader(data: $body);
 
-        $protocolName = $reader->readUtf8String('CONNECT protocol name');
+        $protocolName = $reader->readUtf8String(field: 'CONNECT protocol name');
 
         if ($protocolName !== 'MQTT') {
             throw new ProtocolViolationException('The CONNECT protocol name must be MQTT');
         }
 
-        $protocolVersion = $reader->readByte('CONNECT protocol version');
+        $protocolVersion = $reader->readByte(field: 'CONNECT protocol version');
 
         if ($protocolVersion !== 5) {
             throw new ProtocolViolationException(sprintf(
@@ -451,7 +485,7 @@ final class Mqtt5PacketCodec implements PacketCodec
             ));
         }
 
-        $flags = $reader->readByte('CONNECT flags');
+        $flags = $reader->readByte(field: 'CONNECT flags');
 
         if (($flags & 0x01) !== 0) {
             throw new InvalidMessageException('The reserved CONNECT flag bit must be zero.');
@@ -472,31 +506,31 @@ final class Mqtt5PacketCodec implements PacketCodec
             throw new ProtocolViolationException('The CONNECT will quality of service must not be 3');
         }
 
-        $keepAlive  = $reader->readTwoByteInteger('CONNECT keep alive');
-        $bag        = PropertyDecoder::readSection($reader, PropertyContext::CONNECT, 'CONNECT');
+        $keepAlive  = $reader->readTwoByteInteger(field: 'CONNECT keep alive');
+        $bag        = PropertyDecoder::readSection(reader: $reader, context: PropertyContext::CONNECT, packetName: 'CONNECT');
         $properties = $this->decodeConnectProperties($bag);
 
-        $clientId = $reader->readUtf8String(self::FIELD_CLIENT_IDENTIFIER);
+        $clientId = $reader->readUtf8String(field: self::FIELD_CLIENT_IDENTIFIER);
 
         $will = null;
 
         if ($willFlag) {
-            $willBag   = PropertyDecoder::readSection($reader, PropertyContext::WILL, 'CONNECT will');
-            $willTopic = $reader->readUtf8String(self::FIELD_WILL_TOPIC);
-            Wire::validateTopicName($willTopic, self::FIELD_WILL_TOPIC);
-            $willPayload = $reader->readBinaryData(self::FIELD_WILL_PAYLOAD);
+            $willBag   = PropertyDecoder::readSection(reader: $reader, context: PropertyContext::WILL, packetName: 'CONNECT will');
+            $willTopic = $reader->readUtf8String(field: self::FIELD_WILL_TOPIC);
+            Wire::validateTopicName(topicName: $willTopic, field: self::FIELD_WILL_TOPIC);
+            $willPayload = $reader->readBinaryData(field: self::FIELD_WILL_PAYLOAD);
             $willProps   = $this->decodeWillProperties($willBag);
 
             if ($willProps->payloadFormatIndicator === PayloadFormatIndicator::UTF8) {
-                Wire::validateUtf8Payload($willPayload, self::FIELD_WILL_PAYLOAD);
+                Wire::validateUtf8Payload(value: $willPayload, field: self::FIELD_WILL_PAYLOAD);
             }
 
             $will = new WillMessage(
-                $willTopic,
-                $willPayload,
-                $willQos,
-                $willRetain,
-                $willProps
+                topic: $willTopic,
+                payload: $willPayload,
+                qualityOfService: $willQos,
+                retain: $willRetain,
+                properties: $willProps
             );
         }
 
@@ -504,23 +538,23 @@ final class Mqtt5PacketCodec implements PacketCodec
         $password = null;
 
         if ($usernameFlag) {
-            $username = $reader->readUtf8String(self::FIELD_USER_NAME);
+            $username = $reader->readUtf8String(field: self::FIELD_USER_NAME);
         }
 
         if ($passwordFlag) {
-            $password = $reader->readBinaryData('password');
+            $password = $reader->readBinaryData(field: 'password');
         }
 
-        $reader->assertConsumed('CONNECT packet');
+        $reader->assertConsumed(context: 'CONNECT packet');
 
         return new ConnectPacket(
-            $clientId,
-            $cleanStart,
-            $keepAlive,
-            $properties,
-            $will,
-            $username,
-            $password
+            clientId: $clientId,
+            cleanStart: $cleanStart,
+            keepAlive: $keepAlive,
+            properties: $properties,
+            will: $will,
+            username: $username,
+            password: $password
         );
     }
 
@@ -532,18 +566,22 @@ final class Mqtt5PacketCodec implements PacketCodec
         $authenticationMethod = $bag->getString(PropertyIdentifier::AUTHENTICATION_METHOD);
         $authenticationData   = $bag->getString(PropertyIdentifier::AUTHENTICATION_DATA);
 
-        $this->assertAuthenticationConsistency($authenticationMethod, $authenticationData, 'CONNECT');
+        $this->assertAuthenticationConsistency(
+            authenticationMethod: $authenticationMethod,
+            authenticationData: $authenticationData,
+            packetName: 'CONNECT'
+        );
 
         return new ConnectProperties(
-            $bag->getInt(PropertyIdentifier::SESSION_EXPIRY_INTERVAL),
-            $bag->getInt(PropertyIdentifier::RECEIVE_MAXIMUM),
-            $bag->getInt(PropertyIdentifier::MAXIMUM_PACKET_SIZE),
-            $bag->getInt(PropertyIdentifier::TOPIC_ALIAS_MAXIMUM),
-            $this->bagBool($bag, PropertyIdentifier::REQUEST_RESPONSE_INFORMATION),
-            $this->bagBool($bag, PropertyIdentifier::REQUEST_PROBLEM_INFORMATION),
-            $bag->getUserProperties(),
-            $authenticationMethod,
-            $authenticationData
+            sessionExpiryInterval: $bag->getInt(PropertyIdentifier::SESSION_EXPIRY_INTERVAL),
+            receiveMaximum: $bag->getInt(PropertyIdentifier::RECEIVE_MAXIMUM),
+            maximumPacketSize: $bag->getInt(PropertyIdentifier::MAXIMUM_PACKET_SIZE),
+            topicAliasMaximum: $bag->getInt(PropertyIdentifier::TOPIC_ALIAS_MAXIMUM),
+            requestResponseInformation: $this->bagBool($bag, PropertyIdentifier::REQUEST_RESPONSE_INFORMATION),
+            requestProblemInformation: $this->bagBool($bag, PropertyIdentifier::REQUEST_PROBLEM_INFORMATION),
+            userProperties: $bag->getUserProperties(),
+            authenticationMethod: $authenticationMethod,
+            authenticationData: $authenticationData
         );
     }
 
@@ -555,13 +593,13 @@ final class Mqtt5PacketCodec implements PacketCodec
         $payloadFormatValue = $bag->getInt(PropertyIdentifier::PAYLOAD_FORMAT_INDICATOR);
 
         return new WillProperties(
-            $bag->getInt(PropertyIdentifier::WILL_DELAY_INTERVAL),
-            $payloadFormatValue === null ? null : PayloadFormatIndicator::from($payloadFormatValue),
-            $bag->getInt(PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL),
-            $bag->getString(PropertyIdentifier::CONTENT_TYPE),
-            $bag->getString(PropertyIdentifier::RESPONSE_TOPIC),
-            $bag->getString(PropertyIdentifier::CORRELATION_DATA),
-            $bag->getUserProperties()
+            willDelayInterval: $bag->getInt(PropertyIdentifier::WILL_DELAY_INTERVAL),
+            payloadFormatIndicator: $payloadFormatValue === null ? null : PayloadFormatIndicator::from($payloadFormatValue),
+            messageExpiryInterval: $bag->getInt(PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL),
+            contentType: $bag->getString(PropertyIdentifier::CONTENT_TYPE),
+            responseTopic: $bag->getString(PropertyIdentifier::RESPONSE_TOPIC),
+            correlationData: $bag->getString(PropertyIdentifier::CORRELATION_DATA),
+            userProperties: $bag->getUserProperties()
         );
     }
 
@@ -577,86 +615,86 @@ final class Mqtt5PacketCodec implements PacketCodec
         }
 
         $this->assertAuthenticationConsistency(
-            $packet->properties->authenticationMethod,
-            $packet->properties->authenticationData,
-            'CONNACK'
+            authenticationMethod: $packet->properties->authenticationMethod,
+            authenticationData: $packet->properties->authenticationData,
+            packetName: 'CONNACK'
         );
 
-        $encoder = new PropertyEncoder(PropertyContext::CONNACK);
+        $encoder = new PropertyEncoder(context: PropertyContext::CONNACK);
 
         if ($packet->properties->sessionExpiryInterval !== null) {
-            $encoder->add(PropertyIdentifier::SESSION_EXPIRY_INTERVAL, $packet->properties->sessionExpiryInterval);
+            $encoder->add(identifier: PropertyIdentifier::SESSION_EXPIRY_INTERVAL, value: $packet->properties->sessionExpiryInterval);
         }
 
         if ($packet->properties->receiveMaximum !== null) {
-            $encoder->add(PropertyIdentifier::RECEIVE_MAXIMUM, $packet->properties->receiveMaximum);
+            $encoder->add(identifier: PropertyIdentifier::RECEIVE_MAXIMUM, value: $packet->properties->receiveMaximum);
         }
 
         if ($packet->properties->maximumQos !== null) {
-            $encoder->add(PropertyIdentifier::MAXIMUM_QOS, $packet->properties->maximumQos);
+            $encoder->add(identifier: PropertyIdentifier::MAXIMUM_QOS, value: $packet->properties->maximumQos);
         }
 
         if ($packet->properties->retainAvailable !== null) {
-            $encoder->add(PropertyIdentifier::RETAIN_AVAILABLE, $packet->properties->retainAvailable ? 1 : 0);
+            $encoder->add(identifier: PropertyIdentifier::RETAIN_AVAILABLE, value: $packet->properties->retainAvailable ? 1 : 0);
         }
 
         if ($packet->properties->maximumPacketSize !== null) {
-            $encoder->add(PropertyIdentifier::MAXIMUM_PACKET_SIZE, $packet->properties->maximumPacketSize);
+            $encoder->add(identifier: PropertyIdentifier::MAXIMUM_PACKET_SIZE, value: $packet->properties->maximumPacketSize);
         }
 
         if ($packet->properties->assignedClientIdentifier !== null) {
-            $encoder->add(PropertyIdentifier::ASSIGNED_CLIENT_IDENTIFIER, $packet->properties->assignedClientIdentifier);
+            $encoder->add(identifier: PropertyIdentifier::ASSIGNED_CLIENT_IDENTIFIER, value: $packet->properties->assignedClientIdentifier);
         }
 
         if ($packet->properties->topicAliasMaximum !== null) {
-            $encoder->add(PropertyIdentifier::TOPIC_ALIAS_MAXIMUM, $packet->properties->topicAliasMaximum);
+            $encoder->add(identifier: PropertyIdentifier::TOPIC_ALIAS_MAXIMUM, value: $packet->properties->topicAliasMaximum);
         }
 
         if ($packet->properties->reasonString !== null) {
-            $encoder->add(PropertyIdentifier::REASON_STRING, $packet->properties->reasonString);
+            $encoder->add(identifier: PropertyIdentifier::REASON_STRING, value: $packet->properties->reasonString);
         }
 
         $this->addUserProperties($encoder, $packet->properties->userProperties);
 
         if ($packet->properties->wildcardSubscriptionAvailable !== null) {
             $encoder->add(
-                PropertyIdentifier::WILDCARD_SUBSCRIPTION_AVAILABLE,
-                $packet->properties->wildcardSubscriptionAvailable ? 1 : 0
+                identifier: PropertyIdentifier::WILDCARD_SUBSCRIPTION_AVAILABLE,
+                value: $packet->properties->wildcardSubscriptionAvailable ? 1 : 0
             );
         }
 
         if ($packet->properties->subscriptionIdentifiersAvailable !== null) {
             $encoder->add(
-                PropertyIdentifier::SUBSCRIPTION_IDENTIFIER_AVAILABLE,
-                $packet->properties->subscriptionIdentifiersAvailable ? 1 : 0
+                identifier: PropertyIdentifier::SUBSCRIPTION_IDENTIFIER_AVAILABLE,
+                value: $packet->properties->subscriptionIdentifiersAvailable ? 1 : 0
             );
         }
 
         if ($packet->properties->sharedSubscriptionAvailable !== null) {
             $encoder->add(
-                PropertyIdentifier::SHARED_SUBSCRIPTION_AVAILABLE,
-                $packet->properties->sharedSubscriptionAvailable ? 1 : 0
+                identifier: PropertyIdentifier::SHARED_SUBSCRIPTION_AVAILABLE,
+                value: $packet->properties->sharedSubscriptionAvailable ? 1 : 0
             );
         }
 
         if ($packet->properties->serverKeepAlive !== null) {
-            $encoder->add(PropertyIdentifier::SERVER_KEEP_ALIVE, $packet->properties->serverKeepAlive);
+            $encoder->add(identifier: PropertyIdentifier::SERVER_KEEP_ALIVE, value: $packet->properties->serverKeepAlive);
         }
 
         if ($packet->properties->responseInformation !== null) {
-            $encoder->add(PropertyIdentifier::RESPONSE_INFORMATION, $packet->properties->responseInformation);
+            $encoder->add(identifier: PropertyIdentifier::RESPONSE_INFORMATION, value: $packet->properties->responseInformation);
         }
 
         if ($packet->properties->serverReference !== null) {
-            $encoder->add(PropertyIdentifier::SERVER_REFERENCE, $packet->properties->serverReference);
+            $encoder->add(identifier: PropertyIdentifier::SERVER_REFERENCE, value: $packet->properties->serverReference);
         }
 
         if ($packet->properties->authenticationMethod !== null) {
-            $encoder->add(PropertyIdentifier::AUTHENTICATION_METHOD, $packet->properties->authenticationMethod);
+            $encoder->add(identifier: PropertyIdentifier::AUTHENTICATION_METHOD, value: $packet->properties->authenticationMethod);
         }
 
         if ($packet->properties->authenticationData !== null) {
-            $encoder->add(PropertyIdentifier::AUTHENTICATION_DATA, $packet->properties->authenticationData);
+            $encoder->add(identifier: PropertyIdentifier::AUTHENTICATION_DATA, value: $packet->properties->authenticationData);
         }
 
         return chr($packet->sessionPresent ? 0x01 : 0x00)
@@ -669,9 +707,9 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function decodeConnAckBody(string $body): ConnAckPacket
     {
-        $reader = new WireReader($body);
+        $reader = new WireReader(data: $body);
 
-        $flags = $reader->readByte('CONNACK acknowledge flags');
+        $flags = $reader->readByte(field: 'CONNACK acknowledge flags');
 
         if (($flags & 0xFE) !== 0) {
             throw new InvalidMessageException('The reserved CONNACK acknowledge flags must be zero.');
@@ -684,36 +722,44 @@ final class Mqtt5PacketCodec implements PacketCodec
             throw new ProtocolViolationException('A failed CONNACK must not set the session present flag');
         }
 
-        $bag = PropertyDecoder::readSection($reader, PropertyContext::CONNACK, 'CONNACK');
+        $bag = PropertyDecoder::readSection(reader: $reader, context: PropertyContext::CONNACK, packetName: 'CONNACK');
 
         $authenticationMethod = $bag->getString(PropertyIdentifier::AUTHENTICATION_METHOD);
         $authenticationData   = $bag->getString(PropertyIdentifier::AUTHENTICATION_DATA);
 
-        $this->assertAuthenticationConsistency($authenticationMethod, $authenticationData, 'CONNACK');
-
-        $properties = new ConnAckProperties(
-            $bag->getInt(PropertyIdentifier::SESSION_EXPIRY_INTERVAL),
-            $bag->getInt(PropertyIdentifier::RECEIVE_MAXIMUM),
-            $bag->getInt(PropertyIdentifier::MAXIMUM_QOS),
-            $this->bagBool($bag, PropertyIdentifier::RETAIN_AVAILABLE),
-            $bag->getInt(PropertyIdentifier::MAXIMUM_PACKET_SIZE),
-            $bag->getString(PropertyIdentifier::ASSIGNED_CLIENT_IDENTIFIER),
-            $bag->getInt(PropertyIdentifier::TOPIC_ALIAS_MAXIMUM),
-            $bag->getString(PropertyIdentifier::REASON_STRING),
-            $bag->getUserProperties(),
-            $this->bagBool($bag, PropertyIdentifier::WILDCARD_SUBSCRIPTION_AVAILABLE),
-            $this->bagBool($bag, PropertyIdentifier::SUBSCRIPTION_IDENTIFIER_AVAILABLE),
-            $this->bagBool($bag, PropertyIdentifier::SHARED_SUBSCRIPTION_AVAILABLE),
-            $bag->getInt(PropertyIdentifier::SERVER_KEEP_ALIVE),
-            $bag->getString(PropertyIdentifier::RESPONSE_INFORMATION),
-            $bag->getString(PropertyIdentifier::SERVER_REFERENCE),
-            $authenticationMethod,
-            $authenticationData
+        $this->assertAuthenticationConsistency(
+            authenticationMethod: $authenticationMethod,
+            authenticationData: $authenticationData,
+            packetName: 'CONNACK'
         );
 
-        $reader->assertConsumed('CONNACK packet');
+        $properties = new ConnAckProperties(
+            sessionExpiryInterval: $bag->getInt(PropertyIdentifier::SESSION_EXPIRY_INTERVAL),
+            receiveMaximum: $bag->getInt(PropertyIdentifier::RECEIVE_MAXIMUM),
+            maximumQos: $bag->getInt(PropertyIdentifier::MAXIMUM_QOS),
+            retainAvailable: $this->bagBool($bag, PropertyIdentifier::RETAIN_AVAILABLE),
+            maximumPacketSize: $bag->getInt(PropertyIdentifier::MAXIMUM_PACKET_SIZE),
+            assignedClientIdentifier: $bag->getString(PropertyIdentifier::ASSIGNED_CLIENT_IDENTIFIER),
+            topicAliasMaximum: $bag->getInt(PropertyIdentifier::TOPIC_ALIAS_MAXIMUM),
+            reasonString: $bag->getString(PropertyIdentifier::REASON_STRING),
+            userProperties: $bag->getUserProperties(),
+            wildcardSubscriptionAvailable: $this->bagBool($bag, PropertyIdentifier::WILDCARD_SUBSCRIPTION_AVAILABLE),
+            subscriptionIdentifiersAvailable: $this->bagBool($bag, PropertyIdentifier::SUBSCRIPTION_IDENTIFIER_AVAILABLE),
+            sharedSubscriptionAvailable: $this->bagBool($bag, PropertyIdentifier::SHARED_SUBSCRIPTION_AVAILABLE),
+            serverKeepAlive: $bag->getInt(PropertyIdentifier::SERVER_KEEP_ALIVE),
+            responseInformation: $bag->getString(PropertyIdentifier::RESPONSE_INFORMATION),
+            serverReference: $bag->getString(PropertyIdentifier::SERVER_REFERENCE),
+            authenticationMethod: $authenticationMethod,
+            authenticationData: $authenticationData
+        );
 
-        return new ConnAckPacket($sessionPresent, $reasonCode, $properties);
+        $reader->assertConsumed(context: 'CONNACK packet');
+
+        return new ConnAckPacket(
+            sessionPresent: $sessionPresent,
+            reasonCode: $reasonCode,
+            properties: $properties
+        );
     }
 
     /**
@@ -721,19 +767,24 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function encodePublishBody(PublishPacket $packet): string
     {
-        $this->assertRange($packet->qualityOfService, 0, 2, 'PUBLISH quality of service');
+        $this->assertRange(
+            value: $packet->qualityOfService,
+            minimum: QualityOfService::AT_MOST_ONCE,
+            maximum: QualityOfService::EXACTLY_ONCE,
+            field: 'PUBLISH quality of service'
+        );
 
-        if ($packet->qualityOfService === 0 && $packet->duplicate) {
+        if ($packet->qualityOfService === QualityOfService::AT_MOST_ONCE && $packet->duplicate) {
             throw new ProtocolViolationException('The DUP flag must be zero for a QoS 0 PUBLISH');
         }
 
-        Wire::validateTopicName($packet->topic, self::FIELD_PUBLISH_TOPIC, true);
+        Wire::validateTopicName(topicName: $packet->topic, field: self::FIELD_PUBLISH_TOPIC, allowEmpty: true);
 
         if ($packet->topic === '' && $packet->properties->topicAlias === null) {
             throw new ProtocolViolationException('An empty PUBLISH topic name requires a topic alias');
         }
 
-        if ($packet->qualityOfService === 0) {
+        if ($packet->qualityOfService === QualityOfService::AT_MOST_ONCE) {
             if ($packet->packetId !== null) {
                 throw new ProtocolViolationException('A QoS 0 PUBLISH must not contain a packet identifier');
             }
@@ -742,36 +793,36 @@ final class Mqtt5PacketCodec implements PacketCodec
                 throw new ProtocolViolationException('A QoS 1 or QoS 2 PUBLISH requires a packet identifier');
             }
 
-            $this->assertRange($packet->packetId, 1, 65_535, 'PUBLISH packet identifier');
+            $this->assertRange(value: $packet->packetId, minimum: 1, maximum: 65_535, field: 'PUBLISH packet identifier');
         }
 
         if ($packet->properties->payloadFormatIndicator === PayloadFormatIndicator::UTF8) {
-            Wire::validateUtf8Payload($packet->payload, 'PUBLISH payload');
+            Wire::validateUtf8Payload(value: $packet->payload, field: 'PUBLISH payload');
         }
 
-        $encoder = new PropertyEncoder(PropertyContext::PUBLISH);
+        $encoder = new PropertyEncoder(context: PropertyContext::PUBLISH);
 
         if ($packet->properties->payloadFormatIndicator !== null) {
             $encoder->add(
-                PropertyIdentifier::PAYLOAD_FORMAT_INDICATOR,
-                $packet->properties->payloadFormatIndicator->value
+                identifier: PropertyIdentifier::PAYLOAD_FORMAT_INDICATOR,
+                value: $packet->properties->payloadFormatIndicator->value
             );
         }
 
         if ($packet->properties->messageExpiryInterval !== null) {
-            $encoder->add(PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL, $packet->properties->messageExpiryInterval);
+            $encoder->add(identifier: PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL, value: $packet->properties->messageExpiryInterval);
         }
 
         if ($packet->properties->topicAlias !== null) {
-            $encoder->add(PropertyIdentifier::TOPIC_ALIAS, $packet->properties->topicAlias);
+            $encoder->add(identifier: PropertyIdentifier::TOPIC_ALIAS, value: $packet->properties->topicAlias);
         }
 
         if ($packet->properties->responseTopic !== null) {
-            $encoder->add(PropertyIdentifier::RESPONSE_TOPIC, $packet->properties->responseTopic);
+            $encoder->add(identifier: PropertyIdentifier::RESPONSE_TOPIC, value: $packet->properties->responseTopic);
         }
 
         if ($packet->properties->correlationData !== null) {
-            $encoder->add(PropertyIdentifier::CORRELATION_DATA, $packet->properties->correlationData);
+            $encoder->add(identifier: PropertyIdentifier::CORRELATION_DATA, value: $packet->properties->correlationData);
         }
 
         $this->addUserProperties($encoder, $packet->properties->userProperties);
@@ -781,17 +832,17 @@ final class Mqtt5PacketCodec implements PacketCodec
                 throw new ProtocolViolationException('A PUBLISH subscription identifier must be an integer');
             }
 
-            $encoder->add(PropertyIdentifier::SUBSCRIPTION_IDENTIFIER, $subscriptionIdentifier);
+            $encoder->add(identifier: PropertyIdentifier::SUBSCRIPTION_IDENTIFIER, value: $subscriptionIdentifier);
         }
 
         if ($packet->properties->contentType !== null) {
-            $encoder->add(PropertyIdentifier::CONTENT_TYPE, $packet->properties->contentType);
+            $encoder->add(identifier: PropertyIdentifier::CONTENT_TYPE, value: $packet->properties->contentType);
         }
 
-        $body = Wire::encodeUtf8String($packet->topic, self::FIELD_PUBLISH_TOPIC);
+        $body = Wire::encodeUtf8String(value: $packet->topic, field: self::FIELD_PUBLISH_TOPIC);
 
-        if ($packet->qualityOfService > 0) {
-            $body .= Wire::encodeTwoByteInteger($packet->packetId);
+        if ($packet->qualityOfService > QualityOfService::AT_MOST_ONCE) {
+            $body .= Wire::encodeTwoByteInteger(value: $packet->packetId);
         }
 
         return $body . $encoder->finish() . $packet->payload;
@@ -806,22 +857,22 @@ final class Mqtt5PacketCodec implements PacketCodec
         $duplicate        = ($flags & 0x08) !== 0;
         $retain           = ($flags & 0x01) !== 0;
 
-        $reader = new WireReader($body);
-        $topic  = $reader->readUtf8String(self::FIELD_PUBLISH_TOPIC);
+        $reader = new WireReader(data: $body);
+        $topic  = $reader->readUtf8String(field: self::FIELD_PUBLISH_TOPIC);
 
         $packetId = null;
 
-        if ($qualityOfService > 0) {
-            $packetId = $reader->readTwoByteInteger('PUBLISH packet identifier');
+        if ($qualityOfService > QualityOfService::AT_MOST_ONCE) {
+            $packetId = $reader->readTwoByteInteger(field: 'PUBLISH packet identifier');
 
             if ($packetId === 0) {
                 throw new ProtocolViolationException('A PUBLISH packet identifier must not be zero');
             }
         }
 
-        $bag = PropertyDecoder::readSection($reader, PropertyContext::PUBLISH, 'PUBLISH');
+        $bag = PropertyDecoder::readSection(reader: $reader, context: PropertyContext::PUBLISH, packetName: 'PUBLISH');
 
-        Wire::validateTopicName($topic, self::FIELD_PUBLISH_TOPIC, true);
+        Wire::validateTopicName(topicName: $topic, field: self::FIELD_PUBLISH_TOPIC, allowEmpty: true);
 
         $topicAlias = $bag->getInt(PropertyIdentifier::TOPIC_ALIAS);
 
@@ -831,30 +882,30 @@ final class Mqtt5PacketCodec implements PacketCodec
 
         $payloadFormatValue = $bag->getInt(PropertyIdentifier::PAYLOAD_FORMAT_INDICATOR);
         $properties         = new PublishProperties(
-            $payloadFormatValue === null ? null : PayloadFormatIndicator::from($payloadFormatValue),
-            $bag->getInt(PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL),
-            $bag->getString(PropertyIdentifier::CONTENT_TYPE),
-            $bag->getString(PropertyIdentifier::RESPONSE_TOPIC),
-            $bag->getString(PropertyIdentifier::CORRELATION_DATA),
-            $bag->getUserProperties(),
-            $topicAlias,
-            $bag->getSubscriptionIdentifiers()
+            payloadFormatIndicator: $payloadFormatValue === null ? null : PayloadFormatIndicator::from($payloadFormatValue),
+            messageExpiryInterval: $bag->getInt(PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL),
+            contentType: $bag->getString(PropertyIdentifier::CONTENT_TYPE),
+            responseTopic: $bag->getString(PropertyIdentifier::RESPONSE_TOPIC),
+            correlationData: $bag->getString(PropertyIdentifier::CORRELATION_DATA),
+            userProperties: $bag->getUserProperties(),
+            topicAlias: $topicAlias,
+            subscriptionIdentifiers: $bag->getSubscriptionIdentifiers()
         );
 
         $payload = $reader->readRemaining();
 
         if ($properties->payloadFormatIndicator === PayloadFormatIndicator::UTF8) {
-            Wire::validateUtf8Payload($payload, 'PUBLISH payload');
+            Wire::validateUtf8Payload(value: $payload, field: 'PUBLISH payload');
         }
 
         return new PublishPacket(
-            $topic,
-            $payload,
-            $qualityOfService,
-            $duplicate,
-            $retain,
-            $packetId,
-            $properties
+            topic: $topic,
+            payload: $payload,
+            qualityOfService: $qualityOfService,
+            duplicate: $duplicate,
+            retain: $retain,
+            packetId: $packetId,
+            properties: $properties
         );
     }
 
@@ -864,27 +915,27 @@ final class Mqtt5PacketCodec implements PacketCodec
     private function encodeAcknowledgementBody(AcknowledgementPacket $packet): string
     {
         ReasonCodeValidator::assertValid($packet->getType(), $packet->reasonCode);
-        $this->assertRange($packet->packetId, 1, 65_535, 'acknowledgement packet identifier');
+        $this->assertRange(value: $packet->packetId, minimum: 1, maximum: 65_535, field: 'acknowledgement packet identifier');
 
         $hasProperties = $packet->reasonString !== null || $packet->userProperties !== [];
 
         if (!$hasProperties) {
             if ($packet->reasonCode === ReasonCode::SUCCESS) {
-                return Wire::encodeTwoByteInteger($packet->packetId);
+                return Wire::encodeTwoByteInteger(value: $packet->packetId);
             }
 
-            return Wire::encodeTwoByteInteger($packet->packetId) . chr($packet->reasonCode->value);
+            return Wire::encodeTwoByteInteger(value: $packet->packetId) . chr($packet->reasonCode->value);
         }
 
-        $encoder = new PropertyEncoder(PropertyContext::forMessageType($packet->getType()));
+        $encoder = new PropertyEncoder(context: PropertyContext::forMessageType($packet->getType()));
 
         if ($packet->reasonString !== null) {
-            $encoder->add(PropertyIdentifier::REASON_STRING, $packet->reasonString);
+            $encoder->add(identifier: PropertyIdentifier::REASON_STRING, value: $packet->reasonString);
         }
 
         $this->addUserProperties($encoder, $packet->userProperties);
 
-        return Wire::encodeTwoByteInteger($packet->packetId)
+        return Wire::encodeTwoByteInteger(value: $packet->packetId)
             . chr($packet->reasonCode->value)
             . $encoder->finish();
     }
@@ -894,8 +945,8 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function decodeAcknowledgementBody(string $body, MessageType $type): AcknowledgementPacket
     {
-        $reader   = new WireReader($body);
-        $packetId = $reader->readTwoByteInteger('acknowledgement packet identifier');
+        $reader   = new WireReader(data: $body);
+        $packetId = $reader->readTwoByteInteger(field: 'acknowledgement packet identifier');
 
         if ($packetId === 0) {
             throw new ProtocolViolationException('An acknowledgement packet identifier must not be zero');
@@ -909,19 +960,43 @@ final class Mqtt5PacketCodec implements PacketCodec
             $reasonCode = $this->readReasonCode($reader, $type);
 
             if ($reader->remaining() > 0) {
-                $bag          = PropertyDecoder::readSection($reader, PropertyContext::forMessageType($type), $type->value);
+                $bag          = PropertyDecoder::readSection(
+                    reader: $reader,
+                    context: PropertyContext::forMessageType($type),
+                    packetName: $type->value
+                );
                 $reasonString = $bag->getString(PropertyIdentifier::REASON_STRING);
                 $userProps    = $bag->getUserProperties();
             }
         }
 
-        $reader->assertConsumed($type->value . ' packet');
+        $reader->assertConsumed(context: $type->value . ' packet');
 
         return match ($type) {
-            MessageType::PUBLISH_ACKNOWLEDGEMENT => new PubAckPacket($packetId, $reasonCode, $reasonString, $userProps),
-            MessageType::PUBLISH_RECEIPT         => new PubRecPacket($packetId, $reasonCode, $reasonString, $userProps),
-            MessageType::PUBLISH_RELEASE         => new PubRelPacket($packetId, $reasonCode, $reasonString, $userProps),
-            MessageType::PUBLISH_COMPLETE        => new PubCompPacket($packetId, $reasonCode, $reasonString, $userProps),
+            MessageType::PUBLISH_ACKNOWLEDGEMENT => new PubAckPacket(
+                packetId: $packetId,
+                reasonCode: $reasonCode,
+                reasonString: $reasonString,
+                userProperties: $userProps
+            ),
+            MessageType::PUBLISH_RECEIPT         => new PubRecPacket(
+                packetId: $packetId,
+                reasonCode: $reasonCode,
+                reasonString: $reasonString,
+                userProperties: $userProps
+            ),
+            MessageType::PUBLISH_RELEASE         => new PubRelPacket(
+                packetId: $packetId,
+                reasonCode: $reasonCode,
+                reasonString: $reasonString,
+                userProperties: $userProps
+            ),
+            MessageType::PUBLISH_COMPLETE        => new PubCompPacket(
+                packetId: $packetId,
+                reasonCode: $reasonCode,
+                reasonString: $reasonString,
+                userProperties: $userProps
+            ),
             default                              => throw new ProtocolViolationException('Unexpected acknowledgement packet type'),
         };
     }
@@ -931,16 +1006,16 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function encodeSubscribeBody(SubscribePacket $packet): string
     {
-        $this->assertRange($packet->packetId, 1, 65_535, 'SUBSCRIBE packet identifier');
+        $this->assertRange(value: $packet->packetId, minimum: 1, maximum: 65_535, field: 'SUBSCRIBE packet identifier');
 
         if ($packet->subscriptions === []) {
             throw new ProtocolViolationException('A SUBSCRIBE packet requires at least one topic filter');
         }
 
-        $encoder = new PropertyEncoder(PropertyContext::SUBSCRIBE);
+        $encoder = new PropertyEncoder(context: PropertyContext::SUBSCRIBE);
 
         if ($packet->subscriptionIdentifier !== null) {
-            $encoder->add(PropertyIdentifier::SUBSCRIPTION_IDENTIFIER, $packet->subscriptionIdentifier);
+            $encoder->add(identifier: PropertyIdentifier::SUBSCRIPTION_IDENTIFIER, value: $packet->subscriptionIdentifier);
         }
 
         $this->addUserProperties($encoder, $packet->userProperties);
@@ -952,8 +1027,13 @@ final class Mqtt5PacketCodec implements PacketCodec
                 throw new ProtocolViolationException('A SUBSCRIBE entry must be a SubscriptionTopic');
             }
 
-            Wire::validateTopicFilter($subscription->topicFilter);
-            $this->assertRange($subscription->qualityOfService, 0, 2, 'subscription quality of service');
+            Wire::validateTopicFilter(topicFilter: $subscription->topicFilter);
+            $this->assertRange(
+                value: $subscription->qualityOfService,
+                minimum: QualityOfService::AT_MOST_ONCE,
+                maximum: QualityOfService::EXACTLY_ONCE,
+                field: 'subscription quality of service'
+            );
 
             if ($subscription->noLocal && str_starts_with($subscription->topicFilter, '$share/')) {
                 throw new ProtocolViolationException('The no local option must not be set for a shared subscription');
@@ -964,11 +1044,11 @@ final class Mqtt5PacketCodec implements PacketCodec
                 | ($subscription->retainAsPublished ? 0x08 : 0)
                 | ($subscription->retainHandling->value << 4);
 
-            $payload .= Wire::encodeUtf8String($subscription->topicFilter, 'subscription topic filter')
+            $payload .= Wire::encodeUtf8String(value: $subscription->topicFilter, field: 'subscription topic filter')
                 . chr($options);
         }
 
-        return Wire::encodeTwoByteInteger($packet->packetId) . $encoder->finish() . $payload;
+        return Wire::encodeTwoByteInteger(value: $packet->packetId) . $encoder->finish() . $payload;
     }
 
     /**
@@ -976,22 +1056,22 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function decodeSubscribeBody(string $body): SubscribePacket
     {
-        $reader   = new WireReader($body);
-        $packetId = $reader->readTwoByteInteger('SUBSCRIBE packet identifier');
+        $reader   = new WireReader(data: $body);
+        $packetId = $reader->readTwoByteInteger(field: 'SUBSCRIBE packet identifier');
 
         if ($packetId === 0) {
             throw new ProtocolViolationException('A SUBSCRIBE packet identifier must not be zero');
         }
 
-        $bag                    = PropertyDecoder::readSection($reader, PropertyContext::SUBSCRIBE, 'SUBSCRIBE');
+        $bag                    = PropertyDecoder::readSection(reader: $reader, context: PropertyContext::SUBSCRIBE, packetName: 'SUBSCRIBE');
         $subscriptionIdentifier = $bag->getInt(PropertyIdentifier::SUBSCRIPTION_IDENTIFIER);
         $subscriptions          = [];
 
         while ($reader->remaining() > 0) {
-            $topicFilter = $reader->readUtf8String('subscription topic filter');
-            Wire::validateTopicFilter($topicFilter);
+            $topicFilter = $reader->readUtf8String(field: 'subscription topic filter');
+            Wire::validateTopicFilter(topicFilter: $topicFilter);
 
-            $options = $reader->readByte('subscription options');
+            $options = $reader->readByte(field: 'subscription options');
 
             if (($options & 0xC0) !== 0) {
                 throw new InvalidMessageException('The reserved subscription option bits must be zero.');
@@ -1016,11 +1096,11 @@ final class Mqtt5PacketCodec implements PacketCodec
             }
 
             $subscriptions[] = new SubscriptionTopic(
-                $topicFilter,
-                $qualityOfService,
-                $noLocal,
-                ($options & 0x08) !== 0,
-                RetainHandling::from($retainHandlingValue)
+                topicFilter: $topicFilter,
+                qualityOfService: $qualityOfService,
+                noLocal: $noLocal,
+                retainAsPublished: ($options & 0x08) !== 0,
+                retainHandling: RetainHandling::from($retainHandlingValue)
             );
         }
 
@@ -1028,7 +1108,12 @@ final class Mqtt5PacketCodec implements PacketCodec
             throw new ProtocolViolationException('A SUBSCRIBE packet requires at least one topic filter');
         }
 
-        return new SubscribePacket($packetId, $subscriptions, $subscriptionIdentifier, $bag->getUserProperties());
+        return new SubscribePacket(
+            packetId: $packetId,
+            subscriptions: $subscriptions,
+            subscriptionIdentifier: $subscriptionIdentifier,
+            userProperties: $bag->getUserProperties()
+        );
     }
 
     /**
@@ -1036,7 +1121,7 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function encodeSubAckBody(SubAckPacket $packet): string
     {
-        $this->assertRange($packet->packetId, 1, 65_535, 'SUBACK packet identifier');
+        $this->assertRange(value: $packet->packetId, minimum: 1, maximum: 65_535, field: 'SUBACK packet identifier');
 
         if ($packet->reasonCodes === []) {
             throw new ProtocolViolationException('A SUBACK packet requires at least one reason code');
@@ -1053,8 +1138,12 @@ final class Mqtt5PacketCodec implements PacketCodec
             $payload .= chr($reasonCode->value);
         }
 
-        return Wire::encodeTwoByteInteger($packet->packetId)
-            . $this->encodeReasonCodeProperties(PropertyContext::SUBACK, $packet->reasonString, $packet->userProperties)
+        return Wire::encodeTwoByteInteger(value: $packet->packetId)
+            . $this->encodeReasonCodeProperties(
+                context: PropertyContext::SUBACK,
+                reasonString: $packet->reasonString,
+                userProperties: $packet->userProperties
+            )
             . $payload;
     }
 
@@ -1063,23 +1152,27 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function decodeSubAckBody(string $body): SubAckPacket
     {
-        $reader   = new WireReader($body);
-        $packetId = $reader->readTwoByteInteger('SUBACK packet identifier');
+        $reader   = new WireReader(data: $body);
+        $packetId = $reader->readTwoByteInteger(field: 'SUBACK packet identifier');
 
         if ($packetId === 0) {
             throw new ProtocolViolationException('A SUBACK packet identifier must not be zero');
         }
 
-        $bag         = PropertyDecoder::readSection($reader, PropertyContext::SUBACK, 'SUBACK');
-        $reasonCodes = $this->readReasonCodeList($reader, MessageType::SUBSCRIBE_ACKNOWLEDGEMENT, 'SUBACK');
+        $bag         = PropertyDecoder::readSection(reader: $reader, context: PropertyContext::SUBACK, packetName: 'SUBACK');
+        $reasonCodes = $this->readReasonCodeList(
+            reader: $reader,
+            type: MessageType::SUBSCRIBE_ACKNOWLEDGEMENT,
+            packetName: 'SUBACK'
+        );
 
-        $reader->assertConsumed('SUBACK packet');
+        $reader->assertConsumed(context: 'SUBACK packet');
 
         return new SubAckPacket(
-            $packetId,
-            $reasonCodes,
-            $bag->getString(PropertyIdentifier::REASON_STRING),
-            $bag->getUserProperties()
+            packetId: $packetId,
+            reasonCodes: $reasonCodes,
+            reasonString: $bag->getString(PropertyIdentifier::REASON_STRING),
+            userProperties: $bag->getUserProperties()
         );
     }
 
@@ -1088,13 +1181,13 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function encodeUnsubscribeBody(UnsubscribePacket $packet): string
     {
-        $this->assertRange($packet->packetId, 1, 65_535, 'UNSUBSCRIBE packet identifier');
+        $this->assertRange(value: $packet->packetId, minimum: 1, maximum: 65_535, field: 'UNSUBSCRIBE packet identifier');
 
         if ($packet->topicFilters === []) {
             throw new ProtocolViolationException('An UNSUBSCRIBE packet requires at least one topic filter');
         }
 
-        $encoder = new PropertyEncoder(PropertyContext::UNSUBSCRIBE);
+        $encoder = new PropertyEncoder(context: PropertyContext::UNSUBSCRIBE);
         $this->addUserProperties($encoder, $packet->userProperties);
 
         $payload = '';
@@ -1104,11 +1197,11 @@ final class Mqtt5PacketCodec implements PacketCodec
                 throw new ProtocolViolationException('An UNSUBSCRIBE topic filter must be a string');
             }
 
-            Wire::validateTopicFilter($topicFilter);
-            $payload .= Wire::encodeUtf8String($topicFilter, 'unsubscribe topic filter');
+            Wire::validateTopicFilter(topicFilter: $topicFilter);
+            $payload .= Wire::encodeUtf8String(value: $topicFilter, field: 'unsubscribe topic filter');
         }
 
-        return Wire::encodeTwoByteInteger($packet->packetId) . $encoder->finish() . $payload;
+        return Wire::encodeTwoByteInteger(value: $packet->packetId) . $encoder->finish() . $payload;
     }
 
     /**
@@ -1116,19 +1209,19 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function decodeUnsubscribeBody(string $body): UnsubscribePacket
     {
-        $reader   = new WireReader($body);
-        $packetId = $reader->readTwoByteInteger('UNSUBSCRIBE packet identifier');
+        $reader   = new WireReader(data: $body);
+        $packetId = $reader->readTwoByteInteger(field: 'UNSUBSCRIBE packet identifier');
 
         if ($packetId === 0) {
             throw new ProtocolViolationException('An UNSUBSCRIBE packet identifier must not be zero');
         }
 
-        $bag          = PropertyDecoder::readSection($reader, PropertyContext::UNSUBSCRIBE, 'UNSUBSCRIBE');
+        $bag          = PropertyDecoder::readSection(reader: $reader, context: PropertyContext::UNSUBSCRIBE, packetName: 'UNSUBSCRIBE');
         $topicFilters = [];
 
         while ($reader->remaining() > 0) {
-            $topicFilter = $reader->readUtf8String('unsubscribe topic filter');
-            Wire::validateTopicFilter($topicFilter);
+            $topicFilter = $reader->readUtf8String(field: 'unsubscribe topic filter');
+            Wire::validateTopicFilter(topicFilter: $topicFilter);
             $topicFilters[] = $topicFilter;
         }
 
@@ -1136,9 +1229,13 @@ final class Mqtt5PacketCodec implements PacketCodec
             throw new ProtocolViolationException('An UNSUBSCRIBE packet requires at least one topic filter');
         }
 
-        $reader->assertConsumed('UNSUBSCRIBE packet');
+        $reader->assertConsumed(context: 'UNSUBSCRIBE packet');
 
-        return new UnsubscribePacket($packetId, $topicFilters, $bag->getUserProperties());
+        return new UnsubscribePacket(
+            packetId: $packetId,
+            topicFilters: $topicFilters,
+            userProperties: $bag->getUserProperties()
+        );
     }
 
     /**
@@ -1146,7 +1243,7 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function encodeUnsubAckBody(UnsubAckPacket $packet): string
     {
-        $this->assertRange($packet->packetId, 1, 65_535, 'UNSUBACK packet identifier');
+        $this->assertRange(value: $packet->packetId, minimum: 1, maximum: 65_535, field: 'UNSUBACK packet identifier');
 
         if ($packet->reasonCodes === []) {
             throw new ProtocolViolationException('An UNSUBACK packet requires at least one reason code');
@@ -1163,8 +1260,12 @@ final class Mqtt5PacketCodec implements PacketCodec
             $payload .= chr($reasonCode->value);
         }
 
-        return Wire::encodeTwoByteInteger($packet->packetId)
-            . $this->encodeReasonCodeProperties(PropertyContext::UNSUBACK, $packet->reasonString, $packet->userProperties)
+        return Wire::encodeTwoByteInteger(value: $packet->packetId)
+            . $this->encodeReasonCodeProperties(
+                context: PropertyContext::UNSUBACK,
+                reasonString: $packet->reasonString,
+                userProperties: $packet->userProperties
+            )
             . $payload;
     }
 
@@ -1173,23 +1274,27 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function decodeUnsubAckBody(string $body): UnsubAckPacket
     {
-        $reader   = new WireReader($body);
-        $packetId = $reader->readTwoByteInteger('UNSUBACK packet identifier');
+        $reader   = new WireReader(data: $body);
+        $packetId = $reader->readTwoByteInteger(field: 'UNSUBACK packet identifier');
 
         if ($packetId === 0) {
             throw new ProtocolViolationException('An UNSUBACK packet identifier must not be zero');
         }
 
-        $bag         = PropertyDecoder::readSection($reader, PropertyContext::UNSUBACK, 'UNSUBACK');
-        $reasonCodes = $this->readReasonCodeList($reader, MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT, 'UNSUBACK');
+        $bag         = PropertyDecoder::readSection(reader: $reader, context: PropertyContext::UNSUBACK, packetName: 'UNSUBACK');
+        $reasonCodes = $this->readReasonCodeList(
+            reader: $reader,
+            type: MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT,
+            packetName: 'UNSUBACK'
+        );
 
-        $reader->assertConsumed('UNSUBACK packet');
+        $reader->assertConsumed(context: 'UNSUBACK packet');
 
         return new UnsubAckPacket(
-            $packetId,
-            $reasonCodes,
-            $bag->getString(PropertyIdentifier::REASON_STRING),
-            $bag->getUserProperties()
+            packetId: $packetId,
+            reasonCodes: $reasonCodes,
+            reasonString: $bag->getString(PropertyIdentifier::REASON_STRING),
+            userProperties: $bag->getUserProperties()
         );
     }
 
@@ -1232,20 +1337,20 @@ final class Mqtt5PacketCodec implements PacketCodec
             return chr($packet->reasonCode->value);
         }
 
-        $encoder = new PropertyEncoder(PropertyContext::DISCONNECT);
+        $encoder = new PropertyEncoder(context: PropertyContext::DISCONNECT);
 
         if ($packet->sessionExpiryInterval !== null) {
-            $encoder->add(PropertyIdentifier::SESSION_EXPIRY_INTERVAL, $packet->sessionExpiryInterval);
+            $encoder->add(identifier: PropertyIdentifier::SESSION_EXPIRY_INTERVAL, value: $packet->sessionExpiryInterval);
         }
 
         if ($packet->reasonString !== null) {
-            $encoder->add(PropertyIdentifier::REASON_STRING, $packet->reasonString);
+            $encoder->add(identifier: PropertyIdentifier::REASON_STRING, value: $packet->reasonString);
         }
 
         $this->addUserProperties($encoder, $packet->userProperties);
 
         if ($packet->serverReference !== null) {
-            $encoder->add(PropertyIdentifier::SERVER_REFERENCE, $packet->serverReference);
+            $encoder->add(identifier: PropertyIdentifier::SERVER_REFERENCE, value: $packet->serverReference);
         }
 
         return chr($packet->reasonCode->value) . $encoder->finish();
@@ -1260,25 +1365,25 @@ final class Mqtt5PacketCodec implements PacketCodec
             return new DisconnectPacket();
         }
 
-        $reader     = new WireReader($body);
+        $reader     = new WireReader(data: $body);
         $reasonCode = $this->readReasonCode($reader, MessageType::DISCONNECT);
 
         if ($reader->remaining() === 0) {
-            $reader->assertConsumed('DISCONNECT packet');
+            $reader->assertConsumed(context: 'DISCONNECT packet');
 
-            return new DisconnectPacket($reasonCode);
+            return new DisconnectPacket(reasonCode: $reasonCode);
         }
 
-        $bag = PropertyDecoder::readSection($reader, PropertyContext::DISCONNECT, 'DISCONNECT');
+        $bag = PropertyDecoder::readSection(reader: $reader, context: PropertyContext::DISCONNECT, packetName: 'DISCONNECT');
 
-        $reader->assertConsumed('DISCONNECT packet');
+        $reader->assertConsumed(context: 'DISCONNECT packet');
 
         return new DisconnectPacket(
-            $reasonCode,
-            $bag->getInt(PropertyIdentifier::SESSION_EXPIRY_INTERVAL),
-            $bag->getString(PropertyIdentifier::REASON_STRING),
-            $bag->getUserProperties(),
-            $bag->getString(PropertyIdentifier::SERVER_REFERENCE)
+            reasonCode: $reasonCode,
+            sessionExpiryInterval: $bag->getInt(PropertyIdentifier::SESSION_EXPIRY_INTERVAL),
+            reasonString: $bag->getString(PropertyIdentifier::REASON_STRING),
+            userProperties: $bag->getUserProperties(),
+            serverReference: $bag->getString(PropertyIdentifier::SERVER_REFERENCE)
         );
     }
 
@@ -1289,9 +1394,9 @@ final class Mqtt5PacketCodec implements PacketCodec
     {
         ReasonCodeValidator::assertValid(MessageType::AUTH, $packet->reasonCode);
         $this->assertAuthenticationConsistency(
-            $packet->authenticationMethod,
-            $packet->authenticationData,
-            'AUTH'
+            authenticationMethod: $packet->authenticationMethod,
+            authenticationData: $packet->authenticationData,
+            packetName: 'AUTH'
         );
 
         if (($packet->reasonCode === ReasonCode::CONTINUE_AUTHENTICATION
@@ -1314,18 +1419,18 @@ final class Mqtt5PacketCodec implements PacketCodec
             return chr($packet->reasonCode->value);
         }
 
-        $encoder = new PropertyEncoder(PropertyContext::AUTH);
+        $encoder = new PropertyEncoder(context: PropertyContext::AUTH);
 
         if ($packet->authenticationMethod !== null) {
-            $encoder->add(PropertyIdentifier::AUTHENTICATION_METHOD, $packet->authenticationMethod);
+            $encoder->add(identifier: PropertyIdentifier::AUTHENTICATION_METHOD, value: $packet->authenticationMethod);
         }
 
         if ($packet->authenticationData !== null) {
-            $encoder->add(PropertyIdentifier::AUTHENTICATION_DATA, $packet->authenticationData);
+            $encoder->add(identifier: PropertyIdentifier::AUTHENTICATION_DATA, value: $packet->authenticationData);
         }
 
         if ($packet->reasonString !== null) {
-            $encoder->add(PropertyIdentifier::REASON_STRING, $packet->reasonString);
+            $encoder->add(identifier: PropertyIdentifier::REASON_STRING, value: $packet->reasonString);
         }
 
         $this->addUserProperties($encoder, $packet->userProperties);
@@ -1342,7 +1447,7 @@ final class Mqtt5PacketCodec implements PacketCodec
             return new AuthPacket();
         }
 
-        $reader     = new WireReader($body);
+        $reader     = new WireReader(data: $body);
         $reasonCode = $this->readReasonCode($reader, MessageType::AUTH);
 
         $authenticationMethod = null;
@@ -1351,7 +1456,7 @@ final class Mqtt5PacketCodec implements PacketCodec
         $userProperties       = [];
 
         if ($reader->remaining() > 0) {
-            $bag = PropertyDecoder::readSection($reader, PropertyContext::AUTH, 'AUTH');
+            $bag = PropertyDecoder::readSection(reader: $reader, context: PropertyContext::AUTH, packetName: 'AUTH');
 
             $authenticationMethod = $bag->getString(PropertyIdentifier::AUTHENTICATION_METHOD);
             $authenticationData   = $bag->getString(PropertyIdentifier::AUTHENTICATION_DATA);
@@ -1359,9 +1464,13 @@ final class Mqtt5PacketCodec implements PacketCodec
             $userProperties       = $bag->getUserProperties();
         }
 
-        $reader->assertConsumed('AUTH packet');
+        $reader->assertConsumed(context: 'AUTH packet');
 
-        $this->assertAuthenticationConsistency($authenticationMethod, $authenticationData, 'AUTH');
+        $this->assertAuthenticationConsistency(
+            authenticationMethod: $authenticationMethod,
+            authenticationData: $authenticationData,
+            packetName: 'AUTH'
+        );
 
         if (($reasonCode === ReasonCode::CONTINUE_AUTHENTICATION
                 || $reasonCode === ReasonCode::REAUTHENTICATE)
@@ -1371,11 +1480,11 @@ final class Mqtt5PacketCodec implements PacketCodec
         }
 
         return new AuthPacket(
-            $reasonCode,
-            $authenticationMethod,
-            $authenticationData,
-            $reasonString,
-            $userProperties
+            reasonCode: $reasonCode,
+            authenticationMethod: $authenticationMethod,
+            authenticationData: $authenticationData,
+            reasonString: $reasonString,
+            userProperties: $userProperties
         );
     }
 
@@ -1390,10 +1499,10 @@ final class Mqtt5PacketCodec implements PacketCodec
         array $userProperties,
     ): string
     {
-        $encoder = new PropertyEncoder($context);
+        $encoder = new PropertyEncoder(context: $context);
 
         if ($reasonString !== null) {
-            $encoder->add(PropertyIdentifier::REASON_STRING, $reasonString);
+            $encoder->add(identifier: PropertyIdentifier::REASON_STRING, value: $reasonString);
         }
 
         $this->addUserProperties($encoder, $userProperties);
@@ -1415,7 +1524,7 @@ final class Mqtt5PacketCodec implements PacketCodec
         $reasonCodes = [];
 
         while ($reader->remaining() > 0) {
-            $value      = $reader->readByte($packetName . ' reason code');
+            $value      = $reader->readByte(field: $packetName . ' reason code');
             $reasonCode = ReasonCode::tryFrom($value);
 
             if ($reasonCode === null) {
@@ -1438,7 +1547,7 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function readReasonCode(WireReader $reader, MessageType $type): ReasonCode
     {
-        $value      = $reader->readByte($type->value . ' reason code');
+        $value      = $reader->readByte(field: $type->value . ' reason code');
         $reasonCode = ReasonCode::tryFrom($value);
 
         if ($reasonCode === null) {
@@ -1466,7 +1575,7 @@ final class Mqtt5PacketCodec implements PacketCodec
                 throw new ProtocolViolationException('A user property must be a UserProperty instance');
             }
 
-            $encoder->add(PropertyIdentifier::USER_PROPERTY, $userProperty);
+            $encoder->add(identifier: PropertyIdentifier::USER_PROPERTY, value: $userProperty);
         }
     }
 
@@ -1521,7 +1630,7 @@ final class Mqtt5PacketCodec implements PacketCodec
     private function frame(MessageType $type, int $flags, string $body): string
     {
         return chr(($this->nibbleFor($type) << 4) | ($flags & 0x0F))
-            . Wire::encodeVariableByteInteger(strlen($body))
+            . Wire::encodeVariableByteInteger(value: strlen($body))
             . $body;
     }
 
@@ -1537,7 +1646,7 @@ final class Mqtt5PacketCodec implements PacketCodec
                 throw new InvalidMessageException('The PUBLISH fixed header contains an invalid QoS of 3.');
             }
 
-            if ($qualityOfService === 0 && ($flags & 0x08) !== 0) {
+            if ($qualityOfService === QualityOfService::AT_MOST_ONCE && ($flags & 0x08) !== 0) {
                 throw new InvalidMessageException('The DUP fixed header flag must be zero for QoS 0 PUBLISH packets.');
             }
 

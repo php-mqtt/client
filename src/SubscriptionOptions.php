@@ -24,7 +24,7 @@ final class SubscriptionOptions
      */
     public function __construct(
         public readonly string $topicFilter,
-        public readonly int $qualityOfService = 0,
+        public readonly int $qualityOfService = QualityOfService::AT_MOST_ONCE,
         public readonly bool $noLocal = false,
         public readonly bool $retainAsPublished = false,
         public readonly RetainHandling $retainHandling = RetainHandling::SEND_ALWAYS,
@@ -34,7 +34,7 @@ final class SubscriptionOptions
     )
     {
         self::validateTopicFilter('topic filter', $this->topicFilter);
-        self::validateRange('quality of service', $this->qualityOfService, 0, 2);
+        self::validateRange('quality of service', $this->qualityOfService, QualityOfService::AT_MOST_ONCE, QualityOfService::EXACTLY_ONCE);
         self::validateSubscriptionIdentifier($this->subscriptionIdentifier);
         self::validateUserProperties($this->userProperties);
 

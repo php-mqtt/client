@@ -167,7 +167,7 @@ class Mqtt5DisconnectTest extends TestCase
         $this->assertNull($disconnect->serverReference);
     }
 
-    public function testServerDisconnectDuringHandshakeIsRejected(): void
+    public function testServerDisconnectDuringHandshakeFailsConnection(): void
     {
         $peer = new ScriptedPeer();
         $peer->autoConnack = false;
@@ -182,7 +182,7 @@ class Mqtt5DisconnectTest extends TestCase
 
         $client = $this->createClient($peer, 'handshake-disconnect-client');
 
-        $this->expectException(ProtocolViolationException::class);
+        $this->expectException(ConnectingToBrokerFailedException::class);
 
         try {
             $client->connect();

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Protocol\Mqtt5;
 
+use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\AcknowledgementHandle;
 use PhpMqtt\Client\AcknowledgementResult;
 use PhpMqtt\Client\AuthenticationChallenge;
@@ -444,10 +445,17 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $pendingMessage = null;
         $handle         = null;
 
-        if ($qualityOfService > 0) {
+        if ($qualityOfService > QualityOfService::AT_MOST_ONCE) {
             $packetId = $repository->newMessageId();
 
-            $pendingMessage = new PublishedMessage($packetId, $pendingTopic, $message, $qualityOfService, $retain, $options);
+            $pendingMessage = new PublishedMessage(
+                messageId: $packetId,
+                topicName: $pendingTopic,
+                message: $message,
+                qualityOfService: $qualityOfService,
+                retain: $retain,
+                publishOptions: $options
+            );
             $pendingMessage->setLastSentAt($runtime->currentDateTime());
 
             if ($options?->messageExpiryInterval !== null) {
@@ -455,19 +463,21 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             $handle = new AcknowledgementHandle(
-                $packetId,
-                $qualityOfService === 1 ? MessageType::PUBLISH_ACKNOWLEDGEMENT : MessageType::PUBLISH_COMPLETE
+                packetIdentifier: $packetId,
+                messageType: $qualityOfService === QualityOfService::AT_LEAST_ONCE
+                    ? MessageType::PUBLISH_ACKNOWLEDGEMENT
+                    : MessageType::PUBLISH_COMPLETE
             );
         }
 
         $packet = new PublishPacket(
-            $topic,
-            $message,
-            $qualityOfService,
-            false,
-            $retain,
-            $packetId,
-            $this->buildPublishProperties($options)
+            topic: $topic,
+            payload: $message,
+            qualityOfService: $qualityOfService,
+            duplicate: false,
+            retain: $retain,
+            packetId: $packetId,
+            properties: $this->buildPublishProperties($options)
         );
 
         // Validate the outbound packet size before adding pending state or firing hooks.
@@ -479,18 +489,25 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         if (($client = $runtime->getClient()) !== null) {
-            $runtime->runPublishEventHandlers($client, $topic, $message, $packetId, $qualityOfService, $retain);
+            $runtime->runPublishEventHandlers(
+                client: $client,
+                topic: $topic,
+                message: $message,
+                messageId: $packetId,
+                qualityOfService: $qualityOfService,
+                retain: $retain
+            );
         }
 
-        if ($qualityOfService === 0) {
+        if ($qualityOfService === QualityOfService::AT_MOST_ONCE) {
             $this->registerOutboundTopicAlias($session, $packet);
-            $this->writePublishPacket($runtime, $encoded, $packet);
+            $this->writePublishPacket(runtime: $runtime, encoded: $encoded, packet: $packet);
         } elseif ($this->hasPublishCredit($session)) {
             $pendingMessage->markAsSent();
             $session->markPublishInFlight($pendingMessage->getMessageId());
             $this->registerOutboundTopicAlias($session, $packet);
 
-            $this->writePublishPacket($runtime, $encoded, $packet);
+            $this->writePublishPacket(runtime: $runtime, encoded: $encoded, packet: $packet);
         }
 
         return $handle;
@@ -513,14 +530,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $this->assertSubscriptionSupported($connectionInfo, $subscriptionOptions);
 
             $subscriptions[$index] = new Subscription(
-                $subscriptionOptions->topicFilter,
-                $subscriptionOptions->qualityOfService,
-                $subscriptionOptions->callback,
-                $subscriptionOptions->subscriptionIdentifier,
-                $subscriptionOptions->userProperties,
-                $subscriptionOptions->noLocal,
-                $subscriptionOptions->retainAsPublished,
-                $subscriptionOptions->retainHandling
+                topicFilter: $subscriptionOptions->topicFilter,
+                qualityOfService: $subscriptionOptions->qualityOfService,
+                callback: $subscriptionOptions->callback,
+                subscriptionIdentifier: $subscriptionOptions->subscriptionIdentifier,
+                userProperties: $subscriptionOptions->userProperties,
+                noLocal: $subscriptionOptions->noLocal,
+                retainAsPublished: $subscriptionOptions->retainAsPublished,
+                retainHandling: $subscriptionOptions->retainHandling
             );
 
             if ($subscriptionOptions->subscriptionIdentifier !== null) {
@@ -539,8 +556,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $packetId = $repository->newMessageId();
 
             if ($handle === null) {
-                $handle                          = new AcknowledgementHandle($packetId, MessageType::SUBSCRIBE_ACKNOWLEDGEMENT);
-                $operation                       = new PendingSubscribeOperation($handle, $packetId);
+                $handle                          = new AcknowledgementHandle(
+                    packetIdentifier: $packetId,
+                    messageType: MessageType::SUBSCRIBE_ACKNOWLEDGEMENT
+                );
+                $operation                       = new PendingSubscribeOperation(handle: $handle, firstPacketId: $packetId);
                 $operation->subscriptionsByIndex = $subscriptions;
             }
 
@@ -551,19 +571,19 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $topics = [];
             foreach ($groupSubs as $subscription) {
                 $topics[] = new SubscriptionTopic(
-                    $subscription->getTopicFilter(),
-                    $subscription->getQualityOfServiceLevel(),
-                    $subscription->isNoLocal(),
-                    $subscription->isRetainAsPublished(),
-                    $subscription->getRetainHandling()
+                    topicFilter: $subscription->getTopicFilter(),
+                    qualityOfService: $subscription->getQualityOfServiceLevel(),
+                    noLocal: $subscription->isNoLocal(),
+                    retainAsPublished: $subscription->isRetainAsPublished(),
+                    retainHandling: $subscription->getRetainHandling()
                 );
             }
 
             $packet = new SubscribePacket(
-                $packetId,
-                $topics,
-                $firstSubscription->getSubscriptionIdentifier(),
-                $firstSubscription->getUserProperties()
+                packetId: $packetId,
+                subscriptions: $topics,
+                subscriptionIdentifier: $firstSubscription->getSubscriptionIdentifier(),
+                userProperties: $firstSubscription->getUserProperties()
             );
 
             $encoded = $this->encodeOutboundPacket($session, $packet);
@@ -571,7 +591,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $operation->packetIndices[$packetId]         = $indices;
             $this->pendingSubscribeOperations[$packetId] = $operation;
 
-            $repository->addPendingOutgoingMessage(new SubscribeRequest($packetId, $groupSubs));
+            $repository->addPendingOutgoingMessage(new SubscribeRequest(messageId: $packetId, subscriptions: $groupSubs));
 
             // MQTT 5 allows the broker to send a PUBLISH before the SUBACK for the new
             // subscription. Register the local callback immediately so no early delivery is lost.
@@ -579,7 +599,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 $repository->addSubscription($subscription);
             }
 
-            $this->writeFlushedPacket($runtime, $encoded);
+            $this->writeFlushedPacket(runtime: $runtime, encoded: $encoded);
         }
 
         return $handle;
@@ -597,21 +617,24 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $session    = $this->getSession($session);
         $repository = $this->getRepository();
         $packetId   = $repository->newMessageId();
-        $handle     = new AcknowledgementHandle($packetId, MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT);
+        $handle     = new AcknowledgementHandle(
+            packetIdentifier: $packetId,
+            messageType: MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT
+        );
 
         $encoded = $this->encodeOutboundPacket($session, new UnsubscribePacket(
-            $packetId,
-            $options->topicFilters,
-            $options->userProperties
+            packetId: $packetId,
+            topicFilters: $options->topicFilters,
+            userProperties: $options->userProperties
         ));
 
-        $repository->addPendingOutgoingMessage(new UnsubscribeRequest($packetId, $options));
+        $repository->addPendingOutgoingMessage(new UnsubscribeRequest(messageId: $packetId, topicFilters: $options));
         $this->pendingUnsubscribes[$packetId] = [
             'handle'  => $handle,
             'filters' => $options->topicFilters,
         ];
 
-        $this->writeFlushedPacket($runtime, $encoded);
+        $this->writeFlushedPacket(runtime: $runtime, encoded: $encoded);
 
         return $handle;
     }
@@ -823,25 +846,25 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function buildConnectPacket(ConnectionSettings $settings, Mqtt5ConnectionOptions $options): ConnectPacket
     {
         $connectProperties = new ConnectProperties(
-            $options->sessionExpiryInterval,
-            $options->receiveMaximum,
-            $options->maximumPacketSize,
-            $options->topicAliasMaximum,
-            $options->requestResponseInformation,
-            $options->requestProblemInformation,
-            $options->userProperties,
-            $options->authenticationMethod,
-            $options->authenticationData
+            sessionExpiryInterval: $options->sessionExpiryInterval,
+            receiveMaximum: $options->receiveMaximum,
+            maximumPacketSize: $options->maximumPacketSize,
+            topicAliasMaximum: $options->topicAliasMaximum,
+            requestResponseInformation: $options->requestResponseInformation,
+            requestProblemInformation: $options->requestProblemInformation,
+            userProperties: $options->userProperties,
+            authenticationMethod: $options->authenticationMethod,
+            authenticationData: $options->authenticationData
         );
 
         return new ConnectPacket(
-            $this->clientId,
-            $options->cleanStart,
-            $settings->getKeepAliveInterval(),
-            $connectProperties,
-            $this->buildWillMessage($settings, $options),
-            $settings->getUsername(),
-            $settings->getPassword()
+            clientId: $this->clientId,
+            cleanStart: $options->cleanStart,
+            keepAlive: $settings->getKeepAliveInterval(),
+            properties: $connectProperties,
+            will: $this->buildWillMessage($settings, $options),
+            username: $settings->getUsername(),
+            password: $settings->getPassword()
         );
     }
 
@@ -859,10 +882,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         return new WillMessage(
-            (string) $settings->getLastWillTopic(),
-            (string) $settings->getLastWillMessage(),
-            $settings->getLastWillQualityOfService(),
-            $settings->shouldRetainLastWill()
+            topic: (string) $settings->getLastWillTopic(),
+            payload: (string) $settings->getLastWillMessage(),
+            qualityOfService: $settings->getLastWillQualityOfService(),
+            retain: $settings->shouldRetainLastWill()
         );
     }
 
@@ -872,18 +895,18 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function buildWillMessageFromOptions(WillOptions $will): WillMessage
     {
         return new WillMessage(
-            $will->topic,
-            $will->payload,
-            $will->qualityOfService,
-            $will->retain,
-            new WillProperties(
-                $will->willDelayInterval,
-                $will->payloadFormatIndicator,
-                $will->messageExpiryInterval,
-                $will->contentType,
-                $will->responseTopic,
-                $will->correlationData,
-                $will->userProperties
+            topic: $will->topic,
+            payload: $will->payload,
+            qualityOfService: $will->qualityOfService,
+            retain: $will->retain,
+            properties: new WillProperties(
+                willDelayInterval: $will->willDelayInterval,
+                payloadFormatIndicator: $will->payloadFormatIndicator,
+                messageExpiryInterval: $will->messageExpiryInterval,
+                contentType: $will->contentType,
+                responseTopic: $will->responseTopic,
+                correlationData: $will->correlationData,
+                userProperties: $will->userProperties
             )
         );
     }
@@ -902,14 +925,28 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     ): ConnAckPacket
     {
         $handshake = new ConnectionHandshake(
-            $connectPacket->clientId,
-            $options,
-            $this->hasLocalSessionState()
+            clientId: $connectPacket->clientId,
+            options: $options,
+            hasLocalSessionState: $this->hasLocalSessionState()
         );
         $startedAt = $runtime->now();
 
         while (!$handshake->getState()->isTerminal()) {
-            $packet = $this->readNextPacket($runtime, $settings, $startedAt, $options->maximumPacketSize);
+            $packet = $this->readNextPacket(
+                runtime: $runtime,
+                settings: $settings,
+                startedAt: $startedAt,
+                maximumPacketSize: $options->maximumPacketSize
+            );
+
+            if ($packet instanceof DisconnectPacket) {
+                $serverDisconnect = $this->buildServerDisconnect($packet);
+
+                $this->lastServerDisconnect = $serverDisconnect;
+                $this->logServerDisconnect($runtime, $serverDisconnect, 'during the handshake');
+
+                $this->throwDisconnectFailure($packet);
+            }
 
             if ($packet instanceof AuthPacket
                 && $handshake->getAuthPacketCount() >= ConnectionHandshake::MAX_AUTH_ROUNDS
@@ -932,25 +969,16 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 }
 
                 $this->respondToAuthenticationChallenge(
-                    $runtime,
-                    $options,
-                    $packet->authenticationData,
-                    $packet->reasonString,
-                    $packet->userProperties,
-                    false,
-                    $handshake->getAuthPacketCount()
+                    runtime: $runtime,
+                    options: $options,
+                    serverData: $packet->authenticationData,
+                    reasonString: $packet->reasonString,
+                    userProperties: $packet->userProperties,
+                    reauthentication: false,
+                    round: $handshake->getAuthPacketCount()
                 );
 
                 continue;
-            }
-
-            if ($packet instanceof DisconnectPacket) {
-                $serverDisconnect = $this->buildServerDisconnect($packet);
-
-                $this->lastServerDisconnect = $serverDisconnect;
-                $this->logServerDisconnect($runtime, $serverDisconnect, 'during the handshake');
-
-                $this->throwDisconnectFailure($packet);
             }
         }
 
@@ -1024,7 +1052,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 );
             }
 
-            $chunk = $runtime->readFromSocket($bytesToRead, false, $remainingConnectTimeout);
+            $chunk = $runtime->readFromSocket(limit: $bytesToRead, withoutBlocking: false, timeout: $remainingConnectTimeout);
 
             if ($chunk !== '') {
                 $runtime->appendToBuffer($chunk);
@@ -1040,25 +1068,25 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $properties = $connAck->properties;
 
         return new ConnectionInfo(
-            $connAck->sessionPresent,
-            $connAck->reasonCode,
-            $properties->assignedClientIdentifier,
-            $properties->serverKeepAlive,
-            $properties->receiveMaximum ?? 65535,
-            $properties->maximumPacketSize ?? 268_435_455,
-            $properties->maximumQos ?? 2,
-            $properties->retainAvailable ?? true,
-            $properties->topicAliasMaximum ?? 0,
-            $properties->wildcardSubscriptionAvailable ?? true,
-            $properties->subscriptionIdentifiersAvailable ?? true,
-            $properties->sharedSubscriptionAvailable ?? true,
-            $properties->sessionExpiryInterval,
-            $properties->responseInformation,
-            $properties->serverReference,
-            $properties->authenticationMethod,
-            $properties->authenticationData,
-            $properties->reasonString,
-            $properties->userProperties
+            sessionPresent: $connAck->sessionPresent,
+            reasonCode: $connAck->reasonCode,
+            assignedClientIdentifier: $properties->assignedClientIdentifier,
+            serverKeepAlive: $properties->serverKeepAlive,
+            receiveMaximum: $properties->receiveMaximum ?? 65535,
+            maximumPacketSize: $properties->maximumPacketSize ?? 268_435_455,
+            maximumQos: $properties->maximumQos ?? QualityOfService::EXACTLY_ONCE,
+            retainAvailable: $properties->retainAvailable ?? true,
+            topicAliasMaximum: $properties->topicAliasMaximum ?? 0,
+            wildcardSubscriptionAvailable: $properties->wildcardSubscriptionAvailable ?? true,
+            subscriptionIdentifiersAvailable: $properties->subscriptionIdentifiersAvailable ?? true,
+            sharedSubscriptionAvailable: $properties->sharedSubscriptionAvailable ?? true,
+            sessionExpiryInterval: $properties->sessionExpiryInterval,
+            responseInformation: $properties->responseInformation,
+            serverReference: $properties->serverReference,
+            authenticationMethod: $properties->authenticationMethod,
+            authenticationData: $properties->authenticationData,
+            reasonString: $properties->reasonString,
+            userProperties: $properties->userProperties
         );
     }
 
@@ -1129,16 +1157,20 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         $data = $this->invokeAuthenticationHandler(
-            $options->authenticationMethod,
-            $serverData,
-            ReasonCode::CONTINUE_AUTHENTICATION,
-            $reauthentication,
-            $round,
-            $reasonString,
-            $userProperties
+            method: $options->authenticationMethod,
+            serverData: $serverData,
+            reasonCode: ReasonCode::CONTINUE_AUTHENTICATION,
+            reauthentication: $reauthentication,
+            round: $round,
+            reasonString: $reasonString,
+            userProperties: $userProperties
         );
 
-        $response = new AuthPacket(ReasonCode::CONTINUE_AUTHENTICATION, $options->authenticationMethod, $data);
+        $response = new AuthPacket(
+            reasonCode: ReasonCode::CONTINUE_AUTHENTICATION,
+            authenticationMethod: $options->authenticationMethod,
+            authenticationData: $data
+        );
 
         // The broker's maximum inbound packet size is not known until CONNACK, so encode
         // with the stateless codec here and send the AUTH response directly.
@@ -1170,13 +1202,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         $challenge = new AuthenticationChallenge(
-            $method,
-            $serverData,
-            $reasonCode,
-            $reauthentication,
-            $round,
-            $reasonString,
-            $userProperties
+            authenticationMethod: $method,
+            authenticationData: $serverData,
+            reasonCode: $reasonCode,
+            reauthentication: $reauthentication,
+            round: $round,
+            reasonString: $reasonString,
+            userProperties: $userProperties
         );
 
         try {
@@ -1220,11 +1252,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         return new ServerDisconnect(
-            $packet->reasonCode,
-            $packet->sessionExpiryInterval,
-            $packet->reasonString,
-            $packet->userProperties,
-            $packet->serverReference
+            reasonCode: $packet->reasonCode,
+            sessionExpiryInterval: $packet->sessionExpiryInterval,
+            reasonString: $packet->reasonString,
+            userProperties: $packet->userProperties,
+            serverReference: $packet->serverReference
         );
     }
 
@@ -1440,8 +1472,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $packetId = $repository->newMessageId();
 
             if ($operation === null) {
-                $handle                          = new AcknowledgementHandle($packetId, MessageType::SUBSCRIBE_ACKNOWLEDGEMENT);
-                $operation                       = new PendingSubscribeOperation($handle, $packetId);
+                $handle                          = new AcknowledgementHandle(
+                    packetIdentifier: $packetId,
+                    messageType: MessageType::SUBSCRIBE_ACKNOWLEDGEMENT
+                );
+                $operation                       = new PendingSubscribeOperation(handle: $handle, firstPacketId: $packetId);
                 $operation->subscriptionsByIndex = $subscriptions;
             }
 
@@ -1452,19 +1487,19 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             foreach ($groupSubs as $subscription) {
                 $topics[] = new SubscriptionTopic(
-                    $subscription->getTopicFilter(),
-                    $subscription->getQualityOfServiceLevel(),
-                    $subscription->isNoLocal(),
-                    $subscription->isRetainAsPublished(),
-                    $subscription->getRetainHandling()
+                    topicFilter: $subscription->getTopicFilter(),
+                    qualityOfService: $subscription->getQualityOfServiceLevel(),
+                    noLocal: $subscription->isNoLocal(),
+                    retainAsPublished: $subscription->isRetainAsPublished(),
+                    retainHandling: $subscription->getRetainHandling()
                 );
             }
 
             $packet = new SubscribePacket(
-                $packetId,
-                $topics,
-                $firstSubscription->getSubscriptionIdentifier(),
-                $firstSubscription->getUserProperties()
+                packetId: $packetId,
+                subscriptions: $topics,
+                subscriptionIdentifier: $firstSubscription->getSubscriptionIdentifier(),
+                userProperties: $firstSubscription->getUserProperties()
             );
 
             $encoded = $this->encodeOutboundPacket($session, $packet);
@@ -1472,7 +1507,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $operation->packetIndices[$packetId]         = $group['indices'];
             $this->pendingSubscribeOperations[$packetId] = $operation;
 
-            $repository->addPendingOutgoingMessage(new SubscribeRequest($packetId, $groupSubs));
+            $repository->addPendingOutgoingMessage(new SubscribeRequest(messageId: $packetId, subscriptions: $groupSubs));
 
             $runtime->writeToSocket($encoded);
         }
@@ -1665,7 +1700,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 throw $e;
             }
 
-            if ($packet->qualityOfService === 0) {
+            if ($packet->qualityOfService === QualityOfService::AT_MOST_ONCE) {
                 // QoS 0 has no retry semantics. Reconnect may restore the client, but the
                 // ambiguous QoS 0 PUBLISH is not sent again.
                 return;
@@ -1693,7 +1728,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      */
     private function checkPendingPublishCapabilities(ConnectionInfo $info, Repository $repository): void
     {
-        if ($info->maximumQos === 2 && $info->retainAvailable) {
+        if ($info->maximumQos === QualityOfService::EXACTLY_ONCE && $info->retainAvailable) {
             return;
         }
 
@@ -1824,21 +1859,21 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         foreach ($subscriptions as $subscription) {
             $topics[] = new SubscriptionTopic(
-                $subscription->getTopicFilter(),
-                $subscription->getQualityOfServiceLevel(),
-                $subscription->isNoLocal(),
-                $subscription->isRetainAsPublished(),
-                $subscription->getRetainHandling()
+                topicFilter: $subscription->getTopicFilter(),
+                qualityOfService: $subscription->getQualityOfServiceLevel(),
+                noLocal: $subscription->isNoLocal(),
+                retainAsPublished: $subscription->isRetainAsPublished(),
+                retainHandling: $subscription->getRetainHandling()
             );
         }
 
         $firstSubscription = $subscriptions[0] ?? null;
 
         return new SubscribePacket(
-            $request->getMessageId(),
-            $topics,
-            $firstSubscription?->getSubscriptionIdentifier(),
-            $firstSubscription?->getUserProperties() ?? []
+            packetId: $request->getMessageId(),
+            subscriptions: $topics,
+            subscriptionIdentifier: $firstSubscription?->getSubscriptionIdentifier(),
+            userProperties: $firstSubscription?->getUserProperties() ?? []
         );
     }
 
@@ -1857,7 +1892,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         foreach ($pendingMessages as $pendingMessage) {
             if ($pendingMessage instanceof PublishedMessage
-                && $pendingMessage->getQualityOfServiceLevel() === 2
+                && $pendingMessage->getQualityOfServiceLevel() === QualityOfService::EXACTLY_ONCE
                 && $pendingMessage->hasBeenReceived()
             ) {
                 $pubRelMessages[] = $pendingMessage;
@@ -1891,7 +1926,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             $now = $runtime->now();
 
-            if ($pendingMessage->getQualityOfServiceLevel() === 2 && $pendingMessage->hasBeenReceived()) {
+            if ($pendingMessage->getQualityOfServiceLevel() === QualityOfService::EXACTLY_ONCE && $pendingMessage->hasBeenReceived()) {
                 $encoded = $this->encodeOutboundPacket($session, new PubRelPacket($packetId));
 
                 $session->markPublishInFlight($packetId);
@@ -2001,7 +2036,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 continue;
             }
 
-            if ($pendingMessage->getQualityOfServiceLevel() === 2 && $pendingMessage->hasBeenReceived()) {
+            if ($pendingMessage->getQualityOfServiceLevel() === QualityOfService::EXACTLY_ONCE && $pendingMessage->hasBeenReceived()) {
                 continue;
             }
 
@@ -2126,7 +2161,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $repository = $this->getRepository();
         $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
 
-        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== 1) {
+        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== QualityOfService::AT_LEAST_ONCE) {
             return;
         }
 
@@ -2146,7 +2181,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $repository = $this->getRepository();
         $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
 
-        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== 2) {
+        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== QualityOfService::EXACTLY_ONCE) {
             return;
         }
 
@@ -2179,7 +2214,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $repository = $this->getRepository();
         $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
 
-        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== 2) {
+        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== QualityOfService::EXACTLY_ONCE) {
             throw new ProtocolViolationException(sprintf(
                 'Received PUBCOMP for packet identifier [%d] without a matching pending QoS 2 PUBLISH.',
                 $packet->packetId
@@ -2254,7 +2289,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $topic = $this->resolveIncomingTopic($session, $packet);
 
-        if ($packet->qualityOfService > 0) {
+        if ($packet->qualityOfService > QualityOfService::AT_MOST_ONCE) {
             $repository = $this->getRepository();
             $existing   = $repository->getPendingIncomingMessage((int) $packet->packetId);
 
@@ -2280,7 +2315,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $packet->properties
         );
 
-        if ($packet->qualityOfService === 2) {
+        if ($packet->qualityOfService === QualityOfService::EXACTLY_ONCE) {
             // Validate subscription identifiers before storing state or sending PUBREC, so a
             // malformed QoS 2 delivery is never acknowledged as accepted. Snapshot the resolved
             // subscriptions so later local unsubscribe/resubscribe activity cannot invalidate
@@ -2315,7 +2350,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $this->deliverIncomingMessage($runtime, $message, null, $session);
 
-        if ($packet->qualityOfService === 1) {
+        if ($packet->qualityOfService === QualityOfService::AT_LEAST_ONCE) {
             $encoded = $this->encodeOutboundPacket($session, new PubAckPacket((int) $packet->packetId, ReasonCode::SUCCESS));
             $runtime->writeToSocket($encoded);
         }

@@ -6,7 +6,7 @@ This is the next major release after the 2.x line (latest 2.x release: `2.4.0`).
 client, renames the MQTT 3 client, replaces the protocol version string constants with native enums,
 and removes the `myclabs/php-enum` dependency. `v3.0.0` is the recommended semantic version target;
 see [Release and versioning guidance](#release-and-versioning-guidance) and the README sections
-[Migrating from `MqttClient` (2.x) to `Mqtt3Client`](README.md#migrating-from-mqttclient-2x-to-mqtt3client),
+[Migrating from `php-mqtt/client` 2.x to 3.x](MIGRATE_2.x_to_3.x.md),
 [MQTT 5 support matrix](README.md#mqtt-5-support-matrix) and
 [Unsupported and deferred MQTT 5 features](README.md#unsupported-and-deferred-mqtt-5-features).
 
@@ -37,6 +37,9 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
   (`MQTT_3_1` or `MQTT_3_1_1`) instead of the string constants `MqttClient::MQTT_3_1` /
   `MqttClient::MQTT_3_1_1`. Passing strings is no longer supported and results in a `TypeError`.
 - The minimum PHP version is now `8.1` to support native enums.
+- QoS level constants moved to `\PhpMqtt\Client\QualityOfService` (`AT_MOST_ONCE`, `AT_LEAST_ONCE`,
+  `EXACTLY_ONCE`). The old `MqttClient::QOS_*`, `Mqtt3Client::QOS_*`, `Mqtt5Client::QOS_*` and
+  `BaseMessageProcessor::QOS_*` constants are removed.
 - TLS connections now negotiate TLS 1.2 or TLS 1.3 by default. To restore the previous
   `STREAM_CRYPTO_METHOD_ANY_CLIENT` behavior (which also permits older TLS versions), configure
   `ConnectionSettings::setTlsCryptoMethod(STREAM_CRYPTO_METHOD_ANY_CLIENT)`.
@@ -159,6 +162,7 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 
 ### Changed
 
+- The internal socket read buffer size is no longer exposed as a public constant on `Mqtt5Client`.
 - Protocol-neutral transport and runtime behavior (stream/TLS transport, partial writes, buffer management,
   timers, hooks, byte counters, reconnect scheduling and common errors) has been extracted into
   `Transport\StreamTransport` and `Runtime\ClientRuntime` with injectable `Contracts\Transport` and
@@ -190,7 +194,8 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
 
 - MQTT 3 applications: rename `MqttClient` to `Mqtt3Client`, replace `Contracts\MqttClient` with
   `Contracts\Client`, pass `Mqtt3ProtocolVersion` enum cases instead of string constants, and replace
-  `MessageType` method calls with enum cases/strict comparisons. See the README migration section.
+  `MessageType` method calls with enum cases/strict comparisons, and replace `QOS_*` constants with
+  `QualityOfService` constants. See [MIGRATE_2.x_to_3.x.md](MIGRATE_2.x_to_3.x.md).
 - MQTT 5 applications: create an `Mqtt5Client` and pass `Mqtt5ConnectionOptions` through
   `ConnectionSettings::setMqtt5Options()`. When running both protocol families, use separate client
   instances and separate repositories; never share a repository between clients.

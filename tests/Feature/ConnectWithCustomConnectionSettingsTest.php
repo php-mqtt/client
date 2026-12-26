@@ -6,6 +6,8 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use PhpMqtt\Client\QualityOfService;
+
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt3ProtocolVersion;
@@ -25,7 +27,7 @@ class ConnectWithCustomConnectionSettingsTest extends TestCase
         $connectionSettings = (new ConnectionSettings)
             ->setLastWillTopic('foo/last/will')
             ->setLastWillMessage('baz is out!')
-            ->setLastWillQualityOfService(Mqtt3Client::QOS_AT_MOST_ONCE)
+            ->setLastWillQualityOfService(QualityOfService::AT_MOST_ONCE)
             ->setRetainLastWill(true)
             ->setConnectTimeout(3)
             ->setSocketTimeout(3)
@@ -57,7 +59,7 @@ class ConnectWithCustomConnectionSettingsTest extends TestCase
         $connectionSettings = (new ConnectionSettings)
             ->setLastWillTopic('foo/last/will')
             ->setLastWillMessage('baz is out!')
-            ->setLastWillQualityOfService(Mqtt3Client::QOS_AT_MOST_ONCE)
+            ->setLastWillQualityOfService(QualityOfService::AT_MOST_ONCE)
             ->setRetainLastWill(true)
             ->setConnectTimeout(3)
             ->setSocketTimeout(3)

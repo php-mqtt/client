@@ -23,7 +23,7 @@ class Subscription
      */
     public function __construct(
         private string $topicFilter,
-        private int $qualityOfService = 0,
+        private int $qualityOfService = QualityOfService::AT_MOST_ONCE,
         private ?\Closure $callback = null,
         private ?int $subscriptionIdentifier = null,
         private array $userProperties = [],

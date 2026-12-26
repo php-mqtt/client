@@ -442,7 +442,7 @@ class Mqtt5ConnectionTest extends TestCase
         }
     }
 
-    public function testServerDisconnectBeforeConnackIsProtocolViolation(): void
+    public function testServerDisconnectBeforeConnackFailsConnection(): void
     {
         $peer = new ScriptedPeer();
         $peer->autoConnack = false;
@@ -454,7 +454,7 @@ class Mqtt5ConnectionTest extends TestCase
 
         $client = $this->createClient($peer, 'disconnect-client');
 
-        $this->expectException(ProtocolViolationException::class);
+        $this->expectException(ConnectingToBrokerFailedException::class);
 
         try {
             $client->connect();

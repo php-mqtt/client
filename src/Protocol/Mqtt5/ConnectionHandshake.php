@@ -12,10 +12,10 @@ use PhpMqtt\Client\ReasonCode;
 /**
  * Deterministic state machine for the MQTT 5 connection handshake.
  *
- * Only AUTH, CONNACK and DISCONNECT packets are legal while the handshake is
- * in progress. The state machine validates packet ordering, transitioning
- * rules and server DISCONNECT properties, but leaves encoding, reading,
- * authentication callbacks and error translation to the protocol driver.
+ * Only AUTH and CONNACK packets are legal while the handshake is in progress.
+ * The state machine validates packet ordering and transitioning rules, but
+ * leaves encoding, reading, authentication callbacks and error translation to
+ * the protocol driver.
  * Enhanced authentication is bounded to {@see self::MAX_AUTH_ROUNDS} broker
  * AUTH challenges.
  *
@@ -32,8 +32,6 @@ final class ConnectionHandshake
     private ConnectionHandshakeState $state = ConnectionHandshakeState::AWAITING_CONNACK;
 
     private ?ConnAckPacket $connAck = null;
-
-    private ?DisconnectPacket $disconnect = null;
 
     private int $authPacketCount = 0;
 
@@ -62,14 +60,6 @@ final class ConnectionHandshake
     public function getConnAck(): ?ConnAckPacket
     {
         return $this->connAck;
-    }
-
-    /**
-     * Returns the accepted DISCONNECT packet, if the broker sent one.
-     */
-    public function getDisconnect(): ?DisconnectPacket
-    {
-        return $this->disconnect;
     }
 
     /**
@@ -107,14 +97,8 @@ final class ConnectionHandshake
             return;
         }
 
-        if ($packet instanceof DisconnectPacket) {
-            $this->acceptDisconnect($packet);
-
-            return;
-        }
-
         throw new ProtocolViolationException(sprintf(
-            'Expected an AUTH, CONNACK or DISCONNECT packet during the MQTT 5 connection handshake, received %s',
+            'Expected an AUTH or CONNACK packet during the MQTT 5 connection handshake, received %s',
             $packet->getType()->value
         ));
     }
@@ -148,16 +132,6 @@ final class ConnectionHandshake
 
         $this->state = ConnectionHandshakeState::AUTHENTICATING;
         $this->authPacketCount++;
-    }
-
-    /**
-     * Rejects a DISCONNECT packet received before a successful CONNACK.
-     */
-    private function acceptDisconnect(DisconnectPacket $packet): void
-    {
-        throw new ProtocolViolationException(
-            'The broker must not send a DISCONNECT packet before a successful CONNACK'
-        );
     }
 
     /**
