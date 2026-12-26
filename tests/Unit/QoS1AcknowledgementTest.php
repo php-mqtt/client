@@ -37,6 +37,27 @@ class QoS1AcknowledgementTest extends TestCase
         parent::tearDown();
     }
 
+    public function testInvalidQoSDoesNotQueueOrSendPackets(): void
+    {
+        foreach ([-1, 3, 4] as $qos) {
+            foreach (['publish', 'subscribe'] as $method) {
+                try {
+                    if ($method === 'publish') {
+                        $this->client->publish('events', 'value', $qos);
+                    } else {
+                        $this->client->subscribe('events', null, $qos);
+                    }
+                    $this->fail('Expected invalid QoS to be rejected.');
+                } catch (\InvalidArgumentException $exception) {
+                    $this->assertStringContainsString('QoS', $exception->getMessage());
+                }
+            }
+        }
+
+        $this->assertSame([], $this->client->events);
+        $this->assertSame(0, $this->repository->countPendingOutgoingMessages());
+    }
+
     public function testPublishBeforeSubackReachesThePendingSubscriptionBeforePuback(): void
     {
         $client = $this->client;
