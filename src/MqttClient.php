@@ -140,7 +140,8 @@ class MqttClient implements ClientContract
             throw $e;
         }
 
-        $this->connected = true;
+        $this->pingResponseExpectedUntil = null;
+        $this->connected                 = true;
 
         $this->runConnectedEventHandlers($isAutoReconnect);
     }
