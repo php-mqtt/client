@@ -82,6 +82,12 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /** @var array<int, AcknowledgementHandle> */
     private array $pendingPublishHandles = [];
 
+    /** @var \SplQueue<int> Packet ids of pending outgoing publishes awaiting transmission or replay. */
+    private \SplQueue $pendingPublishQueue;
+
+    /** @var array<int, true> Pending outgoing publish packet ids which carry a message-expiry deadline. */
+    private array $expiringPublishIds = [];
+
     /** @var array<int, PendingSubscribeOperation> */
     private array $pendingSubscribeOperations = [];
 
@@ -105,7 +111,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         ?PacketCodec $codec = null,
     )
     {
-        $this->codec = $codec ?? new Mqtt5PacketCodec();
+        $this->codec               = $codec ?? new Mqtt5PacketCodec();
+        $this->pendingPublishQueue = new \SplQueue();
     }
 
     /**
@@ -271,6 +278,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $this->connectOptions               = $options;
         $this->lastServerDisconnect         = null;
         $this->knownSubscriptionIdentifiers = [];
+        $this->pendingPublishQueue          = new \SplQueue();
+        $this->expiringPublishIds           = [];
 
         foreach ($repository->getSubscriptions() as $subscription) {
             if ($subscription->getSubscriptionIdentifier() !== null) {
@@ -518,6 +527,12 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $this->registerOutboundTopicAlias($session, $packet);
 
             $this->writePublishPacket(runtime: $runtime, encoded: $encoded, packet: $packet);
+        } else {
+            $this->pendingPublishQueue->enqueue($pendingMessage->getMessageId());
+
+            if ($pendingMessage->getExpiresAt() !== null) {
+                $this->expiringPublishIds[$pendingMessage->getMessageId()] = true;
+            }
         }
 
         return $handle;
@@ -1347,6 +1362,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $message = 'The session was not resumed by the broker. The pending operation was discarded.';
 
+        $this->pendingPublishQueue = new \SplQueue();
+        $this->expiringPublishIds  = [];
+
         $pendingUnsubscribeFilters = [];
 
         foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
@@ -1798,6 +1816,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function replayPendingOutgoingMessages(Mqtt5Session $session, ClientRuntime $runtime, Repository $repository): void
     {
         $this->checkPendingPublishCapabilities($session->getConnectionInfo(), $repository);
+        $this->rebuildPendingPublishQueue($repository);
         $this->flushPendingOutgoingMessages($session, $runtime, false);
 
         foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
@@ -1919,37 +1938,21 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $repository = $this->getRepository();
 
-        $pendingMessages = $repository->getPendingOutgoingMessagesLastSentBefore(null);
-        $pubRelMessages  = [];
-        $otherMessages   = [];
+        while (!$this->pendingPublishQueue->isEmpty()) {
+            $session        = $this->getSession($session);
+            $packetId       = $this->pendingPublishQueue->bottom();
+            $pendingMessage = $repository->getPendingOutgoingMessage($packetId);
 
-        foreach ($pendingMessages as $pendingMessage) {
-            if ($pendingMessage instanceof PublishedMessage
-                && $pendingMessage->getQualityOfServiceLevel() === QualityOfService::EXACTLY_ONCE
-                && $pendingMessage->hasBeenReceived()
-            ) {
-                $pubRelMessages[] = $pendingMessage;
-            } else {
-                $otherMessages[] = $pendingMessage;
-            }
-        }
-
-        usort(
-            array: $pubRelMessages,
-            callback: static fn (PublishedMessage $left, PublishedMessage $right): int => ($left->getReceivedSequence() ?? PHP_INT_MAX)
-                <=> ($right->getReceivedSequence() ?? PHP_INT_MAX)
-        );
-        $pendingMessages = array_merge($pubRelMessages, $otherMessages);
-
-        foreach ($pendingMessages as $pendingMessage) {
             if (!$pendingMessage instanceof PublishedMessage) {
+                $this->pendingPublishQueue->dequeue();
+                unset($this->expiringPublishIds[$packetId]);
+
                 continue;
             }
 
-            $session  = $this->getSession($session);
-            $packetId = $pendingMessage->getMessageId();
-
             if ($session->isPublishInFlight($packetId)) {
+                $this->pendingPublishQueue->dequeue();
+
                 continue;
             }
 
@@ -1970,12 +1973,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
                 $pendingMessage->setLastSentAt($runtime->currentDateTime());
                 $pendingMessage->incrementSendingAttempts();
+                $this->pendingPublishQueue->dequeue();
 
                 continue;
             }
 
             if (!$pendingMessage->hasBeenSent() && $this->isPendingPublishExpired($pendingMessage, $now)) {
                 $this->discardExpiredPublish($session, $packetId);
+                $this->pendingPublishQueue->dequeue();
 
                 continue;
             }
@@ -2008,6 +2013,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                     userProperties: [],
                     packetId: $packetId
                 ));
+                $this->pendingPublishQueue->dequeue();
 
                 continue;
             }
@@ -2022,6 +2028,48 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             $pendingMessage->setLastSentAt($runtime->currentDateTime());
             $pendingMessage->incrementSendingAttempts();
+            $this->pendingPublishQueue->dequeue();
+            unset($this->expiringPublishIds[$packetId]);
+        }
+    }
+
+    /**
+     * Rebuilds the ordered pending-publish queue from repository state, e.g. after reconnect.
+     */
+    private function rebuildPendingPublishQueue(Repository $repository): void
+    {
+        $this->pendingPublishQueue = new \SplQueue();
+        $this->expiringPublishIds  = [];
+
+        $pubRelMessages = [];
+        $otherMessages  = [];
+
+        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
+            if (!$pendingMessage instanceof PublishedMessage) {
+                continue;
+            }
+
+            if ($pendingMessage->getExpiresAt() !== null) {
+                $this->expiringPublishIds[$pendingMessage->getMessageId()] = true;
+            }
+
+            if ($pendingMessage->getQualityOfServiceLevel() === QualityOfService::EXACTLY_ONCE
+                && $pendingMessage->hasBeenReceived()
+            ) {
+                $pubRelMessages[] = $pendingMessage;
+            } else {
+                $otherMessages[] = $pendingMessage;
+            }
+        }
+
+        usort(
+            array: $pubRelMessages,
+            callback: static fn (PublishedMessage $left, PublishedMessage $right): int => ($left->getReceivedSequence() ?? PHP_INT_MAX)
+                <=> ($right->getReceivedSequence() ?? PHP_INT_MAX)
+        );
+
+        foreach (array_merge($pubRelMessages, $otherMessages) as $pendingMessage) {
+            $this->pendingPublishQueue->enqueue($pendingMessage->getMessageId());
         }
     }
 
@@ -2056,14 +2104,21 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      */
     private function expireQueuedPublishes(Mqtt5Session $session, ClientRuntime $runtime): void
     {
-        $now = $runtime->now();
+        if ($this->expiringPublishIds === []) {
+            return;
+        }
 
-        foreach ($this->getRepository()->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
+        $now        = $runtime->now();
+        $repository = $this->getRepository();
+
+        foreach (array_keys($this->expiringPublishIds) as $packetId) {
+            $pendingMessage = $repository->getPendingOutgoingMessage($packetId);
+
             if (!$pendingMessage instanceof PublishedMessage) {
+                unset($this->expiringPublishIds[$packetId]);
+
                 continue;
             }
-
-            $packetId = $pendingMessage->getMessageId();
 
             if ($session->isPublishInFlight($packetId)) {
                 continue;
@@ -2079,6 +2134,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             if ($this->isPendingPublishExpired($pendingMessage, $now)) {
                 $this->discardExpiredPublish($session, $packetId);
+                unset($this->expiringPublishIds[$packetId]);
             }
         }
     }
@@ -2777,6 +2833,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      */
     private function settlePublishHandle(int $packetId, AcknowledgementResult $result): void
     {
+        unset($this->expiringPublishIds[$packetId]);
+
         $handle = $this->pendingPublishHandles[$packetId] ?? null;
         unset($this->pendingPublishHandles[$packetId]);
 
