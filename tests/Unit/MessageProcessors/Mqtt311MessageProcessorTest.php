@@ -196,10 +196,10 @@ class Mqtt311MessageProcessorTest extends TestCase
             [42, ['test/foo'], false, hex2bin('a2'.'0c00'.'2a00'.'08') . 'test/foo'],
 
             // Wildcard unsubscribe with high message id as duplicate
-            [43764, ['test/foo/bar/baz/#'], true, hex2bin('aa'.'16aa'.'f400'.'12') . 'test/foo/bar/baz/#'],
+            [43764, ['test/foo/bar/baz/#'], true, hex2bin('a2'.'16aa'.'f400'.'12') . 'test/foo/bar/baz/#'],
 
             // Long unsubscribe with high message id as duplicate
-            [62304, [$longTopic], true, hex2bin('aa'.'8601'.'f360'.'0082') . $longTopic],
+            [62304, [$longTopic], true, hex2bin('a2'.'8601'.'f360'.'0082') . $longTopic],
         ];
     }
 
