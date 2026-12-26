@@ -118,6 +118,18 @@ class ClientRuntimeTest extends TestCase
         $this->assertSame(0, $this->runtime->bufferLength());
     }
 
+    public function testConsumingHugeLengthAfterPartialConsumptionResetsWithoutOverflow(): void
+    {
+        $this->runtime->appendToBuffer('abc');
+        $this->runtime->consumeBuffer(1);
+        $this->runtime->consumeBuffer(PHP_INT_MAX);
+
+        $this->assertSame('', $this->runtime->getBuffer());
+        $this->assertSame('', $this->runtime->getRawBuffer());
+        $this->assertSame(0, $this->runtime->getBufferOffset());
+        $this->assertSame(0, $this->runtime->bufferLength());
+    }
+
     public function testReplacingBufferResetsCursor(): void
     {
         $this->runtime->appendToBuffer('abcdef');

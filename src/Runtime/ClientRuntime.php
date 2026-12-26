@@ -326,12 +326,14 @@ class ClientRuntime
             throw new \InvalidArgumentException(sprintf('The number of bytes to consume must not be negative, got %d.', $length));
         }
 
-        $this->bufferOffset += $length;
-
-        if ($this->bufferOffset >= strlen($this->buffer)) {
+        if ($length >= $this->bufferLength()) {
             $this->buffer       = '';
             $this->bufferOffset = 0;
+
+            return;
         }
+
+        $this->bufferOffset += $length;
     }
 
     /**
