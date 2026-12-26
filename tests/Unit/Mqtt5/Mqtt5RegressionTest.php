@@ -126,6 +126,49 @@ class Mqtt5RegressionTest extends TestCase
         $client->loopOnce(0.0);
     }
 
+    public function testUnsubAckLeavesANewerSubscriptionForTheSameFilterInPlace(): void
+    {
+        $peer       = new ScriptedPeer();
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository);
+        $delivered  = [];
+
+        $client->connect();
+        $client->subscribe('events/#', null, 1);
+        $client->subscribe('other/#', null, 1);
+        $client->loopOnce(0.0);
+
+        $peer->autoAckUnsubscribe = false;
+        $peer->autoAckSubscribe   = false;
+        $unsubscribe = $client->unsubscribeWithOptions(new UnsubscribeOptions(['events/#', 'other/#']));
+        $subscribe   = $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions(
+            topicFilter: 'events/#',
+            qualityOfService: 1,
+            callback: static function (string $topic, string $payload) use (&$delivered): void {
+                $delivered[] = $payload;
+            }
+        )));
+        $this->assertNotNull($unsubscribe);
+        $this->assertNotNull($subscribe);
+
+        $peer->sendUnsubAck($unsubscribe->packetIdentifier, [0, 0]);
+        $peer->sendPublish('events/a', 'early', 1, packetId: 57);
+        $client->loopOnce(0.0);
+
+        $this->assertTrue($unsubscribe->isSettled());
+        $this->assertFalse($subscribe->isSettled());
+        $this->assertSame(57, $peer->lastReceivedPacket(Mqtt5Wire::PUBACK)?->decoded['packetId']);
+        $this->assertSame(['early'], $delivered);
+        $this->assertSame(1, $repository->countSubscriptions());
+
+        $peer->sendSubAck($subscribe->packetIdentifier, [1]);
+        $peer->sendPublish('events/a', 'late', 1, packetId: 58);
+        $client->loopOnce(0.0);
+
+        $this->assertTrue($subscribe->isSettled());
+        $this->assertSame(['early', 'late'], $delivered);
+    }
+
     public function testEarlyPublishBeforeSubAckIsDeliveredAndUnknownIdentifierIsRejected(): void
     {
         $peer                    = new ScriptedPeer();
@@ -373,6 +416,32 @@ class Mqtt5RegressionTest extends TestCase
 
         $this->assertNotContains(Mqtt5Wire::SUBSCRIBE, $connectionTwoTypes);
         $this->assertSame(0, $repository->countSubscriptions());
+    }
+
+    public function testSessionLossRestoresSubscriptionReplacingPendingUnsubscribe(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+        $peer->autoAckUnsubscribe = false;
+        $peer->autoAckSubscribe = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = false;
+        });
+
+        $repository = new MemoryRepository();
+        $repository->addSubscription(new Subscription('events/#', 1));
+        $client = $this->createClient($peer, $repository);
+        $client->connect($this->reconnectingSettings());
+
+        $client->unsubscribe('events/#');
+        $client->subscribe('events/#', null, 1);
+        $peer->dropConnection();
+        $client->publish('events/trigger', 'go');
+
+        $subscribes = $peer->receivedPacketsOfType(Mqtt5Wire::SUBSCRIBE);
+        $this->assertCount(2, $subscribes);
+        $this->assertSame(2, $subscribes[1]->connectionIndex);
+        $this->assertSame(1, $repository->countSubscriptions());
     }
 
     public function testRestoredSubscribeDeliversEarlyPublishBeforeSubAck(): void
