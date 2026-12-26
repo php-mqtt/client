@@ -110,6 +110,58 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertSame('eu', $subscription->getUserProperties()[0]->value);
     }
 
+    public function testRejectedSubAckDoesNotRemovePendingReplacement(): void
+    {
+        $this->assertPendingReplacementReceivesPublish(ReasonCode::NOT_AUTHORIZED);
+    }
+
+    public function testSuccessfulSubAckDoesNotOverwritePendingReplacement(): void
+    {
+        $this->assertPendingReplacementReceivesPublish(ReasonCode::GRANTED_QOS_1);
+    }
+
+    private function assertPendingReplacementReceivesPublish(ReasonCode $firstResult): void
+    {
+        $peer                   = new ScriptedPeer();
+        $peer->autoAckSubscribe = false;
+        $client                 = $this->createClient($peer);
+        $client->connect();
+
+        $deliveries = [];
+        $handles    = [];
+        foreach ([11, 22] as $id) {
+            $handles[$id] = $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions(
+                topicFilter: 'events/+',
+                qualityOfService: 1,
+                subscriptionIdentifier: $id,
+                callback: static function (string $topic, string $payload) use (&$deliveries, $id): void {
+                    $deliveries[] = [$id, $payload];
+                },
+            )));
+        }
+
+        $peer->sendSubAck(packetId: $handles[11]->packetIdentifier, reasonCodes: [$firstResult->value]);
+        $client->loopOnce(0.0);
+
+        $this->assertSame($firstResult, $handles[11]->getResult()?->reasonCode);
+        $this->assertFalse($handles[22]->isSettled());
+
+        // The broker can start publishing to the replacement before its SUBACK.
+        $properties = ['subscriptionIdentifier' => [22]];
+        $peer->sendPublish('events/temp', 'early', qos: 1, packetId: 41, properties: $properties);
+        $client->loopOnce(0.0);
+
+        $peer->sendSubAck(packetId: $handles[22]->packetIdentifier, reasonCodes: [ReasonCode::GRANTED_QOS_1->value]);
+        $client->loopOnce(0.0);
+        $peer->sendPublish('events/temp', 'late', qos: 1, packetId: 42, properties: $properties);
+        $client->loopOnce(0.0);
+
+        $this->assertSame(ReasonCode::GRANTED_QOS_1, $handles[22]->getResult()?->reasonCode);
+        $acks = $peer->receivedPacketsOfType(Mqtt5Wire::PUBACK);
+        $this->assertSame([41, 42], array_map(static fn ($packet) => $packet->decoded['packetId'], $acks));
+        $this->assertSame([[22, 'early'], [22, 'late']], $deliveries);
+    }
+
     public function testSubAckGrantsLowerQosThanRequested(): void
     {
         $peer                     = new ScriptedPeer();

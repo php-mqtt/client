@@ -86,6 +86,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /** @var array<int, PendingSubscribeOperation> */
     private array $pendingSubscribeOperations = [];
 
+    /** @var array<string, Subscription> Latest pending subscription for each topic filter. */
+    private array $pendingSubscriptionsByFilter = [];
+
     /** @var array<int, true> */
     private array $knownSubscriptionIdentifiers = [];
 
@@ -596,8 +599,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             $encoded = $this->encodeOutboundPacket($session, $packet);
 
-            $operation->packetIndices[$packetId]         = $indices;
-            $this->pendingSubscribeOperations[$packetId] = $operation;
+            $this->trackPendingSubscribe($operation, $packetId, $indices);
 
             $repository->addPendingOutgoingMessage(new SubscribeRequest(messageId: $packetId, subscriptions: $groupSubs));
 
@@ -1389,7 +1391,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 }
             }
         }
-        $this->pendingSubscribeOperations = [];
+        $this->pendingSubscribeOperations   = [];
+        $this->pendingSubscriptionsByFilter = [];
 
         foreach ($this->pendingUnsubscribes as $pending) {
             if (!$pending['handle']->isSettled()) {
@@ -1513,8 +1516,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             $encoded = $this->encodeOutboundPacket($session, $packet);
 
-            $operation->packetIndices[$packetId]         = $group['indices'];
-            $this->pendingSubscribeOperations[$packetId] = $operation;
+            $this->trackPendingSubscribe($operation, $packetId, $group['indices']);
 
             $repository->addPendingOutgoingMessage(new SubscribeRequest(messageId: $packetId, subscriptions: $groupSubs));
 
@@ -1828,9 +1830,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             firstPacketId: $packetId
         );
 
-        $operation->subscriptionsByIndex             = $subscriptions;
-        $operation->packetIndices[$packetId]         = array_keys($subscriptions);
-        $this->pendingSubscribeOperations[$packetId] = $operation;
+        $operation->subscriptionsByIndex = $subscriptions;
+        $this->trackPendingSubscribe($operation, $packetId, array_keys($subscriptions));
 
         // Register restored subscription metadata before replaying SUBSCRIBE so a broker
         // PUBLISH arriving before SUBACK is delivered instead of being silently lost.
@@ -2390,6 +2391,38 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
+     * Tracks each packet while allowing only the latest request to change a filter's callback.
+     *
+     * @param int[] $indices
+     */
+    private function trackPendingSubscribe(PendingSubscribeOperation $operation, int $packetId, array $indices): void
+    {
+        $operation->packetIndices[$packetId]         = $indices;
+        $this->pendingSubscribeOperations[$packetId] = $operation;
+
+        foreach ($indices as $index) {
+            $subscription = $operation->subscriptionsByIndex[$index];
+
+            $this->pendingSubscriptionsByFilter[$subscription->getTopicFilter()] = $subscription;
+        }
+    }
+
+    /**
+     * An older SUBACK still settles its handle, but must leave a replacement subscription intact.
+     */
+    private function finishPendingSubscription(Subscription $subscription): bool
+    {
+        $filter = $subscription->getTopicFilter();
+        if (($this->pendingSubscriptionsByFilter[$filter] ?? null) !== $subscription) {
+            return false;
+        }
+
+        unset($this->pendingSubscriptionsByFilter[$filter]);
+
+        return true;
+    }
+
+    /**
      * Handles an incoming SUBACK for a pending SUBSCRIBE request.
      *
      * @throws ProtocolViolationException
@@ -2407,7 +2440,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if (count($packet->reasonCodes) !== count($indices)) {
             foreach ($operation->subscriptionsByIndex as $subscription) {
-                $repository->removeSubscription($subscription->getTopicFilter());
+                if ($this->finishPendingSubscription($subscription)) {
+                    $repository->removeSubscription($subscription->getTopicFilter());
+                }
             }
 
             throw new ProtocolViolationException(sprintf(
@@ -2423,19 +2458,23 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             $operation->reasonCodesByIndex[$index] = $reasonCode;
 
-            if ($reasonCode->isError()) {
-                $repository->removeSubscription($subscription->getTopicFilter());
-
-                continue;
-            }
-
-            if ($reasonCode->value > $subscription->getQualityOfServiceLevel()) {
+            if (!$reasonCode->isError() && $reasonCode->value > $subscription->getQualityOfServiceLevel()) {
                 throw new ProtocolViolationException(sprintf(
                     'The broker granted QoS %d for topic filter [%s] although only QoS %d was requested.',
                     $reasonCode->value,
                     $subscription->getTopicFilter(),
                     $subscription->getQualityOfServiceLevel()
                 ));
+            }
+
+            if (!$this->finishPendingSubscription($subscription)) {
+                continue;
+            }
+
+            if ($reasonCode->isError()) {
+                $repository->removeSubscription($subscription->getTopicFilter());
+
+                continue;
             }
 
             $subscription->setQualityOfServiceLevel($reasonCode->value);
