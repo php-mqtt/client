@@ -2804,12 +2804,12 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function processBuffer(Mqtt5Session $session, ClientRuntime $runtime): void
     {
         $maximumInboundPacketSize = $this->maximumInboundPacketSize($runtime);
-        $buffer                   = $runtime->getRawBuffer();
-        $offset                   = $runtime->getBufferOffset();
 
         while (true) {
             $packet        = null;
             $requiredBytes = -1;
+            $buffer        = $runtime->getRawBuffer();
+            $offset        = $runtime->getBufferOffset();
 
             $decoded = $this->codec->tryDecode($buffer, $packet, $requiredBytes, $offset);
 
@@ -2820,7 +2820,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             $runtime->consumeBuffer($requiredBytes);
-            $offset += $requiredBytes;
 
             /** @var Packet $packet */
             $session = $this->getSession($session);
