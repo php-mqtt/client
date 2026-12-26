@@ -18,7 +18,7 @@ trait WorksWithBuffers
     {
         $limit = min(strlen($buffer), $limit);
 
-        $result = substr($buffer, 0, $limit);
+        $result = substr(string: $buffer, offset: 0, length: $limit);
         $buffer = substr($buffer, $limit);
 
         return $result;

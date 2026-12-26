@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\MessageProcessors;
 
+use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\MessageProcessor;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
@@ -80,7 +81,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         }
 
         // Now that we have a full message in the buffer, we can set the output and return.
-        $message = substr($buffer, 0, $requiredBufferLength);
+        $message = substr(string: $buffer, offset: 0, length: $requiredBufferLength);
         return true;
     }
 
@@ -158,8 +159,8 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             $this->logger->debug('Using the [will] flag for the connection.');
             $flags += 1 << 2;
 
-            if ($connectionSettings->getLastWillQualityOfService() > self::QOS_AT_MOST_ONCE) {
-                $this->logger->debug('Using last will QoS level [{qos}] for the connection.', [
+            if ($connectionSettings->getLastWillQualityOfService() > QualityOfService::AT_MOST_ONCE) {
+                $this->logger->debug(message: 'Using last will QoS level [{qos}] for the connection.', context: [
                     'qos' => $connectionSettings->getLastWillQualityOfService(),
                 ]);
                 $flags += $connectionSettings->getLastWillQualityOfService() << 3;
@@ -190,11 +191,14 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
     public function handleConnectAcknowledgement(string $message): void
     {
         if (strlen($message) !== 4 || ($messageType = ord($message[0]) >> 4) !== 2) {
-            $this->logger->error('Expected connect acknowledgement; received a different response.', ['messageType' => $messageType ?? null]);
+            $this->logger->error(
+                message: 'Expected connect acknowledgement; received a different response.',
+                context: ['messageType' => $messageType ?? null]
+            );
 
             throw new ConnectingToBrokerFailedException(
-                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
-                'A connection could not be established. Expected connect acknowledgement; received a different response else.'
+                code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                error: 'A connection could not be established. Expected connect acknowledgement; received a different response else.'
             );
         }
 
@@ -203,49 +207,49 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         switch ($errorCode) {
             case 0x00:
-                $this->logger->info('Connection with broker established successfully.', $logContext);
+                $this->logger->info(message: 'Connection with broker established successfully.', context: $logContext);
                 break;
 
             case 0x01:
-                $this->logger->error('The broker does not support MQTT v3.1.', $logContext);
+                $this->logger->error(message: 'The broker does not support MQTT v3.1.', context: $logContext);
                 throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROTOCOL_VERSION,
-                    'The configured broker does not support MQTT v3.1.'
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROTOCOL_VERSION,
+                    error: 'The configured broker does not support MQTT v3.1.'
                 );
 
             case 0x02:
-                $this->logger->error('The broker rejected the sent identifier.', $logContext);
+                $this->logger->error(message: 'The broker rejected the sent identifier.', context: $logContext);
                 throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_IDENTIFIER_REJECTED,
-                    'The configured broker rejected the sent identifier.'
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_IDENTIFIER_REJECTED,
+                    error: 'The configured broker rejected the sent identifier.'
                 );
 
             case 0x03:
-                $this->logger->error('The broker is currently unavailable.', $logContext);
+                $this->logger->error(message: 'The broker is currently unavailable.', context: $logContext);
                 throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
-                    'The configured broker is currently unavailable.'
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
+                    error: 'The configured broker is currently unavailable.'
                 );
 
             case 0x04:
-                $this->logger->error('The broker reported the credentials as invalid.', $logContext);
+                $this->logger->error(message: 'The broker reported the credentials as invalid.', context: $logContext);
                 throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_INVALID_CREDENTIALS,
-                    'The configured broker reported the credentials as invalid.'
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_INVALID_CREDENTIALS,
+                    error: 'The configured broker reported the credentials as invalid.'
                 );
 
             case 0x05:
-                $this->logger->error('The broker responded with unauthorized.', $logContext);
+                $this->logger->error(message: 'The broker responded with unauthorized.', context: $logContext);
                 throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_UNAUTHORIZED,
-                    'The configured broker responded with unauthorized.'
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_UNAUTHORIZED,
+                    error: 'The configured broker responded with unauthorized.'
                 );
 
             default:
-                $this->logger->error('The broker responded with an invalid error code [{errorCode}].', $logContext);
+                $this->logger->error(message: 'The broker responded with an invalid error code [{errorCode}].', context: $logContext);
                 throw new ConnectingToBrokerFailedException(
-                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
-                    'The configured broker responded with an invalid error code. A connection could not be established.'
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    error: 'The configured broker responded with an invalid error code. A connection could not be established.'
                 );
         }
     }
@@ -349,10 +353,10 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         if ($retain) {
             $command += 1 << 0;
         }
-        if ($qualityOfService > self::QOS_AT_MOST_ONCE) {
+        if ($qualityOfService > QualityOfService::AT_MOST_ONCE) {
             $command += $qualityOfService << 1;
         }
-        if ($qualityOfService > self::QOS_AT_MOST_ONCE && $isDuplicate) {
+        if ($qualityOfService > QualityOfService::AT_MOST_ONCE && $isDuplicate) {
             $command += 1 << 3;
         }
 
@@ -399,7 +403,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     public function parseAndValidateMessage(string $message): ?Message
     {
-        $qualityOfService = 0;
+        $qualityOfService = QualityOfService::AT_MOST_ONCE;
         $retained         = false;
         $data             = '';
         $result           = $this->tryDecodeMessage($message, $command, $qualityOfService, $retained, $data);
@@ -410,7 +414,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         // Ensure the command is supported by this version of the protocol.
         if ($command <= 0 || $command >= 15) {
-            $this->logger->error('Reserved command received from the broker. Supported are commands (including) 1-14.', [
+            $this->logger->error(message: 'Reserved command received from the broker. Supported are commands (including) 1-14.', context: [
                 'command' => $command,
             ]);
             throw new InvalidMessageException('A reserved command has been used in the message.');
@@ -449,7 +453,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
                 return $this->parseAndValidatePingAcknowledgementMessage();
 
             default:
-                $this->logger->debug('Received message with unsupported command [{command}]. Skipping.', ['command' => $command]);
+                $this->logger->debug(message: 'Received message with unsupported command [{command}]. Skipping.', context: ['command' => $command]);
                 break;
         }
 
@@ -530,16 +534,19 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
     protected function parseAndValidatePublishMessage(string $data, int $qualityOfServiceLevel, bool $retained): ?Message
     {
         $topicLength = (ord($data[0]) << 8) + ord($data[1]);
-        $topic       = substr($data, 2, $topicLength);
+        $topic       = substr(string: $data, offset: 2, length: $topicLength);
         $content     = substr($data, ($topicLength + 2));
 
-        $message = new Message(MessageType::PUBLISH(), $qualityOfServiceLevel, $retained);
+        $message = new Message(MessageType::PUBLISH, $qualityOfServiceLevel, $retained);
 
-        if ($qualityOfServiceLevel > self::QOS_AT_MOST_ONCE) {
+        if ($qualityOfServiceLevel > QualityOfService::AT_MOST_ONCE) {
             if (strlen($content) < 2) {
-                $this->logger->error('Received a message with QoS level [{qos}] without message identifier. Waiting for retransmission.', [
-                    'qos' => $qualityOfServiceLevel,
-                ]);
+                $this->logger->error(
+                    message: 'Received a message with QoS level [{qos}] without message identifier. Waiting for retransmission.',
+                    context: [
+                        'qos' => $qualityOfServiceLevel,
+                    ]
+                );
 
                 // This message seems to be incomplete or damaged. We ignore it and wait for a retransmission,
                 // which will occur at some point due to QoS level > 0.
@@ -548,7 +555,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
             // Publish messages with a quality of service level > 0 require acknowledgement and therefore
             // also a message identifier.
-            $messageId = $this->decodeMessageId($this->pop($content, 2));
+            $messageId = $this->decodeMessageId($this->pop(buffer: $content, limit: 2));
             $message->setMessageId($messageId);
         }
 
@@ -572,9 +579,9 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid publish acknowledgement from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop($data, 2));
+        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
 
-        return (new Message(MessageType::PUBLISH_ACKNOWLEDGEMENT()))
+        return (new Message(MessageType::PUBLISH_ACKNOWLEDGEMENT))
             ->setMessageId($messageId);
     }
 
@@ -593,9 +600,9 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid publish receipt from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop($data, 2));
+        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
 
-        return (new Message(MessageType::PUBLISH_RECEIPT()))
+        return (new Message(MessageType::PUBLISH_RECEIPT))
             ->setMessageId($messageId);
     }
 
@@ -614,9 +621,9 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid publish release from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop($data, 2));
+        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
 
-        return (new Message(MessageType::PUBLISH_RELEASE()))
+        return (new Message(MessageType::PUBLISH_RELEASE))
             ->setMessageId($messageId);
     }
 
@@ -635,9 +642,9 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid complete release from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop($data, 2));
+        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
 
-        return (new Message(MessageType::PUBLISH_COMPLETE()))
+        return (new Message(MessageType::PUBLISH_COMPLETE))
             ->setMessageId($messageId);
     }
 
@@ -658,17 +665,17 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid subscribe acknowledgement from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop($data, 2));
+        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
 
         // Parse and validate the QoS acknowledgements.
-        $acknowledgements = array_map('ord', str_split($data));
+        $acknowledgements = array_map(callback: 'ord', array: str_split($data));
         foreach ($acknowledgements as $acknowledgement) {
             if (!in_array($acknowledgement, [0, 1, 2])) {
                 throw new InvalidMessageException('Received subscribe acknowledgement with invalid QoS values from the broker.');
             }
         }
 
-        return (new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT()))
+        return (new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
             ->setMessageId($messageId)
             ->setAcknowledgedQualityOfServices($acknowledgements);
     }
@@ -688,9 +695,9 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid unsubscribe acknowledgement from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop($data, 2));
+        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
 
-        return (new Message(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT()))
+        return (new Message(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT))
             ->setMessageId($messageId);
     }
 
@@ -699,7 +706,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     protected function parseAndValidatePingRequestMessage(): Message
     {
-        return new Message(MessageType::PING_REQUEST());
+        return new Message(MessageType::PING_REQUEST);
     }
 
     /**
@@ -707,6 +714,6 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     protected function parseAndValidatePingAcknowledgementMessage(): Message
     {
-        return new Message(MessageType::PING_RESPONSE());
+        return new Message(MessageType::PING_RESPONSE);
     }
 }

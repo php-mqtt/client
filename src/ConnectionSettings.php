@@ -8,7 +8,7 @@ namespace PhpMqtt\Client;
  * The settings used during connection to a broker.
  *
  * This class is immutable and all setters return a clone of the original class because
- * connection settings must not change once passed to MqttClient.
+ * connection settings must not change once passed to Mqtt3Client or Mqtt5Client.
  *
  * @package PhpMqtt\Client
  */
@@ -26,7 +26,7 @@ class ConnectionSettings
     private int $delayBetweenReconnectAttempts         = 0;
     private ?string $lastWillTopic                     = null;
     private ?string $lastWillMessage                   = null;
-    private int $lastWillQualityOfService              = 0;
+    private int $lastWillQualityOfService              = QualityOfService::AT_MOST_ONCE;
     private bool $lastWillRetain                       = false;
     private bool $useTls                               = false;
     private bool $tlsVerifyPeer                        = true;
@@ -38,6 +38,8 @@ class ConnectionSettings
     private ?string $tlsClientCertificateKeyFile       = null;
     private ?string $tlsClientCertificateKeyPassphrase = null;
     private ?string $tlsAlpn                           = null;
+    private int $tlsCryptoMethod                       = STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
+    private ?Mqtt5ConnectionOptions $mqtt5Options      = null;
 
     /**
      * The username used for authentication when connecting to the broker.
@@ -551,5 +553,51 @@ class ConnectionSettings
     public function getTlsAlpn(): ?string
     {
         return $this->tlsAlpn;
+    }
+
+    /**
+     * The TLS crypto method flags passed to stream_socket_enable_crypto().
+     *
+     * Defaults to TLS 1.2 and TLS 1.3. Use STREAM_CRYPTO_METHOD_ANY_CLIENT to restore
+     * the previous behaviour, which also permits older TLS versions.
+     *
+     * @return ConnectionSettings A copy of the original object with the new setting applied.
+     */
+    public function setTlsCryptoMethod(int $tlsCryptoMethod): ConnectionSettings
+    {
+        $copy = clone $this;
+
+        $copy->tlsCryptoMethod = $tlsCryptoMethod;
+
+        return $copy;
+    }
+
+    public function getTlsCryptoMethod(): int
+    {
+        return $this->tlsCryptoMethod;
+    }
+
+    /**
+     * The MQTT 5 specific connection options used when connecting with the MQTT 5 client.
+     *
+     * Passing MQTT 5 options to the MQTT 3 client is rejected as invalid configuration.
+     *
+     * @return ConnectionSettings A copy of the original object with the new setting applied.
+     */
+    public function setMqtt5Options(?Mqtt5ConnectionOptions $mqtt5Options): ConnectionSettings
+    {
+        $copy = clone $this;
+
+        $copy->mqtt5Options = $mqtt5Options;
+
+        return $copy;
+    }
+
+    /**
+     * Returns the MQTT 5 specific connection options, if configured.
+     */
+    public function getMqtt5Options(): ?Mqtt5ConnectionOptions
+    {
+        return $this->mqtt5Options;
     }
 }

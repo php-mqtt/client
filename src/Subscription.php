@@ -15,11 +15,21 @@ class Subscription
 
     /**
      * Creates a new subscription object.
+     *
+     * The optional MQTT 5 parameters carry the per-subscription metadata negotiated through
+     * SUBSCRIBE so inbound deliveries can expose it through {@see MessageContext}.
+     *
+     * @param UserProperty[] $userProperties
      */
     public function __construct(
         private string $topicFilter,
-        private int $qualityOfService = 0,
+        private int $qualityOfService = QualityOfService::AT_MOST_ONCE,
         private ?\Closure $callback = null,
+        private ?int $subscriptionIdentifier = null,
+        private array $userProperties = [],
+        private bool $noLocal = false,
+        private bool $retainAsPublished = false,
+        private RetainHandling $retainHandling = RetainHandling::SEND_ALWAYS,
     )
     {
         $this->regexifyTopicFilter();
@@ -36,14 +46,15 @@ class Subscription
         // from the topic filter. To do so, we look for the $share keyword and then try to find the second topic separator to
         // calculate the substring containing the actual topic filter.
         // Note: shared subscriptions always have the form: $share/<group>/<topic>
-        if (str_starts_with($topicFilter, '$share/') && ($separatorIndex = strpos($topicFilter, '/', 7)) !== false) {
+        if (str_starts_with(haystack: $topicFilter, needle: '$share/')
+            && ($separatorIndex = strpos(haystack: $topicFilter, needle: '/', offset: 7)) !== false) {
             $topicFilter = substr($topicFilter, $separatorIndex + 1);
         }
 
         // A leading wildcard must not match topics starting with a dollar sign.
-        $pattern = str_starts_with($topicFilter, '+') || $topicFilter === '#' ? '(?!\$)' : '';
+        $pattern = str_starts_with(haystack: $topicFilter, needle: '+') || $topicFilter === '#' ? '(?!\$)' : '';
 
-        $levels = explode('/', $topicFilter);
+        $levels = explode(separator: '/', string: $topicFilter);
         foreach ($levels as $index => $level) {
             if ($level === '#' && $index === array_key_last($levels)) {
                 // A trailing /# also matches the parent topic itself.
@@ -55,7 +66,7 @@ class Subscription
                 $pattern .= '/';
             }
 
-            $pattern .= $level === '+' ? '([^/]*)' : preg_quote($level, '~');
+            $pattern .= $level === '+' ? '([^/]*)' : preg_quote(str: $level, delimiter: '~');
         }
 
         $this->regexifiedTopicFilter = '~^' . $pattern . '$~sD';
@@ -96,7 +107,7 @@ class Subscription
             return [];
         }
 
-        return array_slice($matches, 1);
+        return array_slice(array: $matches, offset: 1);
     }
 
     /**
@@ -121,5 +132,47 @@ class Subscription
     public function setQualityOfServiceLevel(int $qualityOfService): void
     {
         $this->qualityOfService = $qualityOfService;
+    }
+
+    /**
+     * Returns the MQTT 5 subscription identifier or null if none was requested.
+     */
+    public function getSubscriptionIdentifier(): ?int
+    {
+        return $this->subscriptionIdentifier;
+    }
+
+    /**
+     * Returns the user properties sent with the MQTT 5 SUBSCRIBE packet.
+     *
+     * @return UserProperty[]
+     */
+    public function getUserProperties(): array
+    {
+        return $this->userProperties;
+    }
+
+    /**
+     * Determines whether the MQTT 5 No Local subscription option was requested.
+     */
+    public function isNoLocal(): bool
+    {
+        return $this->noLocal;
+    }
+
+    /**
+     * Determines whether the MQTT 5 Retain As Published subscription option was requested.
+     */
+    public function isRetainAsPublished(): bool
+    {
+        return $this->retainAsPublished;
+    }
+
+    /**
+     * Returns the MQTT 5 retain handling option requested for this subscription.
+     */
+    public function getRetainHandling(): RetainHandling
+    {
+        return $this->retainHandling;
     }
 }

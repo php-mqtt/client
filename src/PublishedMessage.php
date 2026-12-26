@@ -12,7 +12,15 @@ namespace PhpMqtt\Client;
  */
 class PublishedMessage extends PendingMessage
 {
+    private static int $nextReceivedSequence = 0;
+
     private bool $received = false;
+
+    private bool $sent = false;
+
+    private ?int $receivedSequence = null;
+
+    private ?float $expiresAt = null;
 
     /**
      * Creates a new published message object.
@@ -23,6 +31,7 @@ class PublishedMessage extends PendingMessage
         private string $message,
         private int $qualityOfService,
         private bool $retain,
+        private ?PublishOptions $publishOptions = null,
     )
     {
         parent::__construct($messageId);
@@ -61,6 +70,14 @@ class PublishedMessage extends PendingMessage
     }
 
     /**
+     * Returns the MQTT 5 publish options for the message, if any.
+     */
+    public function getPublishOptions(): ?PublishOptions
+    {
+        return $this->publishOptions;
+    }
+
+    /**
      * Determines whether the message has been confirmed as received.
      */
     public function hasBeenReceived(): bool
@@ -79,6 +96,50 @@ class PublishedMessage extends PendingMessage
 
         $this->received = true;
 
+        if ($this->receivedSequence === null) {
+            $this->receivedSequence = ++self::$nextReceivedSequence;
+        }
+
         return $result;
+    }
+
+    /**
+     * Returns the sequence in which PUBREC was received for this message, if any.
+     */
+    public function getReceivedSequence(): ?int
+    {
+        return $this->receivedSequence;
+    }
+
+    /**
+     * Determines whether the message has been transmitted at least once.
+     */
+    public function hasBeenSent(): bool
+    {
+        return $this->sent;
+    }
+
+    /**
+     * Marks the published message as transmitted at least once.
+     */
+    public function markAsSent(): void
+    {
+        $this->sent = true;
+    }
+
+    /**
+     * Returns the absolute message-expiry deadline as Unix timestamp with microseconds, if any.
+     */
+    public function getExpiresAt(): ?float
+    {
+        return $this->expiresAt;
+    }
+
+    /**
+     * Sets the absolute message-expiry deadline as Unix timestamp with microseconds.
+     */
+    public function setExpiresAt(?float $expiresAt): void
+    {
+        $this->expiresAt = $expiresAt;
     }
 }

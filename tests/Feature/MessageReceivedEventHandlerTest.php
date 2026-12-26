@@ -6,7 +6,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\Mqtt3Client;
 use Tests\TestCase;
 
 /**
@@ -19,11 +19,11 @@ class MessageReceivedEventHandlerTest extends TestCase
     public function test_message_received_event_handlers_are_called_for_each_received_message(): void
     {
         // We connect and subscribe to a topic using the first client.
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect(null, true);
 
         $handlerCallCount = 0;
-        $handler = function (MqttClient $client, string $topic, string $message, int $qualityOfService, bool $retained) use (&$handlerCallCount) {
+        $handler = function (Mqtt3Client $client, string $topic, string $message, int $qualityOfService, bool $retained) use (&$handlerCallCount) {
             $handlerCallCount++;
 
             $this->assertSame('foo/bar/baz', $topic);
@@ -38,7 +38,7 @@ class MessageReceivedEventHandlerTest extends TestCase
         $subscriber->subscribe('foo/bar/baz');
 
         // We publish a message from a second client on the same topic.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish('foo/bar/baz', 'hello world', 0, false);
@@ -56,11 +56,11 @@ class MessageReceivedEventHandlerTest extends TestCase
     public function test_message_received_event_handler_can_be_unregistered_and_will_not_be_called_anymore(): void
     {
         // We connect and subscribe to a topic using the first client.
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect(null, true);
 
         $callCount = 0;
-        $handler = function (MqttClient $client, string $topic, string $message, int $qualityOfService, bool $retained) use (&$handler, &$callCount) {
+        $handler = function (Mqtt3Client $client, string $topic, string $message, int $qualityOfService, bool $retained) use (&$handler, &$callCount) {
             $callCount++;
 
             $this->assertSame('foo/bar/baz/01', $topic);
@@ -76,7 +76,7 @@ class MessageReceivedEventHandlerTest extends TestCase
         $subscriber->subscribe('foo/bar/baz/+');
 
         // We publish a message from a second client on the same topic.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish('foo/bar/baz/01', 'hello world', 0, false);
@@ -95,11 +95,11 @@ class MessageReceivedEventHandlerTest extends TestCase
     public function test_message_received_event_handlers_can_be_unregistered_and_will_not_be_called_anymore(): void
     {
         // We connect and subscribe to a topic using the first client.
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect(null, true);
 
         $callCount = 0;
-        $handler = function (MqttClient $client, string $topic, string $message, int $qualityOfService, bool $retained) use (&$callCount) {
+        $handler = function (Mqtt3Client $client, string $topic, string $message, int $qualityOfService, bool $retained) use (&$callCount) {
             $callCount++;
 
             $this->assertSame('foo/bar/baz/01', $topic);
@@ -115,7 +115,7 @@ class MessageReceivedEventHandlerTest extends TestCase
         $subscriber->subscribe('foo/bar/baz/+');
 
         // We publish a message from a second client on the same topic.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish('foo/bar/baz/01', 'hello world', 0, false);
@@ -134,14 +134,14 @@ class MessageReceivedEventHandlerTest extends TestCase
     public function test_message_received_event_handlers_can_throw_exceptions_which_does_not_affect_other_handlers_or_the_application(): void
     {
         // We connect and subscribe to a topic using the first client.
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect(null, true);
 
         $handlerCallCount = 0;
         $handler1 = function () {
             throw new \Exception('Something went wrong!');
         };
-        $handler2 = function (MqttClient $client) use (&$handlerCallCount) {
+        $handler2 = function (Mqtt3Client $client) use (&$handlerCallCount) {
             $handlerCallCount++;
 
             $client->interrupt();
@@ -152,7 +152,7 @@ class MessageReceivedEventHandlerTest extends TestCase
         $subscriber->subscribe('foo/bar/baz');
 
         // We publish a message from a second client on the same topic.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish('foo/bar/baz', 'hello world', 0, false);

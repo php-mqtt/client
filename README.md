@@ -13,7 +13,10 @@
 [`php-mqtt/client`](https://packagist.org/packages/php-mqtt/client) was created by, and is maintained
 by [Marvin Mall](https://github.com/namoshek).
 It allows you to connect to an MQTT broker where you can publish messages and subscribe to topics.
-The current implementation supports all QoS levels ([with limitations](#limitations)).
+The package provides two protocol-specific clients: `Mqtt3Client` for MQTT 3.1 and 3.1.1 and
+`Mqtt5Client` for MQTT 5.0. Both support all QoS levels ([with limitations](#limitations)). QoS levels are
+available as `PhpMqtt\Client\QualityOfService` constants (`AT_MOST_ONCE`, `AT_LEAST_ONCE`,
+`EXACTLY_ONCE`).
 
 ## Installation
 
@@ -23,12 +26,739 @@ The package is available on [packagist.org](https://packagist.org/packages/php-m
 composer require php-mqtt/client
 ```
 
-The package requires PHP version 8.0 or higher.
+The package requires PHP version 8.3 or higher.
 
-## Usage
+## Client classes and protocol versions
 
-In the following, only a few very basic examples are given. For more elaborate examples, have a look at the
-[`php-mqtt/client-examples` repository](https://github.com/php-mqtt/client-examples).
+| Protocol | Client class | Version enum |
+| --- | --- | --- |
+| MQTT 3.1 | `PhpMqtt\Client\Mqtt3Client` | `Mqtt3ProtocolVersion::MQTT_3_1` (default) |
+| MQTT 3.1.1 | `PhpMqtt\Client\Mqtt3Client` | `Mqtt3ProtocolVersion::MQTT_3_1_1` |
+| MQTT 5.0 | `PhpMqtt\Client\Mqtt5Client` | `Mqtt5ProtocolVersion::MQTT_5_0` (default) |
+
+Both clients implement the shared `PhpMqtt\Client\Contracts\MqttClient` contract. Protocol versions are
+represented by two separate native enums (`Mqtt3ProtocolVersion` and `Mqtt5ProtocolVersion`); there is
+intentionally no shared public `ProtocolVersion` enum. Passing a raw string such as `'3.1'` or `'5.0'`
+where a version enum is expected throws a `TypeError`.
+
+You choose the client class that matches the protocol your broker connection must speak. The clients
+do not negotiate or fall back between MQTT 3 and MQTT 5 automatically.
+
+## Upgrading from 2.x
+
+See [MIGRATE_2.x_to_3.x.md](MIGRATE_2.x_to_3.x.md) for the migration guide covering the `MqttClient`
+to `Mqtt3Client` rename, protocol-version enums and QoS constants, and other breaking changes.
+
+## Using MQTT 3 and MQTT 5 side by side
+
+Dual-protocol applications use separate client instances:
+
+```php
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\Repositories\MemoryRepository;
+
+$mqtt3 = new Mqtt3Client('broker.example.com', 1883, 'legacy-client', repository: new MemoryRepository());
+$mqtt5 = new Mqtt5Client('broker.example.com', 1883, 'modern-client', repository: new MemoryRepository());
+
+$baseSettings = (new ConnectionSettings())
+    ->setUsername('user')
+    ->setPassword('secret');
+
+// ConnectionSettings is immutable: setMqtt5Options() returns a new instance for the MQTT 5 client.
+$mqtt3->connect($baseSettings);
+$mqtt5->connect($baseSettings->setMqtt5Options(new Mqtt5ConnectionOptions(
+    cleanStart: true,
+    sessionExpiryInterval: 3600,
+)));
+```
+
+Rules for dual-protocol usage:
+
+- **Separate instances.** Each client owns its connection, protocol state, subscriptions, pending
+  messages, hooks and event loop. There is no shared connection or automatic protocol fallback.
+- **Separate repositories.** Never pass the same `Repository` instance to an `Mqtt3Client` and an
+  `Mqtt5Client`. Pending packets, packet identifiers and subscriptions stored by one protocol are not
+  valid for the other. Create one repository per client (or use the default in-memory repository).
+- **Shared settings are fine, MQTT 5 options are not.** `ConnectionSettings` is immutable and can be
+  reused as a base, but `setMqtt5Options()` produces settings that only `Mqtt5Client` accepts.
+  `Mqtt3Client` rejects MQTT 5 connection options with `ConfigurationInvalidException`.
+- **Distinct client identifiers.** Use different client ids when both clients connect to the same
+  broker, so one connection does not take over the other's session.
+- **Separate loops.** `loop()` blocks while it runs and subscription callbacks execute synchronously.
+  Run the two clients in separate processes, or interleave `loopOnce()` calls in one process. Do not
+  call the other client's loop or change its connection from inside a callback.
+- **Shared hook API, per-instance registration.** Hook callbacks are registered on the client
+  instance. On `Mqtt5Client`, message-received hooks receive a sixth `MessageContext` argument.
+
+## MQTT 5 support
+
+`Mqtt5Client` implements MQTT 5.0: the CONNECT/CONNACK handshake with MQTT 5 properties, QoS 0/1/2
+publishing with MQTT 5 acknowledgement reason codes, subscriptions with per-subscription options and
+subscription identifiers, typed inbound message delivery, flow control and packet-size limits, topic
+aliases, message expiry, wills with will delay, enhanced authentication and re-authentication,
+client/server DISCONNECT handling, and session recovery on reconnect.
+
+Both the MQTT 3 and MQTT 5 clients share protocol-neutral transport, runtime, hook and reconnect
+infrastructure (`Transport\StreamTransport`, `Runtime\ClientRuntime`), and both use the shared
+`ConnectionSettings` for common settings such as timeouts, TLS and credentials.
+
+### MQTT 5 support matrix
+
+Legend:
+
+- **Supported**: implemented and covered by unit tests; broker flows are covered by Mosquitto 2.x
+  integration tests where noted.
+- **Partial**: implemented with the boundary described in the notes.
+- **Not supported**: not implemented; see [Unsupported and deferred MQTT 5 features](#unsupported-and-deferred-mqtt-5-features).
+
+| Feature area | Status | Notes |
+| --- | --- | --- |
+| MQTT 5.0 connect / CONNACK | Supported | Protocol level 5, CONNACK reason codes and all negotiated capabilities; failed CONNACK and server DISCONNECT before CONNACK raise `ConnectingToBrokerFailedException`. |
+| Connection and session properties | Supported | Clean Start, Session Expiry Interval, Receive Maximum, Maximum Packet Size, Topic Alias Maximum, Request Response Information, Request Problem Information, User Properties, Authentication Method/Data, Will properties. |
+| Publish QoS 0/1/2 and acknowledgements | Supported | PUBACK, PUBREC, PUBREL, PUBCOMP in shortened and full forms with reason codes and properties; negative acknowledgements settle the `AcknowledgementHandle` as errors; QoS 0 publishes have no handle. |
+| Publish properties | Partial | Payload Format Indicator, Message Expiry Interval, Content Type, Response Topic, Correlation Data, User Property, Topic Alias and inbound Subscription Identifier are encoded/decoded. Message Expiry and Subscription Identifier have protocol handling (expiry deadlines and identifier attribution), Payload Format Indicator is validated against the payload UTF-8 rules, Topic Alias is validated/resolved, and the remaining properties are passed through. |
+| Subscribe and unsubscribe | Supported | Per-subscription QoS, No Local, Retain As Published, Retain Handling, subscription identifier and user properties; per-filter SUBACK/UNSUBACK reason codes in `AcknowledgementResult::$filterResults`; rejected filters are not added; requests with different identifiers/user properties are split into multiple SUBSCRIBE packets. |
+| Broker capability enforcement | Supported | `UnsupportedFeatureException` for outbound QoS above Maximum QoS and outbound retained messages when Retain Available is false; wildcard or shared subscriptions when unavailable, subscription identifiers when unavailable. Subscription requests for QoS above Maximum QoS and Retain Handling options remain valid per the specification. |
+| Inbound delivery context | Supported | Subscription callbacks receive `MessageContext` as fifth argument (hooks as sixth), with `ReceivedMessage`, typed `PublishProperties`, attributed subscription identifiers, matched wildcards, raw/delivered retain flags and the matching topic filter. Overlapping filters fan out once per matching local subscription; the hook runs once per PUBLISH. |
+| Sessions and reconnect | Supported | Session Present, Session Expiry Interval, broker-negotiated session expiry override, automatic reconnect with Clean Start 0, pending publish/subscribe/unsubscribe replay only when the broker resumes the session, state discard and automatic resubscription when the broker reports `sessionPresent = false`. Default repository is in-memory only. |
+| Outbound flow control | Supported | The broker's Receive Maximum is a credit quota for concurrent unacknowledged QoS 1/2 PUBLISH packets; queued publishes drain in order as credits are released by PUBACK/PUBCOMP or negative acknowledgements; replay respects the quota. |
+| Inbound flow control | Supported | The client advertises its own `receiveMaximum` in CONNECT, tracks unacknowledged inbound QoS 1/2 exchanges, and disconnects with reason code `0x93` when a broker exceeds the limit. |
+| Maximum Packet Size | Supported | Outbound packets are checked against the broker's Maximum Packet Size on the complete encoded packet including the fixed header; inbound packets are checked against the client's configured `maximumPacketSize` as soon as the Remaining Length is decoded. |
+| Topic aliases | Supported | Outbound aliases are validated against the broker's Topic Alias Maximum and registered on the connection; alias-only publishes reuse an established alias; aliases are re-established by replaying the full topic; inbound aliases are validated and resolved before matching and storage; alias state is reset on every connect/reconnect. |
+| Message expiry | Supported | Outbound queued and replayed publishes send reduced remaining intervals; previously sent unacknowledged publishes are preserved across session resumption; pending inbound QoS 2 messages expire before PUBREL delivery; expired never-sent queued publishes are discarded. |
+| Wills and will delay | Supported | Will properties, binary payloads, Will Delay Interval, normal-disconnect discard, `DISCONNECT_WITH_WILL_MESSAGE`, reconnect cancellation (broker side) and `WillOptions::getEffectiveWillDelayInterval()`. |
+| Enhanced authentication (AUTH) | Supported | Application-supplied handler; bounded to 8 broker challenges in the handshake and client-initiated re-authentication; binary authentication data; `EnhancedAuthenticationException` on failure; `Mqtt5Client::reauthenticate()`. |
+| Client and server DISCONNECT | Supported | Client reason codes/properties via `DisconnectOptions`; broker DISCONNECT reason code/properties via `ServerDisconnect`, `getLastServerDisconnect()` and a disconnect hook; transport is closed in both directions. |
+| Server redirection (Server Reference) | Not supported | Server references in CONNACK and redirect DISCONNECT packets are exposed and logged as warnings, but never followed automatically. |
+| Shared subscriptions | Supported | `$share/<group>/<topic>` filters are subscribed like any other topic filter, with Shared Subscription Available capability validation. The client-side behavior is covered by unit and wire tests; distribution among group members is broker-side. No Local cannot be combined with a shared subscription. |
+| Username/password, TLS, keep alive | Supported | Common `ConnectionSettings`, shared transport and keep-alive runtime; a server keep alive assigned in CONNACK overrides the ping interval (0 disables ping requests). |
+| Server-assigned client identifier and response information | Supported | Exposed through `ConnectionInfo::$assignedClientIdentifier`; an assigned identifier is adopted as the effective client id for subsequent reconnects and `getClientId()`. Response information is exposed through `ConnectionInfo::$responseInformation`. |
+| Payload Format Indicator validation | Partial | The property is carried on publish and will packets and exposed on received messages; payload UTF-8 validation is not performed by the client. |
+| Durable session storage across process restarts | Partial | The `Repository` contract can be implemented by an application, but only the in-memory `MemoryRepository` ships with the package; QoS 1/2 pending state and subscriptions are lost when the process ends. |
+| Request/response helpers | Not supported | Response Topic and Correlation Data are passed through as properties only; the client provides no correlation routing or request/response helper API. |
+
+### Quick start with `Mqtt5Client`
+
+Publish with QoS 1 and wait for the acknowledgement:
+
+```php
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+
+$mqtt = new Mqtt5Client('broker.example.com', 1883, 'mqtt5-publisher');
+
+$settings = (new ConnectionSettings())
+    ->setUsername('user')
+    ->setPassword('secret')
+    ->setMqtt5Options(new Mqtt5ConnectionOptions(
+        cleanStart: true,
+        sessionExpiryInterval: 0,
+    ));
+
+$mqtt->connect($settings);
+$mqtt->publish('php-mqtt/client/test', 'Hello MQTT 5!', 1);
+$mqtt->loop(true, true); // process the PUBACK before disconnecting
+$mqtt->disconnect();
+```
+
+Subscribe with MQTT 5 subscription options and receive the typed message context:
+
+```php
+use PhpMqtt\Client\AcknowledgementResult;
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\MessageContext;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\RetainHandling;
+use PhpMqtt\Client\SubscribeOptions;
+use PhpMqtt\Client\SubscriptionOptions;
+use PhpMqtt\Client\UserProperty;
+
+$mqtt = new Mqtt5Client('broker.example.com', 1883, 'mqtt5-subscriber');
+$mqtt->connect((new ConnectionSettings())->setMqtt5Options(
+    new Mqtt5ConnectionOptions(cleanStart: true)
+));
+
+$mqtt->subscribeWithOptions(
+    SubscribeOptions::single(new SubscriptionOptions(
+        topicFilter: 'sensors/+/temperature',
+        qualityOfService: 1,
+        noLocal: true,
+        retainAsPublished: false,
+        retainHandling: RetainHandling::SEND_IF_NEW,
+        subscriptionIdentifier: 7,
+        userProperties: [new UserProperty('consumer', 'readme-example')],
+        callback: function (
+            string $topic,
+            string $message,
+            bool $retained,
+            array $matchedWildcards,
+            MessageContext $context
+        ): void {
+            printf(
+                "Received on [%s] (subscription ids: %s, delivered retained: %s): %s\n",
+                $topic,
+                implode(',', $context->getSubscriptionIdentifiers()),
+                $context->isDeliveredRetained() ? 'yes' : 'no',
+                $message
+            );
+        },
+    )),
+    function (AcknowledgementResult $result): void {
+        foreach ($result->filterResults as $filterResult) {
+            if ($filterResult->isError()) {
+                error_log(sprintf(
+                    'SUBACK rejected [%s]: %s',
+                    $filterResult->topicFilter,
+                    $filterResult->reasonCode->name
+                ));
+            }
+        }
+    }
+);
+
+$mqtt->loop(true);
+```
+
+The simple `subscribe($topicFilter, $callback, $qualityOfService)` and `unsubscribe($topicFilter)`
+methods are also available on `Mqtt5Client`. The more detailed `subscribeWithOptions()` and
+`unsubscribeWithOptions()` methods return an `AcknowledgementHandle` and accept an optional completion
+callback for the SUBACK/UNSUBACK result.
+
+### `Mqtt5Client` method summary
+
+| Method | Purpose |
+| --- | --- |
+| `__construct($host, $port = 1883, ?$clientId = null, Mqtt5ProtocolVersion $protocol = Mqtt5ProtocolVersion::MQTT_5_0, ?Repository $repository = null, ?LoggerInterface $logger = null, ?Transport $transport = null, ?Clock $clock = null, ?ProtocolDriver $driver = null, ?callable $authenticationHandler = null)` | Creates a client. A random client id, in-memory repository and null logger are used when omitted. |
+| `connect(?ConnectionSettings $settings = null, bool $useCleanSession = false)` | Connects and performs the MQTT 5 handshake. Uses `Mqtt5ConnectionOptions` when present, otherwise maps the legacy clean-session flag to Clean Start. |
+| `getConnectionInfo(): ?ConnectionInfo` | Negotiated CONNACK capabilities and effective defaults, or `null` while not connected. |
+| `publish(string $topic, string $message, int $qualityOfService = 0, bool $retain = false)` | Publishes without MQTT 5 properties; returns `void`. |
+| `publishWithOptions(string $topic, string $message, int $qualityOfService = 0, bool $retain = false, ?PublishOptions $options = null, ?callable $onAcknowledged = null): ?AcknowledgementHandle` | Publishes with typed properties and an optional completion callback; returns a handle for QoS 1/2 and `null` for QoS 0. |
+| `subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = 0)` | Subscribes with a simple topic filter and callback. |
+| `subscribeWithOptions(SubscribeOptions $options, ?callable $onAcknowledged = null): ?AcknowledgementHandle` | Subscribes with per-subscription options, identifiers and user properties; reports per-filter SUBACK results. |
+| `unsubscribe(string $topicFilter)` | Unsubscribes from one topic filter. |
+| `unsubscribeWithOptions(UnsubscribeOptions $options, ?callable $onAcknowledged = null): ?AcknowledgementHandle` | Unsubscribes from one or more filters with optional user properties and reports per-filter UNSUBACK results. |
+| `disconnect()` / `disconnectWithOptions(?DisconnectOptions $options = null)` | Sends a DISCONNECT and closes the transport; the options variant allows reason code, session expiry override, reason string and user properties. |
+| `loop(bool $allowSleep = true, bool $exitWhenQueuesEmpty = false, ?int $queueWaitLimit = null)` / `loopOnce(...)` / `interrupt()` | Runs the synchronous event loop (same semantics as the MQTT 3 client). Required to receive messages and settle acknowledgement handles. |
+| `setAuthenticationHandler(?callable $handler): static` / `reauthenticate()` | Sets the enhanced authentication handler and performs re-authentication on the established connection. |
+| `getLastServerDisconnect(): ?ServerDisconnect` / `registerServerDisconnectEventHandler(\Closure $callback)` / `unregisterServerDisconnectEventHandler(?\Closure $callback = null)` | Exposes broker-initiated DISCONNECT packets and manages the disconnect hook. |
+| `isConnected()`, `getProtocolVersion()`, `getHost()`, `getPort()`, `getClientId()`, `getReceivedBytes()`, `getSentBytes()` | Common client state and byte counters. |
+| `registerLoopEventHandler()`, `registerPublishEventHandler()`, `registerMessageReceivedEventHandler()`, `registerConnectedEventHandler()` (and their `unregister...` counterparts) | Hook registration shared with `Mqtt3Client`; message-received hooks receive a sixth `MessageContext` argument on MQTT 5. |
+
+### Connection options and sessions
+
+MQTT 5 specific options are passed as an immutable `Mqtt5ConnectionOptions` value object through
+`ConnectionSettings::setMqtt5Options()`. `Mqtt3Client` rejects settings containing MQTT 5 options.
+
+```php
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\UserProperty;
+use PhpMqtt\Client\WillOptions;
+
+$settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
+    cleanStart: false,
+    sessionExpiryInterval: 3600,
+    receiveMaximum: 100,
+    maximumPacketSize: 262_144,
+    topicAliasMaximum: 16,
+    requestResponseInformation: true,
+    requestProblemInformation: true,
+    userProperties: [new UserProperty('app', 'readme-example')],
+    will: new WillOptions(
+        topic: 'clients/readme-example/status',
+        payload: 'offline',
+        qualityOfService: 1,
+        retain: true,
+        willDelayInterval: 30,
+    ),
+));
+
+$mqtt = new Mqtt5Client('broker.example.com', 1883, 'readme-example');
+$mqtt->connect($settings);
+
+$info = $mqtt->getConnectionInfo();
+$sessionResumed = $info?->sessionPresent ?? false;
+$brokerReceiveMaximum = $info?->receiveMaximum ?? 65535;
+```
+
+The options and their MQTT 5 defaults:
+
+| `Mqtt5ConnectionOptions` argument | Default | Meaning |
+| --- | --- | --- |
+| `cleanStart` | `false` | Resume an existing broker session when available; `true` asks the broker to discard any existing session and start a new one. |
+| `sessionExpiryInterval` | `0` | Seconds the broker keeps the session after the connection ends; the maximum is 4,294,967,295. |
+| `receiveMaximum` | `65535` | Maximum number of unacknowledged inbound QoS 1/2 PUBLISH packets the client accepts (advertised to the broker). |
+| `maximumPacketSize` | `268_435_455` | Maximum inbound packet size the client accepts; outbound packets are limited by the broker's CONNACK value instead. |
+| `topicAliasMaximum` | `0` | Highest topic alias the client accepts from the broker (aliases 1..N). |
+| `requestResponseInformation` | `false` | Request Response Information in CONNACK (exposed as `ConnectionInfo::$responseInformation`). |
+| `requestProblemInformation` | `true` | Allow the broker to send Reason String and User Property in CONNACK and acknowledgements. |
+| `userProperties` | `[]` | List of `UserProperty` objects sent in CONNECT. |
+| `authenticationMethod` | `null` | Enhanced authentication method name. |
+| `authenticationData` | `null` | Initial binary authentication data; requires an authentication method. |
+| `will` | `null` | `WillOptions` describing the will message and its properties. |
+
+When no `Mqtt5ConnectionOptions` are set, the second argument of `Mqtt5Client::connect()` (the legacy
+`$useCleanSession` flag) is mapped to Clean Start. When MQTT 5 options are present, the flag is
+ignored and `cleanStart` from the options is authoritative.
+
+After a successful CONNACK while connected, `getConnectionInfo()` returns a `ConnectionInfo` with
+the negotiated capabilities: `sessionPresent`, `reasonCode`, `assignedClientIdentifier`,
+`serverKeepAlive`, `receiveMaximum`, `maximumPacketSize`, `maximumQos`, `retainAvailable`,
+`topicAliasMaximum`, `wildcardSubscriptionAvailable`, `subscriptionIdentifiersAvailable`,
+`sharedSubscriptionAvailable`, `sessionExpiryInterval`, `responseInformation`, `serverReference`,
+`authenticationMethod`, `authenticationData`, `reasonString` and `userProperties`. Properties the
+broker did not send are `null` where the protocol distinguishes an absent property from a value
+(for example `serverKeepAlive` and `sessionExpiryInterval`), while capability properties expose
+their effective MQTT 5 defaults. `getConnectionInfo()` returns `null` while disconnected.
+
+#### Reconnect policy
+
+- **Manual `connect()`**: uses the configured `cleanStart` value. `cleanStart = true` resets the local
+  repository state (pending messages, subscriptions and in-flight state) before connecting.
+- **Automatic reconnect** (enabled with `ConnectionSettings::setReconnectAutomatically(true)`): always
+  sends Clean Start 0 so a non-expired broker session can be resumed. If the broker overrode the
+  Session Expiry Interval in CONNACK, that negotiated value is sent on the automatic reconnect instead
+  of the originally requested value. Unlike the MQTT 3 client, automatic reconnect is allowed with
+  Clean Start, because reconnects always use Clean Start 0.
+- **Session Present**: `getConnectionInfo()->sessionPresent` reports whether the broker resumed a
+  session. Pending outgoing publishes and subscribe/unsubscribe requests are replayed from logical
+  state only when `sessionPresent = true`. When `sessionPresent = false`, all pending session state is
+  discarded and pending operation handles are settled with `UNSPECIFIED_ERROR`; remaining local
+  subscriptions are re-subscribed automatically, except filters with a pending UNSUBSCRIBE, which are
+  not resurrected.
+- **Server Reference**: never followed automatically. If a broker asks the client to use another
+  server, reconnect explicitly with a manual `connect()` to the desired host/port, optionally using
+  `getLastServerDisconnect()->serverReference` or `getConnectionInfo()->serverReference`.
+
+### Publishing: properties, acknowledgements and reason codes
+
+`publish($topic, $message, $qualityOfService, $retain)` keeps the familiar signature.
+`publishWithOptions()` adds an immutable `PublishOptions` value object and an optional completion
+callback, and returns an `AcknowledgementHandle` for QoS 1 and QoS 2 (`null` for QoS 0):
+
+```php
+use PhpMqtt\Client\AcknowledgementResult;
+use PhpMqtt\Client\PayloadFormatIndicator;
+use PhpMqtt\Client\PublishOptions;
+use PhpMqtt\Client\UserProperty;
+
+$handle = $mqtt->publishWithOptions(
+    'devices/42/telemetry',
+    json_encode(['temperature' => 21.5]),
+    1,
+    false,
+    new PublishOptions(
+        payloadFormatIndicator: PayloadFormatIndicator::UTF8,
+        messageExpiryInterval: 60,
+        contentType: 'application/json',
+        responseTopic: 'devices/42/commands',
+        correlationData: 'request-123',
+        userProperties: [new UserProperty('schema', 'v2')],
+    ),
+    function (AcknowledgementResult $result): void {
+        if ($result->isError()) {
+            error_log(sprintf('Publish failed with reason code [%s]', $result->reasonCode->name));
+        }
+    }
+);
+
+echo $handle?->packetIdentifier ?? 'QoS 0 publishes have no acknowledgement handle';
+$mqtt->loop(true, true); // process the PUBACK and settle the handle
+```
+
+- `PublishOptions` carries `payloadFormatIndicator`, `messageExpiryInterval`, `contentType`,
+  `responseTopic`, `correlationData`, `userProperties` and `topicAlias`. The corresponding inbound
+  values are exposed through `ReceivedMessage::$properties` (`PublishProperties`) and
+  `MessageContext::getProperties()`.
+- `AcknowledgementResult` exposes `reasonCode`, `reasonString`, `userProperties`, `packetId`,
+  `filterResults`, `isSuccess()`, `isError()`, `getFilterResult()` and `hasFilterErrors()`. For publish
+  acknowledgements, `filterResults` is empty.
+- QoS 1 completes on PUBACK; QoS 2 completes on PUBCOMP after PUBREC/PUBREL. Negative PUBACK or PUBREC
+  reason codes settle the handle as an error, remove the pending publish and release its flow-control
+  credit.
+- Acknowledgement completion callbacks run exactly once, when the matching packet arrives during
+  `loop()` / `loopOnce()`. A callback registered after settlement runs immediately.
+- MQTT 5 pending publishes are not retransmitted by active-connection timers. On an automatic reconnect
+  they are replayed from logical repository state as duplicate PUBLISH (or PUBREL if PUBREC was
+  already received), respecting Receive Maximum and message expiry.
+- `PayloadFormatIndicator` is carried as a property; the client does not validate the payload against
+  it (see [Unsupported and deferred MQTT 5 features](#unsupported-and-deferred-mqtt-5-features)).
+
+### Subscribing with options, identifiers and message context
+
+`SubscribeOptions` is a list of `SubscriptionOptions`, one per topic filter. `SubscriptionOptions`
+carries `topicFilter`, `qualityOfService`, `noLocal`, `retainAsPublished`, `retainHandling`
+(`RetainHandling::SEND_ALWAYS`, `SEND_IF_NEW` or `DO_NOT_SEND`), `subscriptionIdentifier`,
+`userProperties` and an optional subscription `callback`.
+
+- SUBSCRIBE packets are grouped by packet-level subscription identifier and user properties. A request
+  with mixed identifiers or user properties is split into multiple SUBSCRIBE packets, and the handles
+  are aggregated into one result.
+- Local subscription metadata is registered before sending SUBSCRIBE so broker PUBLISH packets that
+  arrive before SUBACK are not lost. A rejected filter (error reason code) is removed again; successful
+  filters use the granted QoS. For UNSUBSCRIBE, a successful or "no subscription existed" result removes
+  the local subscription; error results leave it in place.
+- `AcknowledgementResult::$filterResults` contains one `TopicFilterResult` per topic filter in request
+  order, with `topicFilter`, `reasonCode`, `isSuccess()` and `isError()`. `getFilterResult($topicFilter)`
+  looks one up by filter.
+- Negotiated broker capabilities are enforced before sending: requesting a QoS above `maximumQos`,
+  retained messages when `retainAvailable` is false, wildcard or shared subscriptions when unavailable,
+  or a subscription identifier when `subscriptionIdentifiersAvailable` is false raises
+  `Exceptions\UnsupportedFeatureException`. Retain handling other than `DO_NOT_SEND` also requires
+  `retainAvailable`.
+- Inbound deliveries invoke each matching subscription callback with the legacy four arguments (topic,
+  payload, raw retain flag, matched wildcards) plus a fifth `MessageContext` argument. The message
+  received hook receives the client, topic, payload, QoS, retained flag and a sixth `MessageContext`
+  argument.
+- `MessageContext` exposes the `ReceivedMessage` (`getTopic()`, `getPayload()`, `getQualityOfService()`,
+  `isDuplicate()`, `isRetained()`, `getPacketId()`, `getProperties()`), the subscription identifiers
+  attributed to the delivery (`getSubscriptionIdentifiers()`, `getSubscriptionIdentifier()`), the
+  matched wildcards (`getMatchedWildcards()`), the topic filter (`getTopicFilter()`), the raw retained
+  flag (`isRawRetained()`), the delivered-retained interpretation (`isDeliveredRetained()`), the
+  subscription's Retain As Published flag (`isRetainAsPublished()`) and Retain Handling option
+  (`getRetainHandling()`).
+- Overlapping filters fan out once per matching local subscription per PUBLISH. Subscription identifiers
+  are attributed only when the subscription has one and the incoming PUBLISH either carries that
+  identifier or carries none, so overlapping subscriptions cannot be misattributed.
+- Subscriber callback exceptions are caught (so other subscriptions and the acknowledgement continue);
+  the message received hook runs once per PUBLISH. As with MQTT 3, callbacks are synchronous and must
+  be short and idempotent; do not call `loop()`, `loopOnce()` or change the connection from a callback.
+
+Example using the context and typed properties:
+
+```php
+use PhpMqtt\Client\MessageContext;
+
+$mqtt->subscribe('devices/+/telemetry', function (
+    string $topic,
+    string $message,
+    bool $retained,
+    array $matchedWildcards,
+    MessageContext $context
+): void {
+    $properties = $context->getProperties();
+
+    if ($properties->contentType === 'application/json') {
+        $data = json_decode($message, true);
+    }
+
+    foreach ($properties->userProperties as $property) {
+        // UserProperty exposes $property->name and $property->value.
+    }
+});
+```
+
+### Flow control, packet size, topic aliases and message expiry
+
+```php
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\PublishOptions;
+
+$mqtt = new Mqtt5Client('broker.example.com', 1883, 'mqtt5-limits');
+$mqtt->connect((new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
+    receiveMaximum: 50,        // broker may keep at most 50 unacknowledged QoS 1/2 PUBLISH packets in flight to us
+    maximumPacketSize: 65536,  // reject inbound packets larger than 64 KiB
+    topicAliasMaximum: 8,      // accept inbound topic aliases 1..8
+)));
+
+// The broker's Receive Maximum limits our outbound QoS 1/2 publishes; excess publishes are queued.
+$brokerReceiveMaximum = $mqtt->getConnectionInfo()?->receiveMaximum;
+
+for ($i = 0; $i < 200; $i++) {
+    $mqtt->publishWithOptions(
+        'devices/42/telemetry',
+        json_encode(['sequence' => $i]),
+        1,
+        false,
+        new PublishOptions(
+            topicAlias: 1,              // requires getConnectionInfo()->topicAliasMaximum >= 1
+            messageExpiryInterval: 300, // queued messages expire 300 seconds after publishing
+        )
+    );
+}
+
+$mqtt->loop(true, true); // drain queued publishes as acknowledgements arrive
+```
+
+- **Receive Maximum (outbound)**: the broker's CONNACK Receive Maximum is a credit quota for concurrent
+  unacknowledged QoS 1 and QoS 2 PUBLISH packets. When no credit is available, additional publishes
+  are stored in the repository and sent in order as PUBACK/PUBCOMP or negative acknowledgements release
+  credit. Non-publish packets do not consume credits. Reconnect replay respects the quota.
+- **Receive Maximum (inbound)**: the client advertises its own `receiveMaximum` in CONNECT, but does not
+  enforce that limit on inbound deliveries itself. The broker is responsible for obeying it.
+- **Maximum Packet Size**: outbound packets are checked against the broker's CONNACK value on the
+  complete encoded packet including the fixed header; a violation raises `ProtocolViolationException`
+  before pending state is stored or hooks run. Inbound packets are checked against the client's
+  configured `maximumPacketSize` as soon as the Remaining Length is decoded, before the packet body is
+  buffered.
+- **Topic aliases**: an outbound `PublishOptions::$topicAlias` must be between 1 and the broker's
+  CONNACK `topicAliasMaximum`; the client registers the alias on the connection but still sends the
+  topic name with every PUBLISH, so it does not use alias-only PUBLISH packets. Inbound aliases are
+  validated against the client's `topicAliasMaximum` and resolved before topic matching, callbacks and
+  QoS 2 pending storage. Alias 0, an unknown alias or an alias over the negotiated maximum is a
+  protocol violation. Alias state resets on every connect/reconnect. If the broker negotiates a smaller
+  maximum on reconnect, replayed publishes omit the no-longer-valid alias.
+- **Message expiry**: `PublishOptions::$messageExpiryInterval` starts an absolute deadline when the
+  message is first published. Queued publishes that expire are dropped and settled with an error;
+  replayed or queued publishes that are still valid send the reduced remaining interval. Pending
+  inbound QoS 2 messages also expire before PUBREL delivery.
+
+### Enhanced authentication (AUTH)
+
+`Mqtt5Client` supports MQTT 5 enhanced authentication and re-authentication through an authentication
+handler. Pass it to the constructor (`authenticationHandler:`) or set it with
+`setAuthenticationHandler(callable $handler)`. The handler receives an `AuthenticationChallenge` and
+returns binary authentication data (`string`) for the next AUTH packet, or `null` to omit the
+authentication data property.
+
+```php
+use PhpMqtt\Client\AuthenticationChallenge;
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+
+$mqtt = new Mqtt5Client('broker.example.com', 1883, 'client-id', authenticationHandler: function (
+    AuthenticationChallenge $challenge
+): ?string {
+    // Compute the next binary authentication data for $challenge->authenticationMethod.
+    return $nextProof;
+});
+
+$mqtt->connect((new ConnectionSettings())->setMqtt5Options(
+    new Mqtt5ConnectionOptions(
+        cleanStart: true,
+        authenticationMethod: 'SCRAM-SHA-1',
+        authenticationData: $initialData
+    )
+));
+
+// Re-authenticate an established connection later.
+$mqtt->reauthenticate();
+```
+
+- Authentication method and authentication data are sent in CONNECT. Authentication data is treated as
+  binary data and is never UTF-8 validated.
+- The handler receives the method, binary server data, reason code, a re-authentication flag, the round
+  number, reason string and user properties through `AuthenticationChallenge`.
+- AUTH exchanges are bounded to 8 broker challenges during both the handshake and re-authentication.
+  Exceeding the bound, a mismatched method, a missing handler or a handler exception aborts
+  authentication with `Exceptions\EnhancedAuthenticationException`.
+- Re-authentication requires an authentication method configured in `Mqtt5ConnectionOptions`. The
+  initial re-authentication request invokes the handler with reason code `REAUTHENTICATE` and round 0;
+  broker challenges use round 1 and above.
+- Failed re-authentication closes the connection. A missing authentication method is reported as
+  `Exceptions\ConfigurationInvalidException` without closing the connection.
+- The client implements the AUTH exchange only; it does not provide built-in SASL mechanisms such as
+  SCRAM or Kerberos. The application handler computes the credentials/proofs.
+- Authentication data, passwords and raw MQTT packet bytes are never written to logs. The runtime logs
+  byte counts only. Use a PSR-3 logger without packet-level debug capture if you proxy logs elsewhere.
+
+### Client and server DISCONNECT
+
+```php
+use PhpMqtt\Client\DisconnectOptions;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\ReasonCode;
+use PhpMqtt\Client\ServerDisconnect;
+use PhpMqtt\Client\UserProperty;
+
+$mqtt->registerServerDisconnectEventHandler(function (
+    Mqtt5Client $client,
+    ServerDisconnect $disconnect
+): void {
+    // The transport is already closed when this handler runs.
+    // Automatic redirection is not supported; inspect the server reference and reconnect manually if desired.
+    if ($disconnect->isRedirection()) {
+        error_log(sprintf('Broker requested redirect to [%s]', $disconnect->serverReference ?? 'unknown'));
+    }
+});
+
+$mqtt->disconnectWithOptions(new DisconnectOptions(
+    reasonCode: ReasonCode::SUCCESS,
+    sessionExpiryInterval: 0,
+    reasonString: 'Application shutting down',
+    userProperties: [new UserProperty('shutdown', 'graceful')],
+));
+```
+
+- `disconnectWithOptions(new DisconnectOptions(...))` sends an MQTT 5 DISCONNECT with a client-valid
+  reason code, optional session expiry override, reason string and user properties.
+- `disconnect()` sends reason code `0x00` (Normal disconnection), which discards any configured will.
+- `DISCONNECT_WITH_WILL_MESSAGE` (`0x04`) requests immediate will publication and requires a will
+  configured in CONNECT (either `WillOptions` or the legacy last-will settings); otherwise the client
+  raises `ProtocolViolationException` instead of sending an invalid DISCONNECT.
+- A DISCONNECT received from the broker closes the transport, marks the client disconnected and is
+  exposed through `getLastServerDisconnect()` and `registerServerDisconnectEventHandler()`. The
+  `ServerDisconnect` value object carries the reason code, session expiry interval, reason string,
+  user properties and server reference; `isRedirection()` identifies `USE_ANOTHER_SERVER` and
+  `SERVER_MOVED`.
+- Protocol violations in broker DISCONNECT packets (for example `DISCONNECT_WITH_WILL_MESSAGE`, a
+  session expiry greater than the one requested in CONNECT, or a redirect reason without a server
+  reference) close the connection and raise `ProtocolViolationException`.
+- Server redirect codes (`USE_ANOTHER_SERVER`, `SERVER_MOVED`) and server references in CONNACK are
+  exposed and logged as a warning. **Automatic redirection is intentionally not supported**: the client
+  never connects to a server reference on its own. Applications decide manually whether and where to
+  reconnect.
+
+### Will properties and will delay
+
+`WillOptions` maps to the MQTT 5 Will Properties section of CONNECT, including Will Delay Interval,
+Payload Format Indicator, Message Expiry Interval, Content Type, Response Topic, Correlation Data and
+user properties. The will payload is binary and is not UTF-8 validated.
+
+```php
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\UserProperty;
+use PhpMqtt\Client\WillOptions;
+
+$settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
+    cleanStart: true,
+    sessionExpiryInterval: 120,
+    will: new WillOptions(
+        topic: 'clients/42/status',
+        payload: 'offline',
+        qualityOfService: 1,
+        retain: true,
+        willDelayInterval: 30,
+        contentType: 'text/plain',
+        userProperties: [new UserProperty('client', '42')],
+    ),
+));
+
+$mqtt = new Mqtt5Client('broker.example.com', 1883, 'client-42');
+$mqtt->connect($settings);
+```
+
+- A normal DISCONNECT discards the will, including a delayed one.
+- `DISCONNECT_WITH_WILL_MESSAGE` publishes the will immediately and overrides the will delay.
+- A reconnect with the same client identifier before the will delay elapses causes the broker to
+  cancel the delayed will; automatic reconnects always resume the session with Clean Start 0.
+- A will delay longer than the session expiry interval is cut short by session expiry, and a zero
+  session expiry interval causes the broker to ignore the will delay.
+  `WillOptions::getEffectiveWillDelayInterval($sessionExpiryInterval)` computes this effective delay
+  for callers: `min(willDelayInterval, sessionExpiryInterval)`, or 0 when the session expiry interval
+  is zero. The broker enforces the delay; the helper makes the interaction explicit.
+
+### Malformed or protocol-violating broker behavior
+
+Malformed packets, invalid properties or reason codes, broker-sent client-only control packets
+(CONNECT, SUBSCRIBE, UNSUBSCRIBE, PINGREQ, additional CONNACK, AUTH without a configured
+authentication method) and other protocol
+violations raise `Exceptions\ProtocolViolationException` (or `Exceptions\InvalidMessageException`) and
+close the transport before the exception is rethrown. The client never continues operating on corrupted
+protocol state; a subsequent operation requires an explicit `connect()` call.
+
+### Unsupported and deferred MQTT 5 features
+
+The MQTT 5 implementation deliberately stops at the boundary below. Do not rely on these features:
+
+1. **Automatic server redirection.** `USE_ANOTHER_SERVER`, `SERVER_MOVED` and CONNACK server references
+   are exposed and logged as warnings, but never followed automatically. Reconnect manually to the
+   server reference if your application wants to follow it. A redirect DISCONNECT without a server
+   reference is treated as a protocol violation.
+2. **Built-in enhanced authentication mechanisms.** The client implements the AUTH exchange, round
+   bound and re-authentication flow, but ships no SCRAM, Kerberos or other mechanism. You must provide
+   an authentication handler.
+3. **Payload Format Indicator payload validation.** The property is sent and received as a property,
+   but the client does not validate that payloads marked UTF-8 are valid UTF-8, and it does not reject
+   malformed payloads.
+4. **Inbound Receive Maximum enforcement.** The client advertises its `receiveMaximum` in CONNECT but
+   does not count or throttle inbound QoS 1/2 PUBLISH packets itself. The broker must comply with the
+   advertised limit.
+5. **Durable session state across process restarts.** Only `MemoryRepository` is provided. Pending
+   QoS 1/2 flows, packet identifiers and subscriptions do not survive when the PHP process exits. A
+   custom `Repository` implementation can persist them, but none ships with the package (the Redis
+   driver listed in [Features](#features) is not implemented).
+6. **Outbound topic-alias compression.** The client validates and registers outbound aliases and always
+   includes the topic name on PUBLISH packets. It does not switch to alias-only PUBLISH packets and
+   does not assign aliases automatically; the application chooses an alias in `PublishOptions`.
+7. **Request/response helpers.** Response Topic and Correlation Data are pass-through properties. The
+   client does not provide request correlation, response routing or a high-level request/response API.
+8. **Other MQTT 5 features not listed in the [support matrix](#mqtt-5-support-matrix).** If a feature
+   is not explicitly listed there, treat it as unsupported.
+
+### MQTT 5 value objects
+
+MQTT 5 option, property and message value objects are immutable with `readonly` properties and validate
+their inputs on construction (throwing `InvalidArgumentException` for invalid ranges, topic syntax,
+wildcard use or invalid user property entries). Some checks that require complete packet context
+(such as full MQTT UTF-8 validity and shared-subscription syntax) are additionally enforced by the
+wire codec when a packet is encoded.
+
+- `PublishOptions`: payload format indicator, message expiry interval, content type, response topic,
+  correlation data, user properties and topic alias.
+- `PublishProperties`: typed properties of a received PUBLISH packet, including subscription identifiers.
+- `SubscribeOptions` / `SubscriptionOptions`: a subscribe request is a list of per-subscription options;
+  each subscription carries its topic filter, callback, QoS, no local, retain as published, retain
+  handling, subscription identifier and user properties.
+- `UnsubscribeOptions`: one or more topic filters plus optional UNSUBSCRIBE user properties.
+- `Mqtt5ConnectionOptions`: clean start, session expiry interval, receive maximum, maximum packet size,
+  topic alias maximum, request response/problem information, user properties, authentication method/data
+  and optional will options. It is composed into shared `ConnectionSettings` with `setMqtt5Options()`;
+  `Mqtt3Client` rejects MQTT 5 options as invalid configuration.
+- `WillOptions`: will topic, binary payload, QoS, retain, will delay interval and typed will properties.
+  `getEffectiveWillDelayInterval()` reports the delay that is effective for a session expiry interval.
+- `DisconnectOptions`: reason code, optional session expiry override, reason string and user properties.
+  The reason code is validated against the client-to-server DISCONNECT codes defined by MQTT 5.0.
+- `ServerDisconnect`: reason code, session expiry interval, reason string, user properties and server
+  reference of a DISCONNECT packet received from the broker. Server references are exposed but never
+  followed automatically; `isRedirection()` identifies redirect reason codes.
+- `AuthenticationChallenge`: enhanced authentication context passed to the authentication handler
+  (method, binary authentication data, reason code, re-authentication flag, round, reason string and
+  user properties).
+- `ReceivedMessage` / `MessageContext`: received topic, payload, QoS, DUP, retain, packet identifier,
+  typed `PublishProperties`, and the subscription identifiers and matched wildcards of the matching
+  subscription.
+- `ConnectionInfo`: negotiated CONNACK capabilities and effective defaults (session present, reason code,
+  assigned client identifier, server keep alive, receive maximum, maximum packet size/QoS, retain,
+  topic alias maximum, wildcard/shared/subscription identifier availability, session expiry, server
+  reference, authentication data, response information, reason string and user properties).
+- `ReasonCode`, `PayloadFormatIndicator`, `RetainHandling`: native MQTT 5 enums. `ReasonCode` exposes
+  `isSuccess()`, `isError()`, `isValidForClientDisconnect()` and `isValidForServerDisconnect()`.
+- `AcknowledgementResult` / `AcknowledgementHandle`: asynchronous broker acknowledgements are reported
+  through a handle settled by the protocol driver. `onComplete()` callbacks run exactly once with the
+  final result, including negative acknowledgements; callbacks registered after settlement run immediately.
+- `TopicFilterResult`: per-filter SUBACK/UNSUBACK result (`topicFilter`, `reasonCode`, `isSuccess()`,
+  `isError()`).
+- `UserProperty`: name/value pair preserving multiple entries with the same name.
+
+### Internal protocol seams (not public API)
+
+The following interfaces live in `PhpMqtt\Client\Protocol`, are marked `@internal` and are intentionally
+not part of the supported public API:
+
+- `Packet`: typed packet marker exposing `getType(): MessageType`.
+- `PacketCodec`: stateless encoder/decoder between typed packets and full wire bytes, including
+  `tryDecode()` with required-byte reporting for incomplete buffers. Packet/direction specific property
+  and reason code validation belongs here; connection state must not.
+- `ProtocolDriver`: MQTT 5 state machine seam called by `Mqtt5Client` for connect handshake,
+  disconnect, publish, subscribe, unsubscribe and loop iterations. It returns acknowledgement handles
+  instead of blocking the synchronous loop and works on an already opened transport.
+- `Session`: per-connection state seam for negotiated `ConnectionInfo`, packet identifier allocation,
+  connection state and connection-scoped state such as topic aliases. Sessions are rebuilt on reconnect.
+
+The shared `Contracts\Transport` / `Contracts\Clock` seams remain injectable through the `Mqtt5Client`
+constructor. Deterministic test doubles live in `tests/Fakes` (`FakeTransport`, `FakeClock`,
+`FakePacket`, `FakePacketCodec`, `FakeProtocolDriver`, `FakeSession`) and unit tests cover both the
+public value objects and the seam contracts. The scripted MQTT 5 peer, independent wire helpers and
+raw-socket broker connection used by protocol edge-case tests live in `tests/Harness`; see
+[Developing & Testing](#developing--testing) for details.
+
+## MQTT 3 client usage
+
+The following examples use `Mqtt3Client` (MQTT 3.1 and 3.1.1). For MQTT 5, see
+[MQTT 5 support](#mqtt-5-support). Only a few basic examples are given; for more elaborate examples,
+have a look at the [`php-mqtt/client-examples` repository](https://github.com/php-mqtt/client-examples).
 
 ### Publish
 
@@ -39,7 +769,7 @@ $server   = 'some-broker.example.com';
 $port     = 1883;
 $clientId = 'test-publisher';
 
-$mqtt = new \PhpMqtt\Client\MqttClient($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
 $mqtt->connect();
 $mqtt->publish('php-mqtt/client/test', 'Hello World!', 0);
 $mqtt->disconnect();
@@ -58,10 +788,10 @@ $server   = 'some-broker.example.com';
 $port     = 1883;
 $clientId = 'test-publisher';
 
-$mqtt = new \PhpMqtt\Client\MqttClient($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
 $mqtt->connect();
 $mqtt->publish('php-mqtt/client/test', 'Hello Exactly Once World!', 2);
-// You can set a third optional parameter as a timeout
+// The third optional parameter is a queue wait limit in seconds for loop(true, true).
 $mqtt->loop(true, true);
 $mqtt->disconnect();
 ```
@@ -75,7 +805,7 @@ $server   = 'some-broker.example.com';
 $port     = 1883;
 $clientId = 'test-subscriber';
 
-$mqtt = new \PhpMqtt\Client\MqttClient($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
 $mqtt->connect();
 $mqtt->subscribe('php-mqtt/client/test', function ($topic, $message, $retained, $matchedWildcards) {
     echo sprintf("Received message on topic [%s]: %s\n", $topic, $message);
@@ -92,7 +822,7 @@ pcntl_async_signals(true);
 
 $clientId = 'test-subscriber';
 
-$mqtt = new \PhpMqtt\Client\MqttClient($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
 pcntl_signal(SIGINT, function (int $signal, $info) use ($mqtt) {
     $mqtt->interrupt();
 });
@@ -114,32 +844,39 @@ Exceptions thrown by a callback are caught and logged so that other subscription
 
 For QoS 1 messages, the client sends PUBACK only after all matching subscription callbacks and message received hooks have run. Slow callbacks therefore delay the acknowledgement and can cause the broker to resend the message. Because QoS 1 delivery is at-least-once, callbacks must be idempotent and tolerate duplicate deliveries.
 
+These rules apply to both clients. On `Mqtt5Client`, callbacks additionally receive `MessageContext` as fifth argument and message received hooks as sixth argument (see [MQTT 5 support](#mqtt-5-support)).
+
 ### Client Settings
 
-As shown in the examples above, the `MqttClient` takes the server, port and client id as first, second and third parameter.
-As fourth parameter, the protocol level can be passed. Currently supported is MQTT v3.1,
-available as constant `MqttClient::MQTT_3_1`.
+As shown in the examples above, the `Mqtt3Client` takes the server, port and client id as first, second and third parameter.
+As fourth parameter, the MQTT 3 protocol version can be passed as `Mqtt3ProtocolVersion` enum:
+`Mqtt3ProtocolVersion::MQTT_3_1` (default) or `Mqtt3ProtocolVersion::MQTT_3_1_1`.
 A fifth parameter allows passing a repository (currently, only a `MemoryRepository` is available by default).
 Lastly, a logger can be passed as sixth parameter. If none is given, a null logger is used instead.
+For deterministic tests, optional `Transport` and `Clock` implementations can be passed as seventh and eighth parameter.
 
 Example:
 
 ```php
-$mqtt = new \PhpMqtt\Client\MqttClient(
-    $server, 
-    $port, 
+$logger = new \Psr\Log\NullLogger(); // any Psr\Log\LoggerInterface implementation
+
+$mqtt = new \PhpMqtt\Client\Mqtt3Client(
+    $server,
+    $port,
     $clientId,
-    \PhpMqtt\Client\MqttClient::MQTT_3_1,
+    \PhpMqtt\Client\Mqtt3ProtocolVersion::MQTT_3_1_1,
     new \PhpMqtt\Client\Repositories\MemoryRepository(),
-    new Logger()
+    $logger
 );
 ```
 
-The `Logger` must implement the `Psr\Log\LoggerInterface`.
+The `Mqtt5Client` constructor has the same first eight parameters (with `Mqtt5ProtocolVersion` as the
+fourth), plus an optional ninth `ProtocolDriver` test seam and a tenth `authenticationHandler`; see
+[MQTT 5 support](#mqtt-5-support).
 
 ### Connection Settings
 
-The `connect()` method of the `MqttClient` takes two optional parameters:
+The `connect()` method of the `Mqtt3Client` takes two optional parameters:
 
 1. A `ConnectionSettings` instance
 2. A `boolean` flag indicating whether a clean session should be requested (a random client id does this implicitly)
@@ -147,19 +884,24 @@ The `connect()` method of the `MqttClient` takes two optional parameters:
 Example:
 
 ```php
-$mqtt = new \PhpMqtt\Client\MqttClient($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
 
 $connectionSettings = (new \PhpMqtt\Client\ConnectionSettings)
     ->setConnectTimeout(3)
     ->setUseTls(true)
     ->setTlsSelfSignedAllowed(true);
-    
+
 $mqtt->connect($connectionSettings, true);
 ```
 
 The `ConnectionSettings` class provides a few settings through a fluent interface. The type itself is immutable,
 and a new `ConnectionSettings` instance will be created for each added option.
 This also prevents changes to the connection settings after a connection has been established.
+
+For MQTT 5 specific connection options (Clean Start, Session Expiry Interval, Receive Maximum, Maximum
+Packet Size, Topic Alias Maximum, authentication and wills) use `setMqtt5Options()` as described in
+[Connection options and sessions](#connection-options-and-sessions). `Mqtt3Client` rejects settings
+that contain MQTT 5 options.
 
 The following is a complete list of options with their respective default:
 
@@ -168,124 +910,131 @@ $connectionSettings = (new \PhpMqtt\Client\ConnectionSettings)
 
     // The username used for authentication when connecting to the broker.
     ->setUsername(null)
-    
+
     // The password used for authentication when connecting to the broker.
     ->setPassword(null)
-    
+
     // Whether to use a blocking socket when publishing messages or not.
     // Normally, this setting can be ignored. When publishing large messages with multiple kilobytes in size,
     // a blocking socket may be required if the receipt buffer of the broker is not large enough.
     //
     // Note: This setting has no effect on subscriptions, only on the publishing of messages.
     ->useBlockingSocket(false)
-    
+
     // The connect timeout defines the maximum amount of seconds the client will try to establish
     // a socket connection with the broker. The value cannot be less than 1 second.
     ->setConnectTimeout(60)
-    
+
     // The socket timeout is the maximum amount of idle time in seconds for the socket connection.
     // If no data is read or sent for the given amount of seconds, the socket will be closed.
     // The value cannot be less than 1 second.
     ->setSocketTimeout(5)
-    
+
     // The resend timeout is the number of seconds the client will wait before sending a duplicate
     // of pending messages without acknowledgement. The value cannot be less than 1 second.
     ->setResendTimeout(10)
-    
+
     // This flag determines whether the client will try to reconnect automatically
     // if it notices a disconnect while sending data.
     // The setting cannot be used together with the clean session flag.
     ->setReconnectAutomatically(false)
-    
+
     // Defines the maximum number of reconnect attempts until the client gives up.
     // This setting is only relevant if setReconnectAutomatically() is set to true.
     ->setMaxReconnectAttempts(3)
-    
+
     // Defines the delay between reconnect attempts in milliseconds.
     // This setting is only relevant if setReconnectAutomatically() is set to true.
     ->setDelayBetweenReconnectAttempts(0)
-    
+
     // The keep alive interval is the number of seconds the client will wait without sending a message
     // until it sends a keep alive signal (ping) to the broker. The value cannot be less than 1 second
     // and may not be higher than 65535 seconds. A reasonable value is 10 seconds (the default).
     ->setKeepAliveInterval(10)
-    
+
     // If the broker should publish a last will message in the name of the client when the client
     // disconnects abruptly, this setting defines the topic on which the message will be published.
     //
     // A last will message will only be published if both this setting as well as the last will
     // message are configured.
     ->setLastWillTopic(null)
-    
+
     // If the broker should publish a last will message in the name of the client when the client
     // disconnects abruptly, this setting defines the message which will be published.
     //
     // A last will message will only be published if both this setting as well as the last will
     // topic are configured.
     ->setLastWillMessage(null)
-    
+
     // The quality of service level the last will message of the client will be published with,
     // if it gets triggered.
     ->setLastWillQualityOfService(0)
-    
+
     // This flag determines if the last will message of the client will be retained, if it gets
     // triggered. Using this setting can be handy to signal that a client is offline by publishing
     // a retained offline state in the last will and an online state as first message on connect.
     ->setRetainLastWill(false)
-    
+
     // This flag determines if TLS should be used for the connection. The port which is used to
     // connect to the broker must support TLS connections.
     ->setUseTls(false)
-    
+
     // This flag determines if the peer certificate is verified, if TLS is used.
     ->setTlsVerifyPeer(true)
-    
+
     // This flag determines if the peer name is verified, if TLS is used.
     ->setTlsVerifyPeerName(true)
-    
+
     // This flag determines if self signed certificates of the peer should be accepted.
     // Setting this to TRUE implies a security risk and should be avoided for production
     // scenarios and public services.
     ->setTlsSelfSignedAllowed(false)
-    
+
     // The path to a Certificate Authority certificate which is used to verify the peer
     // certificate, if TLS is used.
     ->setTlsCertificateAuthorityFile(null)
-    
+
     // The path to a directory containing Certificate Authority certificates which are
     // used to verify the peer certificate, if TLS is used.
     ->setTlsCertificateAuthorityPath(null)
-    
+
     // The path to a client certificate file used for authentication, if TLS is used.
     //
     // The client certificate must be PEM encoded. It may optionally contain the
     // certificate chain of issuers.
     ->setTlsClientCertificateFile(null)
-    
+
     // The path to a client certificate key file used for authentication, if TLS is used.
     //
     // This option requires ConnectionSettings::setTlsClientCertificateFile() to be used as well.
     ->setTlsClientCertificateKeyFile(null)
-    
+
     // The passphrase used to decrypt the private key of the client certificate,
     // which in return is used for authentication, if TLS is used.
     //
     // This option requires ConnectionSettings::setTlsClientCertificateFile() and
     // ConnectionSettings::setTlsClientCertificateKeyFile() to be used as well.
-    ->setTlsClientCertificateKeyPassphrase(null);
+    ->setTlsClientCertificateKeyPassphrase(null)
 
-     // The TLS ALPN is used to establish a TLS encrypted mqtt connection on port 443,
-     // which usually is reserved for TLS encrypted HTTP traffic.
-     ->setTlsAlpn(null);
+    // The TLS ALPN is used to establish a TLS encrypted mqtt connection on port 443,
+    // which usually is reserved for TLS encrypted HTTP traffic.
+    ->setTlsAlpn(null)
+
+    // The TLS crypto method flags passed to stream_socket_enable_crypto().
+    // Defaults to TLS 1.2 and TLS 1.3. Use STREAM_CRYPTO_METHOD_ANY_CLIENT to
+    // restore the previous behavior that also permits older TLS versions.
+    ->setTlsCryptoMethod(STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT);
 ```
 
 ### Hooks
 
 The client includes a flexible and powerful hook system to allow custom behaviors during different stages of the MQTT lifecycle. Hooks are registered using closures and can be added or removed dynamically at runtime.
 
-> 💡 All hooks receive the MQTT client instance (`MqttClient`) as their first argument, allowing full access to the client's capabilities from within the hook.
+> 💡 All hooks receive the concrete MQTT client instance (`Mqtt3Client` or `Mqtt5Client`) as their first argument, allowing full access to the client's capabilities from within the hook.
 
 > 💡 Each hook is executed in a `try-catch` block to ensure no individual exception can crash the loop or hook processing.
+
+> 💡 `Mqtt5Client` exposes the same hook registration methods plus `registerServerDisconnectEventHandler()` / `unregisterServerDisconnectEventHandler()`. On MQTT 5, message received hooks receive a sixth `MessageContext` argument.
 
 #### Loop Event Hooks
 
@@ -294,7 +1043,7 @@ Called on each iteration of the MQTT client's loop. This hook is especially usef
 ##### Register
 
 ```php
-$callback = function (MqttClient $mqtt, float $elapsedTime) {
+$callback = function (Mqtt3Client $mqtt, float $elapsedTime) {
     echo "Running for {$elapsedTime} seconds already.";
 };
 
@@ -316,7 +1065,7 @@ Triggered every time a message is published to the broker. This hook is useful t
 
 ```php
 $callback = function (
-    MqttClient $mqtt,
+    Mqtt3Client $mqtt,
     string $topic,
     string $message,
     ?int $messageId,
@@ -344,7 +1093,7 @@ Executed when a message is received from the broker as part of a subscription. T
 
 ```php
 $callback = function (
-    MqttClient $mqtt,
+    Mqtt3Client $mqtt,
     string $topic,
     string $message,
     int $qualityOfService,
@@ -370,7 +1119,7 @@ Invoked when the client connects to the broker (initial or auto-reconnect).
 ##### Register
 
 ```php
-$callback = function (MqttClient $mqtt, bool $isAutoReconnect) {
+$callback = function (Mqtt3Client $mqtt, bool $isAutoReconnect) {
     echo $isAutoReconnect ? "Auto-reconnected!" : "Connected!";
 };
 
@@ -388,38 +1137,123 @@ $mqtt->unregisterConnectedEventHandler(); // Unregister all event handlers
 
 - Supported MQTT Versions
   - [x] v3 (just don't use v3.1 features like username & password)
-  - [x] v3.1
-  - [x] v3.1.1
-  - [ ] v5.0
+  - [x] v3.1 (`Mqtt3Client`, `Mqtt3ProtocolVersion::MQTT_3_1`)
+  - [x] v3.1.1 (`Mqtt3Client`, `Mqtt3ProtocolVersion::MQTT_3_1_1`)
+  - [x] v5.0 (`Mqtt5Client`, `Mqtt5ProtocolVersion::MQTT_5_0`; see [MQTT 5 support](#mqtt-5-support))
 - Transport
   - [x] TCP (unsecured)
   - [x] TLS (secured, verifies the peer using a certificate authority file)
 - Connect
-  - [x] Last Will
+  - [x] Last Will (MQTT 5 will properties and will delay via `Mqtt5Client`)
   - [x] Message Retention
   - [x] Authentication (username & password)
+  - [x] Enhanced authentication / re-authentication (MQTT 5, application handler required)
   - [x] TLS encrypted connections
-  - [ ] Clean Session (can be set and sent, but the client has no persistence for QoS 2 messages)
+  - [ ] Clean Session / Clean Start with persisted state across sessions (can be set and sent, but the default in-memory repository has no persistence)
 - Publish
   - [x] QoS Level 0
   - [x] QoS Level 1 (limitation: no persisted state across sessions)
   - [x] QoS Level 2 (limitation: no persisted state across sessions)
+  - [x] MQTT 5 properties, reason codes, message expiry, topic aliases and flow control (`Mqtt5Client`)
 - Subscribe
   - [x] QoS Level 0
   - [x] QoS Level 1
   - [x] QoS Level 2 (limitation: no persisted state across sessions)
-- Supported Message Length: unlimited _(no limits enforced, although the MQTT protocol supports only up to 256MB which one shouldn't use even remotely anyway)_
+  - [x] MQTT 5 subscription options, subscription identifiers and per-filter SUBACK/UNSUBACK reason codes (`Mqtt5Client`)
+- Sessions
+  - [x] MQTT 5 Session Expiry Interval, Session Present and reconnect session recovery (`Mqtt5Client`)
+  - [ ] Persistent session and QoS state storage across process restarts (in-memory repository only)
+- Supported Message Length: unlimited for MQTT 3 (no limits enforced, although the MQTT protocol supports only up to 256MB which one shouldn't use even remotely anyway); MQTT 5 enforces the negotiated Maximum Packet Size (default 268,435,455 bytes)
 - Logging possible (`Psr\Log\LoggerInterface` can be passed to the client)
 - Persistence Drivers
   - [x] In-Memory Driver
   - [ ] Redis Driver
-  
+
 ## Limitations
-  
+
+### MQTT 3 and MQTT 5 (both clients)
+
 - Message flows with a QoS level higher than 0 are not persisted as the default implementation uses an in-memory repository for data.
   To avoid issues with broken message flows, use the clean session flag to indicate that you don't care about old data.
   It will not only instruct the broker to consider the connection new (without previous state), but will also reset the registered repository.
-  
+- Subscription callbacks and hooks run synchronously inside the client loop. While a callback is running, the client cannot process other messages, send keep-alive pings, resend pending messages, or handle acknowledgements. Keep callbacks short, idempotent and non-blocking; QoS 1 delivery is at-least-once.
+- Pending QoS 1/2 flows, subscriptions and packet identifiers live in the repository. With the default
+  `MemoryRepository` they are lost when the PHP process exits.
+
+### MQTT 3
+
+- Clean session is sent to the broker, but the client has no persistence for QoS 2 messages; the default
+  in-memory repository resets with the clean session flag.
+- Automatic reconnect cannot be combined with the clean session flag on `Mqtt3Client`; this restriction
+  does not apply to `Mqtt5Client`, whose automatic reconnects always use Clean Start 0.
+- "Resend timeout" applies to the client's own unacknowledged outgoing PUBLISH/SUBSCRIBE/UNSUBSCRIBE
+  packets; it is not a server-side retry timeout.
+
+### MQTT 5
+
+See [Unsupported and deferred MQTT 5 features](#unsupported-and-deferred-mqtt-5-features) for the full
+boundary. In addition:
+
+- The default `Mqtt5ConnectionOptions` use Clean Start `false` and Session Expiry Interval `0`. With
+  session expiry `0` the broker discards the session on disconnect, so no session state survives a
+  reconnect unless you configure a non-zero `sessionExpiryInterval`. A random generated client id also
+  makes session resumption impossible; pass a stable client id if you rely on sessions.
+- `receiveMaximum`, `maximumPacketSize` and `topicAliasMaximum` in `Mqtt5ConnectionOptions` describe
+  what the client accepts from the broker. They do not limit the client's outbound traffic; outbound
+  limits come from the broker's CONNACK (and message expiry from `PublishOptions`).
+- Topic aliases are validated and sent, but the client always includes the topic name in outbound
+  PUBLISH packets (no alias-only compression), and it never assigns aliases automatically.
+- Enhanced authentication requires an application-supplied handler; no SASL mechanisms are bundled.
+- Automatic server redirection is not supported. Reconnect manually if you decide to follow a server
+  reference.
+- Payload Format Indicator is passed through as a property and is not validated against the payload.
+- Only `MemoryRepository` ships with the package; durable session state needs a custom `Repository`.
+
+## Laravel wrapper and release versioning
+
+### Laravel wrapper impact
+
+The Laravel integration [`php-mqtt/laravel-client`](https://github.com/php-mqtt/laravel-client) is a
+separate package and is not modified by this release. The current wrapper release requires
+`php-mqtt/client: ^2.1` and is written against the 2.x `PhpMqtt\Client\MqttClient` class and
+`PhpMqtt\Client\Contracts\MqttClient` interface. The concrete client class is renamed in this release;
+the shared contract keeps the `Contracts\MqttClient` name and is now implemented by both protocol
+clients, with additional connected-handler methods and `static` return types. As a result:
+
+- Laravel applications using the wrapper should stay on `php-mqtt/client` 2.x until a wrapper release
+  compatible with this major is published. Do not force `php-mqtt/client` to this release underneath
+  the current wrapper.
+- A compatible wrapper release must update its service provider/config bindings to `Mqtt3Client` and
+  the shared `Contracts\MqttClient` contract. Adding an MQTT 5 connection driver backed by `Mqtt5Client` (with separate
+  connection configuration and repository per client, as described in
+  [Using MQTT 3 and MQTT 5 side by side](#using-mqtt-3-and-mqtt-5-side-by-side)) is a follow-up in the
+  wrapper package.
+- The MQTT 5 client is available directly from this package without the wrapper.
+
+### Release and versioning guidance
+
+- **Version: next major (`v3.0.0`).** The latest 2.x release is `2.4.0` (Packagist). Renaming the public
+  `MqttClient` class to `Mqtt3Client`, updating the shared `Contracts\MqttClient` interface, replacing
+  the protocol version string constants with an enum, making `MessageType` a native enum, removing
+  `myclabs/php-enum` and raising the minimum PHP version to 8.3 are breaking changes under semantic
+  versioning. Do not release this work as a 2.x minor or patch.
+- **Release after CI is green.** Require PHPCS plus `Unit` and `Feature` on PHP 8.3–8.6 against both
+  Mosquitto 1.6 and 2.1, and `Mqtt5Feature` on Mosquitto 2.1 and EMQX 6.3.4 (see
+  [Continuous Integration](#continuous-integration)), then rename the `Unreleased` section in
+  [CHANGELOG.md](CHANGELOG.md) to `v3.0.0` with the release date, merge the `feature/mqtt-5` pull
+  request into `master`, and tag `v3.0.0`.
+- **MQTT 5 is opt-in.** Existing MQTT 3 users only need the `MqttClient` → `Mqtt3Client` rename and
+  enum migration; they do not pay for MQTT 5 features unless they create an `Mqtt5Client`. Keep this
+  distinction clear in release announcements and point to the [MQTT 5 support matrix](#mqtt-5-support-matrix)
+  and [Unsupported and deferred MQTT 5 features](#unsupported-and-deferred-mqtt-5-features) for the
+  feature boundary.
+- **Wrapper coordination.** Publish a compatible `php-mqtt/laravel-client` major (or explicit
+  constraint update) before advertising this release to Laravel users; the wrapper's own dependency on
+  `php-mqtt/client` must move from `^2.1` to the new major.
+- **Pre-release if needed.** If earlier feedback is wanted, tag a `3.0.0-alpha`/`3.0.0-beta` from the
+  branch instead of publishing a 2.x version; keep the changelog heading `Unreleased` until the final
+  tag.
+
 ## Developing & Testing
 
 ### Certificates (TLS)
@@ -431,27 +1265,139 @@ sh create-certificates.sh
 ```
 
 This will create all required certificates in the `.ci/tls/` directory. The same script is used for continuous integration as well.
+Make sure the certificates are readable by the broker container (`chmod a+r .ci/tls/*`).
 
 ### MQTT Broker for Testing
 
-Running the tests expects an MQTT broker to be running. The easiest way to run an MQTT broker is through Docker:
+Running the broker-backed tests expects an MQTT broker to be running. The full suite, including the MQTT 5
+feature tests, requires an MQTT 5-capable broker such as Mosquitto 2.x or EMQX 6.x. The easiest way to run
+it is through Docker with Mosquitto:
 
 ```sh
-docker run --rm -it \
+sh create-certificates.sh
+chmod a+r .ci/tls/*
+
+docker run --detach --rm --name mqtt-broker \
   -p 1883:1883 \
   -p 1884:1884 \
   -p 8883:8883 \
   -p 8884:8884 \
-  -v $(pwd)/.ci/tls:/mosquitto-certs \
-  -v $(pwd)/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf \
-  -v $(pwd)/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd \
-  eclipse-mosquitto:1.6
+  -v "$(pwd)/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
+  -v "$(pwd)/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro" \
+  -v "$(pwd)/.ci/tls:/mosquitto-certs:ro" \
+  --health-cmd="mosquitto_pub -h 127.0.0.1 -p 1883 -t health -n -q 0" \
+  --health-interval=2s --health-timeout=5s --health-retries=30 --health-start-period=5s \
+  eclipse-mosquitto:2.1.2-alpine
+
+timeout 120 bash -c 'until [ "$(docker inspect -f {{.State.Health.Status}} mqtt-broker)" = "healthy" ]; do sleep 2; done'
 ```
 
-When run from the project directory, this will spawn a Mosquitto MQTT broker configured with the generated TLS certificates and a custom configuration.
+When run from the project directory, this will spawn a Mosquitto MQTT broker configured with the
+generated TLS certificates and a custom configuration. Wait for the health check before running tests.
+To remove the broker when finished, run `docker rm -f mqtt-broker`.
 
-In case you intend to run a different broker or using a different method, or use a public broker instead,
-you will need to adjust the environment variables defined in `phpunit.xml` accordingly.
+For legacy MQTT 3 coverage you can run the same configuration with `eclipse-mosquitto:1.6-openssl`
+instead. Mosquitto 1.6 does not support MQTT 5, so only the MQTT 3 suites can run against it.
+
+### Test Suites
+
+Tests are split into explicit PHPUnit test suites so MQTT 5 coverage is selected rather than silently skipped:
+
+| Command | Test suites | Broker requirement |
+| --- | --- | --- |
+| `composer test:unit` | `Unit` | None (no broker, no network) |
+| `composer test:feature` | `Feature` (MQTT 3 broker tests) | Mosquitto 1.6 or 2.x |
+| `composer test:mqtt5` | `Mqtt5Feature` (MQTT 5 broker tests) | Mosquitto 2.x or EMQX 6.x |
+| `composer test:mqtt3` | `Unit` + `Feature` | Mosquitto 1.6 or 2.x |
+| `composer test:all` | `Unit` + `Feature` + `Mqtt5Feature` | Mosquitto 2.x or EMQX 6.x |
+| `composer test:cs` | PHPCS code style | None |
+| `composer test` | `test:cs` + `test:all` | Mosquitto 2.x or EMQX 6.x |
+
+MQTT 5 feature tests live in `tests/Feature/Mqtt5` and are excluded from the `Feature` suite. They are
+selected through the `Mqtt5Feature` suite instead of being skipped at runtime, so a missing broker or a
+broker without MQTT 5 support fails the run loudly. The `Unit` suite never needs a broker and is the
+fastest way to verify protocol logic and the test harness.
+
+A typical local verification against Mosquitto 2.1.2 is:
+
+```sh
+composer test:cs
+composer test:unit
+composer test:mqtt3
+composer test:mqtt5
+```
+
+### Deterministic MQTT 5 Test Harness
+
+`tests/Harness` contains infrastructure for deterministic MQTT 5 protocol edge-case tests:
+
+- `Mqtt5Wire`: independent MQTT 5 wire encoders/decoders (variable byte integers, properties, CONNECT,
+  CONNACK, PUBLISH, acknowledgements, SUBSCRIBE/SUBACK, UNSUBSCRIBE/UNSUBACK, PING, DISCONNECT, AUTH).
+  It does not use the production codec, so golden vectors and scripted peer responses stay independent
+  of the implementation under test.
+- `ScriptedPeer`: an in-memory broker peer with configurable CONNACK capabilities (session present,
+  receive maximum, maximum packet size, topic alias maximum, maximum QoS, retain/wildcard/shared
+  availability, server keep-alive, assigned client identifier, server reference), negative
+  acknowledgements, AUTH and server DISCONNECT packets, client- and server-side topic aliases,
+  connection drops, failed reconnect attempts and per-connection scripts.
+- `FakePeerTransport`: a `Contracts\Transport` implementation backed by `ScriptedPeer`. It can fragment
+  responses into arbitrary chunk sizes (`queueReadChunks()`, `setMaxReadSize()`), coalesce multiple
+  packets into one read, reassemble fragmented client writes and fail blocking reads deterministically
+  instead of waiting on wall-clock time.
+- `BrokerConnection`: a minimal raw-socket MQTT 5 connection used by the broker feature tests.
+- `tests/Fakes/FakeClock`: a controllable `Contracts\Clock` implementation. `advance()`,
+  `advanceMilliseconds()`, `advanceMicroseconds()` and `setNow()` move time without sleeping, while
+  `sleeps` records every requested sleep and `totalSleptMicroseconds()` returns the total. Retry,
+  keep-alive, message-expiry and will-delay tests should use this clock instead of real `usleep()` calls.
+
+Example scripted peer setup:
+
+```php
+$peer = new \Tests\Harness\ScriptedPeer();
+$peer->connackProperties = ['receiveMaximum' => 10, 'topicAliasMaximum' => 4];
+$peer->publishAckReasonCode = 0x10; // No matching subscribers
+
+$transport = new \Tests\Harness\FakePeerTransport($peer);
+$transport->queueReadChunks(1, 2, 1); // deliver the next response fragmented
+
+$clock = new \Tests\Fakes\FakeClock(1_700_000_000.0);
+// Pass $transport and $clock to Mqtt5Client or ClientRuntime, then drive the loop.
+```
+
+### Continuous Integration
+
+The GitHub Actions workflow runs on pushes to `master` and on pull requests. Its matrix covers PHP 8.3
+through 8.6 against Mosquitto 1.6 and 2.1, and a separate PHP 8.4 job covers MQTT 5 against EMQX 6.3.4:
+
+- PHPCS runs for every matrix entry.
+- Mosquitto 1.6 jobs run the MQTT 3 suites (`Unit` + `Feature`) via `composer test:ci:mqtt3`.
+- Mosquitto 2.1 jobs run the MQTT 3 suites plus the MQTT 5 suite (`Unit` + `Feature` + `Mqtt5Feature`)
+  via `composer test:ci:mqtt5`.
+- The EMQX 6.3.4 job runs the MQTT 3 suites plus the MQTT 5 suite (`Unit` + `Feature` + `Mqtt5Feature`)
+  via `composer test:ci:mqtt5`, including both TLS listeners configured in `.ci/emqx.conf`.
+- MQTT 5 tests are not expected to pass against Mosquitto 1.6, which is why they are selected only in
+  the Mosquitto 2.1 jobs and the separate EMQX job. A missing broker or an MQTT 3-only broker fails the
+  MQTT 5 suite loudly; it is never silently skipped.
+- The workflow generates TLS certificates with `create-certificates.sh`, starts the Mosquitto and EMQX
+  containers configured under `.ci/`, waits for their listeners to become ready, and has a 20-minute job
+  timeout. Fail-fast is disabled for the Mosquitto matrix.
+
+### Optional External Broker Tests
+
+The broker-backed suites read their endpoints from the environment variables defined in `phpunit.xml`.
+To run against an external or remote MQTT 5-capable broker instead of the local Docker container, override
+the variables on the command line, for example:
+
+```sh
+MQTT_BROKER_HOST=broker.example.com \
+MQTT_BROKER_PORT=1883 \
+MQTT_BROKER_PORT_WITH_AUTHENTICATION=1884 \
+composer test:mqtt5
+```
+
+TLS and authenticated tests require matching endpoints and credentials; set `SKIP_TLS_TESTS=true` if the
+external broker does not expose the TLS listeners. External broker runs are opt-in and are not part of
+the default CI matrix.
 
 ## License
 

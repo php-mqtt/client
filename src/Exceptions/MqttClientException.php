@@ -18,9 +18,9 @@ class MqttClientException extends \Exception
     {
         if (empty($message)) {
             parent::__construct(
-                sprintf('[%s] The MQTT client encountered an error.', $code),
-                $code,
-                $parentException
+                message: sprintf('[%s] The MQTT client encountered an error.', $code),
+                code: $code,
+                previous: $parentException
             );
         } else {
             parent::__construct($message, $code, $parentException);

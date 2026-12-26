@@ -56,17 +56,17 @@ class Mqtt311MessageProcessor extends Mqtt31MessageProcessor
             throw new InvalidMessageException('Received invalid subscribe acknowledgement from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop($data, 2));
+        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
 
         // Parse and validate the QoS acknowledgements.
-        $acknowledgements = array_map('ord', str_split($data));
+        $acknowledgements = array_map(callback: 'ord', array: str_split($data));
         foreach ($acknowledgements as $acknowledgement) {
             if (!in_array($acknowledgement, [0, 1, 2, 128])) {
                 throw new InvalidMessageException('Received subscribe acknowledgement with invalid QoS values from the broker.');
             }
         }
 
-        return (new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT()))
+        return (new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
             ->setMessageId($messageId)
             ->setAcknowledgedQualityOfServices($acknowledgements);
     }
@@ -77,9 +77,9 @@ class Mqtt311MessageProcessor extends Mqtt31MessageProcessor
     private function isPublishMessageWithNullCharacter(?Message $message): bool
     {
         return $message !== null
-            && $message->getType()->equals(MessageType::PUBLISH())
+            && $message->getType() === MessageType::PUBLISH
             && $message->getContent() !== null
-            && preg_match('/\x{0000}/u', $message->getContent());
+            && preg_match(pattern: '/\x{0000}/u', subject: $message->getContent());
     }
 
     /**

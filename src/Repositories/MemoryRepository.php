@@ -218,6 +218,14 @@ class MemoryRepository implements Repository
     /**
      * {@inheritDoc}
      */
+    public function getSubscriptions(): array
+    {
+        return array_values($this->subscriptions);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
     public function removeSubscription(string $topicFilter): bool
     {
         foreach ($this->subscriptions as $index => $subscription) {

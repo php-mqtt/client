@@ -6,7 +6,9 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\QualityOfService;
+
+use PhpMqtt\Client\Mqtt3Client;
 use Tests\TestCase;
 
 /**
@@ -18,7 +20,7 @@ class ClientUtilsTest extends TestCase
 {
     public function test_counts_sent_and_received_bytes_correctly(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-byte-count');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-byte-count'));
 
         $client->connect(null, true);
 
@@ -30,9 +32,9 @@ class ClientUtilsTest extends TestCase
         $sentBytesBeforePublish     = $client->getSentBytes();
         $receivedBytesBeforePublish = $client->getReceivedBytes();
 
-        $client->publish('foo/bar', 'baz-01', MqttClient::QOS_AT_MOST_ONCE);
-        $client->publish('foo/bar', 'baz-02', MqttClient::QOS_AT_LEAST_ONCE);
-        $client->publish('foo/bar', 'baz-03', MqttClient::QOS_EXACTLY_ONCE);
+        $client->publish('foo/bar', 'baz-01', QualityOfService::AT_MOST_ONCE);
+        $client->publish('foo/bar', 'baz-02', QualityOfService::AT_LEAST_ONCE);
+        $client->publish('foo/bar', 'baz-03', QualityOfService::EXACTLY_ONCE);
 
         $this->assertGreaterThan($sentBytesBeforePublish, $client->getSentBytes());
         $this->assertSame($receivedBytesBeforePublish, $client->getReceivedBytes());
@@ -47,7 +49,7 @@ class ClientUtilsTest extends TestCase
 
     public function test_is_connected_returns_correct_state(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-is-connected');
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-is-connected'));
 
         $client->connect(null, true);
 
@@ -70,14 +72,14 @@ class ClientUtilsTest extends TestCase
     {
         $clientId = 'test-configured-client-id';
 
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, $clientId);
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $clientId);
 
         $this->assertSame($clientId, $client->getClientId());
     }
 
     public function test_generated_client_id_is_returned_if_no_client_id_is_passed_to_constructor(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort);
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort);
 
         $this->assertNotNull($client->getClientId());
         $this->assertNotEmpty($client->getClientId());
@@ -85,7 +87,7 @@ class ClientUtilsTest extends TestCase
 
     public function test_configured_broker_host_and_port_are_returned(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort);
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort);
 
         $this->assertSame($this->mqttBrokerHost, $client->getHost());
         $this->assertSame($this->mqttBrokerPort, $client->getPort());

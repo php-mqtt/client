@@ -3,6 +3,7 @@
          xsi:noNamespaceSchemaLocation="https://schema.phpunit.de/9.3/phpunit.xsd"
          bootstrap="vendor/autoload.php"
          colors="true"
+         failOnEmptyTestSuite="true"
          enforceTimeLimit="true"
          defaultTimeLimit="3"
          timeoutForSmallTests="2"
@@ -26,6 +27,10 @@
         </testsuite>
         <testsuite name="Feature">
             <directory suffix="Test.php">tests/Feature</directory>
+            <exclude>tests/Feature/Mqtt5</exclude>
+        </testsuite>
+        <testsuite name="Mqtt5Feature">
+            <directory suffix="Test.php">tests/Feature/Mqtt5</directory>
         </testsuite>
     </testsuites>
     <coverage processUncoveredFiles="true">

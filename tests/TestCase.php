@@ -39,7 +39,30 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
         $this->mqttBrokerUsername                     = getenv('MQTT_BROKER_USERNAME') ?: null;
         $this->mqttBrokerPassword                     = getenv('MQTT_BROKER_PASSWORD') ?: null;
 
+        $this->tlsCertificateDirectory = rtrim(getenv('TLS_CERT_DIR') ?: '.ci/tls', '/');
         $this->skipTlsTests            = getenv('SKIP_TLS_TESTS') === 'true';
-        $this->tlsCertificateDirectory = rtrim(getenv('TLS_CERT_DIR'), '/');
+
+        foreach (['ca.crt', 'client.crt', 'client.key', 'client2.crt', 'client2.key'] as $certificateFile) {
+            if (!is_file($this->tlsCertificateDirectory . '/' . $certificateFile)) {
+                $this->skipTlsTests = true;
+                break;
+            }
+        }
+    }
+
+    /**
+     * Generates a unique client identifier so broker-backed tests stay isolated.
+     */
+    protected function uniqueClientId(string $prefix = 'test-client'): string
+    {
+        return $prefix . '-' . bin2hex(random_bytes(8));
+    }
+
+    /**
+     * Generates a unique topic name so retained messages and subscriptions stay isolated.
+     */
+    protected function uniqueTopic(string $suffix = 'topic'): string
+    {
+        return 'test/' . bin2hex(random_bytes(8)) . '/' . $suffix;
     }
 }

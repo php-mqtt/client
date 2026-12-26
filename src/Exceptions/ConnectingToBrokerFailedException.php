@@ -31,8 +31,8 @@ class ConnectingToBrokerFailedException extends MqttClientException
     )
     {
         parent::__construct(
-            sprintf('[%s] Establishing a connection to the MQTT broker failed: %s', $code, $error),
-            $code
+            message: sprintf('[%s] Establishing a connection to the MQTT broker failed: %s', $code, $error),
+            code: $code
         );
     }
 

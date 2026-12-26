@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client;
 
-use PhpMqtt\Client\Contracts\MessageProcessor;
 use PhpMqtt\Client\Contracts\MqttClient;
+use PhpMqtt\Client\Contracts\MessageProcessor;
 
 /**
  * Describes an action which is supposed to be performed after receiving a message.
@@ -28,7 +28,7 @@ class Message
      */
     public function __construct(
         private MessageType $type,
-        private int $qualityOfService = 0,
+        private int $qualityOfService = QualityOfService::AT_MOST_ONCE,
         private bool $retained = false,
     )
     {

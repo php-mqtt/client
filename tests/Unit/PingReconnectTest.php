@@ -4,21 +4,26 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
-use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\Mqtt3ProtocolVersion;
 use PHPUnit\Framework\TestCase;
+use Tests\Fakes\FakeClock;
+use Tests\Fakes\FakeTransport;
 
 class PingReconnectTest extends TestCase
 {
     public function testNewConnectionDoesNotInheritAnOutstandingPing(): void
     {
-        $client = new class ('localhost') extends MqttClient {
-            protected function establishSocketConnection(): void
-            {
-                $this->socket = fopen('php://temp', 'w+');
-            }
-
+        $clock     = new FakeClock(1000.0);
+        $transport = new FakeTransport();
+        $client    = new class ('localhost', 1883, 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, null, null, $transport, $clock) extends Mqtt3Client {
             protected function performConnectionHandshake(bool $useCleanSession = false): void
             {
+            }
+
+            public function expectPingResponse(): void
+            {
+                $this->getRuntime()->expectPingResponse();
             }
 
             public function checkPing(): void
@@ -26,15 +31,13 @@ class PingReconnectTest extends TestCase
                 $this->handlePingTimeout();
             }
         };
-        $client->connect();
-        $deadline = new \ReflectionProperty(MqttClient::class, 'pingResponseExpectedUntil');
-        if (PHP_VERSION_ID < 80100) {
-            $deadline->setAccessible(true);
-        }
-        $deadline->setValue($client, microtime(true) - 1);
 
         $client->connect();
+        $client->expectPingResponse();
+        $clock->advance(20);
+        $client->connect();
         $client->checkPing();
+
         $this->assertTrue($client->isConnected());
     }
 }

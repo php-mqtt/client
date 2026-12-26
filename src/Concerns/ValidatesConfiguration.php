@@ -6,11 +6,12 @@ namespace PhpMqtt\Client\Concerns;
 
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
-use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\QualityOfService;
 
 /**
- * Provides methods to validate the configuration of an {@see MqttClient} and
- * the {@see ConnectionSettings} being used to connect to a broker.
+ * Provides methods to validate the configuration of the {@see Mqtt3Client} and
+ * {@see Mqtt5Client} clients as well as the {@see ConnectionSettings} being
+ * used to connect to a broker.
  *
  * @package PhpMqtt\Client\Concerns
  */
@@ -57,8 +58,8 @@ trait ValidatesConfiguration
             throw new ConfigurationInvalidException('The last will topic may not consist of white space only.');
         }
 
-        if ($settings->getLastWillQualityOfService() < MqttClient::QOS_AT_MOST_ONCE
-            || $settings->getLastWillQualityOfService() > MqttClient::QOS_EXACTLY_ONCE) {
+        if ($settings->getLastWillQualityOfService() < QualityOfService::AT_MOST_ONCE
+            || $settings->getLastWillQualityOfService() > QualityOfService::EXACTLY_ONCE) {
             throw new ConfigurationInvalidException('The QoS for the last will must be a value in the range of 0 to 2.');
         }
 

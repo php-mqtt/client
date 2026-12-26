@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Contracts;
 
+use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
@@ -12,9 +13,14 @@ use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\MqttClientException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Exceptions\RepositoryException;
+use PhpMqtt\Client\MessageContext;
 
 /**
- * An interface for the MQTT client.
+ * The shared contract for MQTT clients, independent of the protocol version.
+ *
+ * Implementations provide the common client operations and hooks. Protocol
+ * specific version enums, packet representations and codecs are intentionally
+ * kept out of this contract.
  *
  * @package PhpMqtt\Client\Contracts
  */
@@ -56,7 +62,7 @@ interface MqttClient
      * @throws RepositoryException
      * @throws \InvalidArgumentException If the QoS level is outside the range 0 to 2.
      */
-    public function publish(string $topic, string $message, int $qualityOfService = 0, bool $retain = false): void;
+    public function publish(string $topic, string $message, int $qualityOfService = QualityOfService::AT_MOST_ONCE, bool $retain = false): void;
 
     /**
      * Subscribe to the given topic with the given quality of service.
@@ -64,6 +70,9 @@ interface MqttClient
      * The subscription callback is passed the topic as first and the message as second
      * parameter. A third parameter indicates whether the received message has been sent
      * because it was retained by the broker. A fourth parameter contains matched topic wildcards.
+     * The MQTT 5 client additionally passes a {@see MessageContext} as fifth parameter with the
+     * typed message properties, subscription identifiers and per-subscription retain metadata;
+     * callbacks declaring only the first four parameters continue to work.
      *
      * Example:
      * ```php
@@ -86,7 +95,7 @@ interface MqttClient
      * @throws RepositoryException
      * @throws \InvalidArgumentException If the QoS level is outside the range 0 to 2.
      */
-    public function subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = 0): void;
+    public function subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = QualityOfService::AT_MOST_ONCE): void;
 
     /**
      * Unsubscribe from the given topic.
@@ -188,7 +197,7 @@ interface MqttClient
      *
      * Multiple event handlers can be registered at the same time.
      */
-    public function registerLoopEventHandler(\Closure $callback): MqttClient;
+    public function registerLoopEventHandler(\Closure $callback): static;
 
     /**
      * Unregisters a loop event handler which prevents it from being called
@@ -197,15 +206,16 @@ interface MqttClient
      * This does not affect other registered event handlers. It is possible
      * to unregister all registered event handlers by passing null as callback.
      */
-    public function unregisterLoopEventHandler(?\Closure $callback = null): MqttClient;
+    public function unregisterLoopEventHandler(?\Closure $callback = null): static;
 
     /**
-     * Registers a loop event handler which is called when a message is published.
+     * Registers a publish event handler which is called when a message is published.
      *
-     * The loop event handler is passed the MQTT client as first, the topic as
+     * The event handler is passed the MQTT client as first, the topic as
      * second and the message as third parameter. As fourth parameter, the
-     * message identifier will be passed. The QoS level as well as the retained
-     * flag will also be passed as fifth and sixth parameters.
+     * message identifier will be passed, which can be null in case of QoS 0.
+     * The QoS level as well as the retained flag will also be passed as fifth
+     * and sixth parameters.
      *
      * Example:
      * ```php
@@ -213,17 +223,17 @@ interface MqttClient
      *     MqttClient $mqtt,
      *     string $topic,
      *     string $message,
-     *     int $messageId,
+     *     ?int $messageId,
      *     int $qualityOfService,
      *     bool $retain
      * ) use ($logger) {
-     *     $logger->info("Received message on topic [{$topic}]: {$message}");
+     *     $logger->info("Sending message on topic [{$topic}]: {$message}");
      * });
      * ```
      *
      * Multiple event handlers can be registered at the same time.
      */
-    public function registerPublishEventHandler(\Closure $callback): MqttClient;
+    public function registerPublishEventHandler(\Closure $callback): static;
 
     /**
      * Unregisters a publish event handler which prevents it from being called
@@ -232,7 +242,7 @@ interface MqttClient
      * This does not affect other registered event handlers. It is possible
      * to unregister all registered event handlers by passing null as callback.
      */
-    public function unregisterPublishEventHandler(?\Closure $callback = null): MqttClient;
+    public function unregisterPublishEventHandler(?\Closure $callback = null): static;
 
     /**
      * Registers an event handler which is called when a message is received from the broker.
@@ -243,7 +253,7 @@ interface MqttClient
      *
      * Example:
      * ```php
-     * $mqtt->registerReceivedMessageEventHandler(function (
+     * $mqtt->registerMessageReceivedEventHandler(function (
      *     MqttClient $mqtt,
      *     string $topic,
      *     string $message,
@@ -256,7 +266,7 @@ interface MqttClient
      *
      * Multiple event handlers can be registered at the same time.
      */
-    public function registerMessageReceivedEventHandler(\Closure $callback): MqttClient;
+    public function registerMessageReceivedEventHandler(\Closure $callback): static;
 
     /**
      * Unregisters a message received event handler which prevents it from being called in the future.
@@ -264,5 +274,38 @@ interface MqttClient
      * This does not affect other registered event handlers. It is possible
      * to unregister all registered event handlers by passing null as callback.
      */
-    public function unregisterMessageReceivedEventHandler(?\Closure $callback = null): MqttClient;
+    public function unregisterMessageReceivedEventHandler(?\Closure $callback = null): static;
+
+    /**
+     * Registers an event handler which is called when the client established a connection to the broker.
+     * This also includes manual reconnects as well as auto-reconnects by the client itself.
+     *
+     * The event handler is passed the MQTT client as first argument,
+     * followed by a flag which indicates whether an auto-reconnect occurred as second argument.
+     *
+     * Example:
+     * ```php
+     * $mqtt->registerConnectedEventHandler(function (
+     *     MqttClient $mqtt,
+     *     bool $isAutoReconnect
+     * ) use ($logger) {
+     *     if ($isAutoReconnect) {
+     *         $logger->info("Client successfully auto-reconnected to the broker.");
+     *     } else {
+     *         $logger->info("Client successfully connected to the broker.");
+     *     }
+     * });
+     * ```
+     *
+     * Multiple event handlers can be registered at the same time.
+     */
+    public function registerConnectedEventHandler(\Closure $callback): static;
+
+    /**
+     * Unregisters a connected event handler which prevents it from being called in the future.
+     *
+     * This does not affect other registered event handlers. It is possible
+     * to unregister all registered event handlers by passing null as callback.
+     */
+    public function unregisterConnectedEventHandler(?\Closure $callback = null): static;
 }

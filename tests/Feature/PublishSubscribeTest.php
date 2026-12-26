@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use PhpMqtt\Client\ConnectionSettings;
-use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\Mqtt3Client;
 use Tests\TestCase;
 
 /**
@@ -63,7 +63,7 @@ class PublishSubscribeTest extends TestCase
         $connectionSettings = (new ConnectionSettings())
             ->useBlockingSocket($useBlockingSocket);
 
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect($connectionSettings, true);
 
         $subscriber->subscribe(
@@ -81,7 +81,7 @@ class PublishSubscribeTest extends TestCase
         );
 
         // We publish a message from a second client on the same topic.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish($publishTopic, $publishMessage, 0, false);
@@ -106,7 +106,7 @@ class PublishSubscribeTest extends TestCase
     ): void
     {
         // We publish a message from the first client, which disconnects before the other client even subscribes.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish($publishTopic, $publishMessage, 0, true);
@@ -121,7 +121,7 @@ class PublishSubscribeTest extends TestCase
         $connectionSettings = (new ConnectionSettings())
             ->useBlockingSocket($useBlockingSocket);
 
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect($connectionSettings, true);
 
         $subscriber->subscribe(
@@ -160,7 +160,7 @@ class PublishSubscribeTest extends TestCase
         $connectionSettings = (new ConnectionSettings())
             ->useBlockingSocket($useBlockingSocket);
 
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect($connectionSettings, true);
 
         $subscriber->subscribe(
@@ -178,7 +178,7 @@ class PublishSubscribeTest extends TestCase
         );
 
         // We publish a message from a second client on the same topic.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish($publishTopic, $publishMessage, 1, false);
@@ -203,7 +203,7 @@ class PublishSubscribeTest extends TestCase
     ): void
     {
         // We publish a message from the first client, which disconnects before the other client even subscribes.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish($publishTopic, $publishMessage, 1, true);
@@ -215,7 +215,7 @@ class PublishSubscribeTest extends TestCase
         $connectionSettings = (new ConnectionSettings())
             ->useBlockingSocket($useBlockingSocket);
 
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect($connectionSettings, true);
 
         $subscriber->subscribe(
@@ -254,7 +254,7 @@ class PublishSubscribeTest extends TestCase
         $connectionSettings = (new ConnectionSettings())
             ->useBlockingSocket($useBlockingSocket);
 
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect($connectionSettings, true);
 
         $subscription = function (string $topic, string $message, bool $retained, array $wildcards) use ($subscriber, $subscriptionTopicFilter, $publishTopic, $publishMessage, $matchedTopicWildcards) {
@@ -271,7 +271,7 @@ class PublishSubscribeTest extends TestCase
         $subscriber->subscribe($subscriptionTopicFilter, $subscription, 2);
 
         // We publish a message from a second client on the same topic. The loop is called until all QoS 2 handshakes are done.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish($publishTopic, $publishMessage, 2, false);
@@ -297,7 +297,7 @@ class PublishSubscribeTest extends TestCase
     ): void
     {
         // We publish a message from the first client. The loop is called until all QoS 2 handshakes are done.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish($publishTopic, $publishMessage, 2, true);
@@ -309,7 +309,7 @@ class PublishSubscribeTest extends TestCase
         $connectionSettings = (new ConnectionSettings())
             ->useBlockingSocket($useBlockingSocket);
 
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect($connectionSettings, true);
 
         $subscription = function (string $topic, string $message, bool $retained, array $wildcards) use ($subscriber, $subscriptionTopicFilter, $publishTopic, $publishMessage, $matchedTopicWildcards) {
@@ -335,7 +335,7 @@ class PublishSubscribeTest extends TestCase
     public function test_unsubscribe_stops_receiving_messages_on_topic(): void
     {
         // We connect and subscribe to a topic using the first client.
-        $subscriber = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber');
+        $subscriber = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber'));
         $subscriber->connect(null, true);
 
         $subscribedTopic      = 'test/foo/bar/baz';
@@ -356,7 +356,7 @@ class PublishSubscribeTest extends TestCase
         );
 
         // We publish a message from a second client on the same topic.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
 
         $publisher->publish($subscribedTopic, 'hello world', 0, false);
@@ -380,44 +380,66 @@ class PublishSubscribeTest extends TestCase
     public function test_shared_subscriptions_using_quality_of_service_0_work_as_intended(): void
     {
         $subscriptionTopicFilter = '$share/test-shared-subscriptions/foo/+';
-        $publishTopic = 'foo/bar';
+        $publishTopic            = 'foo/bar';
+        $receivedMessages        = [];
+
+        $messageHandler = function (string $topic, string $message, bool $retained) use (&$receivedMessages, $publishTopic): void {
+            $this->assertSame($publishTopic, $topic);
+            $this->assertFalse($retained);
+
+            $receivedMessages[] = $message;
+        };
 
         // We connect and subscribe to a topic using the first client with a shared subscription.
-        $subscriber1 = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber1');
+        $subscriber1 = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber1'));
         $subscriber1->connect(null, true);
-
-        $subscriber1->subscribe($subscriptionTopicFilter, function (string $topic, string $message, bool $retained) use ($subscriber1, $publishTopic) {
-            // By asserting something here, we will avoid a no-assertions-in-test warning, making the test pass.
-            $this->assertEquals($publishTopic, $topic);
-            $this->assertEquals('hello world #1', $message);
-            $this->assertFalse($retained);
-
-            $subscriber1->interrupt(); // This allows us to exit the test as soon as possible.
-        }, 0);
+        $subscriber1->subscribe($subscriptionTopicFilter, $messageHandler, 0);
 
         // We connect and subscribe to a topic using the second client with a shared subscription.
-        $subscriber2 = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'subscriber2');
+        $subscriber2 = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('subscriber2'));
         $subscriber2->connect(null, true);
+        $subscriber2->subscribe($subscriptionTopicFilter, $messageHandler, 0);
 
-        $subscriber2->subscribe($subscriptionTopicFilter, function (string $topic, string $message, bool $retained) use ($subscriber2, $publishTopic) {
-            // By asserting something here, we will avoid a no-assertions-in-test warning, making the test pass.
-            $this->assertEquals($publishTopic, $topic);
-            $this->assertEquals('hello world #2', $message);
-            $this->assertFalse($retained);
+        // Process the broker responses for the subscribe requests before publishing, so both subscriptions are active.
+        $subscribeWaitStartedAt = microtime(true);
 
-            $subscriber2->interrupt(); // This allows us to exit the test as soon as possible.
-        }, 0);
+        while (microtime(true) - $subscribeWaitStartedAt < 0.2) {
+            $subscriber1->loopOnce($subscribeWaitStartedAt);
+            $subscriber2->loopOnce($subscribeWaitStartedAt);
 
-        // We publish a message from a second client on the same topic.
-        $publisher = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, 'publisher');
+            usleep(10_000);
+        }
+
+        // We publish two messages from a second client on the same topic.
+        $publisher = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('publisher'));
         $publisher->connect(null, true);
-
         $publisher->publish($publishTopic, 'hello world #1', 0, false);
         $publisher->publish($publishTopic, 'hello world #2', 0, false);
 
-        // Then we loop on the subscribers to (hopefully) receive the published messages.
-        $subscriber1->loop(true);
-        $subscriber2->loop(true);
+        // Shared subscriptions guarantee that each message is delivered to one subscriber, not that messages are distributed evenly.
+        $startedAt     = microtime(true);
+        $lastMessageAt = null;
+
+        while (microtime(true) - $startedAt < 2.0) {
+            $messageCountBefore = count($receivedMessages);
+
+            $subscriber1->loopOnce($startedAt);
+            $subscriber2->loopOnce($startedAt);
+
+            if (count($receivedMessages) > $messageCountBefore) {
+                $lastMessageAt = microtime(true);
+            }
+
+            if (count($receivedMessages) >= 2 && $lastMessageAt !== null && microtime(true) - $lastMessageAt >= 0.2) {
+                break;
+            }
+
+            usleep(10_000);
+        }
+
+        sort($receivedMessages);
+
+        $this->assertSame(['hello world #1', 'hello world #2'], $receivedMessages);
 
         // Finally, we disconnect for a graceful shutdown on the broker side.
         $publisher->disconnect();
