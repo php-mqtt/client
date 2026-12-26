@@ -376,7 +376,7 @@ class Mqtt3Client implements ClientContract
      */
     private function validateQualityOfService(int $qualityOfService): void
     {
-        if ($qualityOfService < self::QOS_AT_MOST_ONCE || $qualityOfService > self::QOS_EXACTLY_ONCE) {
+        if ($qualityOfService < QualityOfService::AT_MOST_ONCE || $qualityOfService > QualityOfService::EXACTLY_ONCE) {
             throw new \InvalidArgumentException('The QoS level must be 0, 1 or 2.');
         }
     }
@@ -818,7 +818,7 @@ class Mqtt3Client implements ClientContract
      */
     protected function deliverPublishedMessage(string $topic, string $message, int $qualityOfServiceLevel, bool $retained = false): void
     {
-        $subscribers = $qualityOfServiceLevel === self::QOS_EXACTLY_ONCE && $this->releasingMessageId !== null
+        $subscribers = $qualityOfServiceLevel === QualityOfService::EXACTLY_ONCE && $this->releasingMessageId !== null
             ? $this->pendingRecipients[$this->releasingMessageId] ?? $this->matchingSubscriptions($topic)
             : $this->matchingSubscriptions($topic);
 

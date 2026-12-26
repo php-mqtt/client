@@ -71,7 +71,7 @@ class QoS1AcknowledgementTest extends TestCase
 
         $client->receivePublish($this->qos1Publish(7, 'events/data', 'first'));
         $this->assertSame(0, $this->repository->countSubscriptions());
-        $client->receivePublish((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT()))
+        $client->receivePublish((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
             ->setMessageId(1)->setAcknowledgedQualityOfServices([1]));
         $client->receivePublish($this->qos1Publish(8, 'events/data', 'second'));
 
@@ -89,7 +89,7 @@ class QoS1AcknowledgementTest extends TestCase
         }, 1);
         $client->events = [];
         $client->receivePublish($this->qos1Publish(7, 'events/data', 'first'));
-        $client->receivePublish((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT()))
+        $client->receivePublish((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
             ->setMessageId(1)->setAcknowledgedQualityOfServices([128]));
         $client->receivePublish($this->qos1Publish(8, 'events/other', 'second'));
 
@@ -116,6 +116,7 @@ class QoS1AcknowledgementTest extends TestCase
             ['subscription-1', 'events/data', 'payload', false, ['data']],
             ['subscription-2', 'events/data', 'payload', false, ['data']],
             ['message-received', 'events/data', 1, false],
+            '40020007',
         ], $client->events);
         $this->assertSame(['40020007'], array_map('bin2hex', $client->transport->written));
     }
@@ -135,7 +136,7 @@ class QoS1AcknowledgementTest extends TestCase
 
         $client->receivePublish($this->qos1Publish(9, 'events/data', 'payload'));
 
-        $this->assertSame(['subscription-1', 'subscription-2'], $client->events);
+        $this->assertSame(['subscription-1', 'subscription-2', '40020009'], $client->events);
         $this->assertSame(['40020009'], array_map('bin2hex', $client->transport->written));
     }
 
@@ -160,13 +161,13 @@ class QoS1AcknowledgementTest extends TestCase
             $client->events[] = 'original';
         }));
 
-        $publish = (new Message(MessageType::PUBLISH(), 2))->setMessageId(42)->setTopic('events')->setContent('value');
+        $publish = (new Message(MessageType::PUBLISH, 2))->setMessageId(42)->setTopic('events')->setContent('value');
         $client->receivePublish($publish);
         $client->unsubscribe('events');
-        $client->receivePublish((new Message(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT()))->setMessageId(1));
+        $client->receivePublish((new Message(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT))->setMessageId(1));
         $client->events = [];
         $client->receivePublish($publish);
-        $release = (new Message(MessageType::PUBLISH_RELEASE()))->setMessageId(42);
+        $release = (new Message(MessageType::PUBLISH_RELEASE))->setMessageId(42);
         $client->receivePublish($release);
         $client->receivePublish($release);
 
@@ -179,11 +180,11 @@ class QoS1AcknowledgementTest extends TestCase
         $this->repository->addSubscription(new Subscription('events', 2, static function () use ($client): void {
             $client->events[] = 'original';
         }));
-        $client->receivePublish((new Message(MessageType::PUBLISH(), 2))->setMessageId(42)->setTopic('events')->setContent('value'));
+        $client->receivePublish((new Message(MessageType::PUBLISH, 2))->setMessageId(42)->setTopic('events')->setContent('value'));
         $this->repository->addSubscription(new Subscription('events', 2, static function () use ($client): void {
             $client->events[] = 'replacement';
         }));
-        $client->receivePublish((new Message(MessageType::PUBLISH_RELEASE()))->setMessageId(42));
+        $client->receivePublish((new Message(MessageType::PUBLISH_RELEASE))->setMessageId(42));
 
         $this->assertSame(['5002002a', 'original', '7002002a'], $client->events);
     }
@@ -224,6 +225,13 @@ class QoS1AcknowledgementTestClient extends Mqtt3Client
     protected function performConnectionHandshake(bool $useCleanSession = false): void
     {
         // The test client does not perform a network handshake.
+    }
+
+    protected function writeToSocketWithAutoReconnect(string $data, ?int $length = null): void
+    {
+        parent::writeToSocketWithAutoReconnect($data, $length);
+
+        $this->events[] = bin2hex($length !== null ? substr($data, 0, $length) : $data);
     }
 
     public function receivePublish(Message $message): void

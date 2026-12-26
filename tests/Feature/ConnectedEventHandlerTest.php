@@ -7,6 +7,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\Mqtt3ProtocolVersion;
 use Tests\TestCase;
 
 /**
@@ -18,9 +19,9 @@ class ConnectedEventHandlerTest extends TestCase
 {
     public function test_connected_handlers_can_distinguish_new_and_resumed_sessions(): void
     {
-        $client = new MqttClient($this->mqttBrokerHost, $this->mqttBrokerPort, uniqid('session-'), MqttClient::MQTT_3_1_1);
+        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, uniqid('session-'), Mqtt3ProtocolVersion::MQTT_3_1_1);
         $flags = [];
-        $client->registerConnectedEventHandler(function (MqttClient $client) use (&$flags) {
+        $client->registerConnectedEventHandler(function (Mqtt3Client $client) use (&$flags) {
             $flags[] = $client->isSessionPresent();
         });
 

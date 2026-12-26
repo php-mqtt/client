@@ -4,30 +4,40 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
-use PhpMqtt\Client\MqttClient;
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Exceptions\DataTransferException;
+use PhpMqtt\Client\Logger;
+use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\Mqtt3ProtocolVersion;
+use PhpMqtt\Client\Transport\StreamTransport;
 use PHPUnit\Framework\TestCase;
+use Tests\Fakes\FakeClock;
 
 class SocketEofTest extends TestCase
 {
     public function testDetectedEofClearsConnectionState(): void
     {
-        $client = new class ('localhost') extends MqttClient {
-            protected function establishSocketConnection(): void
+        $logger    = new Logger('localhost', 1883, 'test');
+        $transport = new class ('localhost', 1883, $logger, new FakeClock()) extends StreamTransport {
+            public function connect(ConnectionSettings $settings): void
             {
-                $this->socket = fopen('php://temp', 'r+');
+                $this->settings = $settings;
+                $this->socket   = fopen('php://temp', 'r+');
                 fread($this->socket, 1);
             }
-
+        };
+        $client = new class ('localhost', 1883, 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, null, null, $transport, new FakeClock()) extends Mqtt3Client {
             protected function performConnectionHandshake(bool $useCleanSession = false): void
             {
             }
         };
+
         $client->connect();
         $this->assertTrue($client->isConnected());
-        $this->expectException(\PhpMqtt\Client\Exceptions\DataTransferException::class);
+        $this->expectException(DataTransferException::class);
 
         try {
-            $client->loopOnce(microtime(true));
+            $client->loopOnce(0.0);
         } finally {
             $this->assertFalse($client->isConnected());
         }
