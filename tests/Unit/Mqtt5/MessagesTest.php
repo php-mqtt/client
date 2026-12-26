@@ -67,21 +67,21 @@ class MessagesTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new PublishProperties(subscriptionIdentifiers: [0]);
+        new PublishProperties(subscriptionIdentifiers: [0]); // NOSONAR
     }
 
     public function testPublishPropertiesRejectNonIntegerSubscriptionIdentifier(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new PublishProperties(subscriptionIdentifiers: ['12']);
+        new PublishProperties(subscriptionIdentifiers: ['12']); // NOSONAR
     }
 
     public function testPublishPropertiesRejectInvalidTopicAlias(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new PublishProperties(topicAlias: 0);
+        new PublishProperties(topicAlias: 0); // NOSONAR
     }
 
     public function testReceivedMessageDefaults(): void
@@ -115,35 +115,35 @@ class MessagesTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ReceivedMessage('events/+', 'payload');
+        new ReceivedMessage('events/+', 'payload'); // NOSONAR
     }
 
     public function testReceivedMessageRejectsInvalidQos(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ReceivedMessage('events', 'payload', 3);
+        new ReceivedMessage('events', 'payload', 3); // NOSONAR
     }
 
     public function testReceivedMessageRejectsPacketIdentifierOnQos0(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ReceivedMessage('events', 'payload', 0, false, false, 5);
+        new ReceivedMessage('events', 'payload', 0, false, false, 5); // NOSONAR
     }
 
     public function testReceivedMessageRejectsDuplicateFlagOnQos0(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ReceivedMessage('events', 'payload', 0, true);
+        new ReceivedMessage('events', 'payload', 0, true); // NOSONAR
     }
 
     public function testReceivedMessageRejectsInvalidPacketIdentifier(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ReceivedMessage('events', 'payload', 1, false, false, 0);
+        new ReceivedMessage('events', 'payload', 1, false, false, 0); // NOSONAR
     }
 
     public function testMessageContextExposesMessageAndSubscriptionData(): void
@@ -191,28 +191,28 @@ class MessagesTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new MessageContext(new ReceivedMessage('events', 'payload'), [0]);
+        new MessageContext(new ReceivedMessage('events', 'payload'), [0]); // NOSONAR
     }
 
     public function testMessageContextRejectsInvalidDedicatedSubscriptionIdentifier(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new MessageContext(new ReceivedMessage('events', 'payload'), [], [], null, null, false, null, 0);
+        new MessageContext(new ReceivedMessage('events', 'payload'), [], [], null, null, false, null, 0); // NOSONAR
     }
 
     public function testMessageContextRejectsNonStringMatchedWildcard(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new MessageContext(new ReceivedMessage('events', 'payload'), [], [123]);
+        new MessageContext(new ReceivedMessage('events', 'payload'), [], [123]); // NOSONAR
     }
 
     public function testMessageContextRejectsNulTopicFilter(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new MessageContext(new ReceivedMessage('events', 'payload'), [], [], "events\0");
+        new MessageContext(new ReceivedMessage('events', 'payload'), [], [], "events\0"); // NOSONAR
     }
 
     public function testConnectionInfoDefaultsReflectEffectiveCapabilities(): void
@@ -289,21 +289,21 @@ class MessagesTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ConnectionInfo(maximumQos: 3);
+        new ConnectionInfo(maximumQos: 3); // NOSONAR
     }
 
     public function testConnectionInfoRejectsInvalidReceiveMaximum(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ConnectionInfo(receiveMaximum: 0);
+        new ConnectionInfo(receiveMaximum: 0); // NOSONAR
     }
 
     public function testConnectionInfoRejectsInvalidServerKeepAlive(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ConnectionInfo(serverKeepAlive: 65536);
+        new ConnectionInfo(serverKeepAlive: 65536); // NOSONAR
     }
 
     public function testAcknowledgementResultSuccessAndErrorHelpers(): void
@@ -323,14 +323,14 @@ class MessagesTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new AcknowledgementResult(ReasonCode::SUCCESS, packetId: 65536);
+        new AcknowledgementResult(ReasonCode::SUCCESS, packetId: 65536); // NOSONAR
     }
 
     public function testAcknowledgementResultRejectsNulReasonString(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new AcknowledgementResult(ReasonCode::SUCCESS, "ok\0");
+        new AcknowledgementResult(ReasonCode::SUCCESS, "ok\0"); // NOSONAR
     }
 
     public function testAcknowledgementHandleInvokesCallbacksBeforeAndAfterSettlement(): void
@@ -372,6 +372,6 @@ class MessagesTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new AcknowledgementHandle(0, MessageType::PUBLISH_ACKNOWLEDGEMENT);
+        new AcknowledgementHandle(0, MessageType::PUBLISH_ACKNOWLEDGEMENT); // NOSONAR
     }
 }

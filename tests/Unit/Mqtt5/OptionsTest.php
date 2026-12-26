@@ -40,14 +40,14 @@ class OptionsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new UserProperty("name\0", 'value');
+        new UserProperty("name\0", 'value'); // NOSONAR
     }
 
     public function testUserPropertyRejectsNulCharactersInValue(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new UserProperty('name', "value\0");
+        new UserProperty('name', "value\0"); // NOSONAR
     }
 
     public function testPublishOptionsDefaults(): void
@@ -90,42 +90,42 @@ class OptionsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new PublishOptions(messageExpiryInterval: -1);
+        new PublishOptions(messageExpiryInterval: -1); // NOSONAR
     }
 
     public function testPublishOptionsRejectTooLargeMessageExpiry(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new PublishOptions(messageExpiryInterval: 4_294_967_296);
+        new PublishOptions(messageExpiryInterval: 4_294_967_296); // NOSONAR
     }
 
     public function testPublishOptionsRejectInvalidTopicAlias(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new PublishOptions(topicAlias: 0);
+        new PublishOptions(topicAlias: 0); // NOSONAR
     }
 
     public function testPublishOptionsRejectTooLargeTopicAlias(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new PublishOptions(topicAlias: 65536);
+        new PublishOptions(topicAlias: 65536); // NOSONAR
     }
 
     public function testPublishOptionsRejectWildcardResponseTopic(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new PublishOptions(responseTopic: 'responses/+');
+        new PublishOptions(responseTopic: 'responses/+'); // NOSONAR
     }
 
     public function testPublishOptionsRejectInvalidUserPropertyEntry(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new PublishOptions(userProperties: [['key', 'value']]);
+        new PublishOptions(userProperties: [['key', 'value']]); // NOSONAR
     }
 
     public function testSubscriptionOptionsDefaults(): void
@@ -178,49 +178,49 @@ class OptionsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new SubscriptionOptions('events/#', 3);
+        new SubscriptionOptions('events/#', 3); // NOSONAR
     }
 
     public function testSubscriptionOptionsRejectInvalidSubscriptionIdentifier(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new SubscriptionOptions('events/#', subscriptionIdentifier: 0);
+        new SubscriptionOptions('events/#', subscriptionIdentifier: 0); // NOSONAR
     }
 
     public function testSubscriptionOptionsRejectTooLargeSubscriptionIdentifier(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new SubscriptionOptions('events/#', subscriptionIdentifier: 268_435_456);
+        new SubscriptionOptions('events/#', subscriptionIdentifier: 268_435_456); // NOSONAR
     }
 
     public function testSubscriptionOptionsRejectEmptyTopicFilter(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new SubscriptionOptions('');
+        new SubscriptionOptions(''); // NOSONAR
     }
 
     public function testSubscriptionOptionsRejectInvalidMultiLevelWildcard(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new SubscriptionOptions('events/#/temperature');
+        new SubscriptionOptions('events/#/temperature'); // NOSONAR
     }
 
     public function testSubscriptionOptionsRejectInvalidSingleLevelWildcard(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new SubscriptionOptions('events/temp+');
+        new SubscriptionOptions('events/temp+'); // NOSONAR
     }
 
     public function testSubscriptionOptionsRejectNoLocalOnSharedSubscription(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new SubscriptionOptions('$share/group/events/#', noLocal: true);
+        new SubscriptionOptions('$share/group/events/#', noLocal: true); // NOSONAR
     }
 
     public function testSubscribeOptionsWrapSubscriptions(): void
@@ -249,14 +249,14 @@ class OptionsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new SubscribeOptions([]);
+        new SubscribeOptions([]); // NOSONAR
     }
 
     public function testSubscribeOptionsRejectInvalidEntries(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new SubscribeOptions(['events/#']);
+        new SubscribeOptions(['events/#']); // NOSONAR
     }
 
     public function testWillOptionsDefaults(): void
@@ -280,21 +280,21 @@ class OptionsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new WillOptions('clients/+/offline', 'offline');
+        new WillOptions('clients/+/offline', 'offline'); // NOSONAR
     }
 
     public function testWillOptionsRejectInvalidQos(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new WillOptions('clients/offline', 'offline', qualityOfService: 3);
+        new WillOptions('clients/offline', 'offline', qualityOfService: 3); // NOSONAR
     }
 
     public function testWillOptionsRejectInvalidWillDelay(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new WillOptions('clients/offline', 'offline', willDelayInterval: -1);
+        new WillOptions('clients/offline', 'offline', willDelayInterval: -1); // NOSONAR
     }
 
     public function testWillOptionsEffectiveDelayHonorsSessionExpiry(): void
@@ -405,21 +405,21 @@ class OptionsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new Mqtt5ConnectionOptions(receiveMaximum: 0);
+        new Mqtt5ConnectionOptions(receiveMaximum: 0); // NOSONAR
     }
 
     public function testMqtt5ConnectionOptionsRejectTooLargeReceiveMaximum(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new Mqtt5ConnectionOptions(receiveMaximum: 65536);
+        new Mqtt5ConnectionOptions(receiveMaximum: 65536); // NOSONAR
     }
 
     public function testMqtt5ConnectionOptionsRejectTooLargeMaximumPacketSize(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new Mqtt5ConnectionOptions(maximumPacketSize: 4_294_967_296);
+        new Mqtt5ConnectionOptions(maximumPacketSize: 4_294_967_296); // NOSONAR
     }
 
     public function testMqtt5ConnectionOptionsAcceptMaximumFourBytePacketSize(): void
@@ -433,28 +433,28 @@ class OptionsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new Mqtt5ConnectionOptions(topicAliasMaximum: 65536);
+        new Mqtt5ConnectionOptions(topicAliasMaximum: 65536); // NOSONAR
     }
 
     public function testMqtt5ConnectionOptionsRejectTooLargeSessionExpiry(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new Mqtt5ConnectionOptions(sessionExpiryInterval: 4_294_967_296);
+        new Mqtt5ConnectionOptions(sessionExpiryInterval: 4_294_967_296); // NOSONAR
     }
 
     public function testMqtt5ConnectionOptionsRejectAuthDataWithoutMethod(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new Mqtt5ConnectionOptions(authenticationData: 'data');
+        new Mqtt5ConnectionOptions(authenticationData: 'data'); // NOSONAR
     }
 
     public function testMqtt5ConnectionOptionsRejectEmptyAuthenticationMethod(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new Mqtt5ConnectionOptions(authenticationMethod: '');
+        new Mqtt5ConnectionOptions(authenticationMethod: ''); // NOSONAR
     }
 
     public function testConnectionSettingsComposeMqtt5OptionsImmutably(): void
@@ -509,28 +509,28 @@ class OptionsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new DisconnectOptions(ReasonCode::GRANTED_QOS_1);
+        new DisconnectOptions(ReasonCode::GRANTED_QOS_1); // NOSONAR
     }
 
     public function testDisconnectOptionsRejectServerOnlyReasonCode(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new DisconnectOptions(ReasonCode::USE_ANOTHER_SERVER);
+        new DisconnectOptions(ReasonCode::USE_ANOTHER_SERVER); // NOSONAR
     }
 
     public function testDisconnectOptionsRejectInvalidSessionExpiry(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new DisconnectOptions(sessionExpiryInterval: -1);
+        new DisconnectOptions(sessionExpiryInterval: -1); // NOSONAR
     }
 
     public function testDisconnectOptionsRejectNulReasonString(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new DisconnectOptions(reasonString: "reason\0");
+        new DisconnectOptions(reasonString: "reason\0"); // NOSONAR
     }
 
     public function testServerDisconnectValueObjectExposesPropertiesAndRedirection(): void
@@ -558,7 +558,7 @@ class OptionsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ServerDisconnect(ReasonCode::DISCONNECT_WITH_WILL_MESSAGE);
+        new ServerDisconnect(ReasonCode::DISCONNECT_WITH_WILL_MESSAGE); // NOSONAR
     }
 
     public function testAuthenticationChallengeCarriesBinaryDataAndValidatesFields(): void
@@ -583,6 +583,6 @@ class OptionsTest extends TestCase
 
         $this->expectException(\InvalidArgumentException::class);
 
-        new AuthenticationChallenge('SCRAM-SHA-1', reasonCode: ReasonCode::SUCCESS);
+        new AuthenticationChallenge('SCRAM-SHA-1', reasonCode: ReasonCode::SUCCESS); // NOSONAR
     }
 }

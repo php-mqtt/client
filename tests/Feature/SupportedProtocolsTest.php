@@ -35,21 +35,21 @@ class SupportedProtocolsTest extends TestCase
     {
         $this->expectException(\TypeError::class);
 
-        new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', '3');
+        new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', '3'); // NOSONAR
     }
 
     public function test_client_does_not_accept_wrong_protocol_version_for_mqtt_3(): void
     {
         $this->expectException(\TypeError::class);
 
-        new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', '5');
+        new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', '5'); // NOSONAR
     }
 
     public function test_client_does_not_accept_mqtt_5_protocol_version_enum_for_mqtt_3(): void
     {
         $this->expectException(\TypeError::class);
 
-        new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', Mqtt5ProtocolVersion::MQTT_5_0);
+        new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', Mqtt5ProtocolVersion::MQTT_5_0); // NOSONAR
     }
 
     public function test_mqtt_5_client_supports_mqtt_5_0_protocol(): void
@@ -63,6 +63,6 @@ class SupportedProtocolsTest extends TestCase
     {
         $this->expectException(\TypeError::class);
 
-        new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', Mqtt3ProtocolVersion::MQTT_3_1_1);
+        new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-protocol', Mqtt3ProtocolVersion::MQTT_3_1_1); // NOSONAR
     }
 }
