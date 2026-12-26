@@ -73,7 +73,7 @@ class ProtocolSeamsTest extends TestCase
         $result        = $codec->tryDecode("\x30\x00", $decoded, $requiredBytes);
 
         $this->assertTrue($result);
-        $this->assertSame($packet, $decoded);
+        $this->assertSame($decoded, $packet);
         $this->assertSame(0, $requiredBytes);
     }
 

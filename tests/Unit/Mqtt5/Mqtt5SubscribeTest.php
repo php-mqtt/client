@@ -42,6 +42,7 @@ class Mqtt5SubscribeTest extends TestCase
         $client->connect();
 
         $callback = static function (): void {
+            // Intentionally empty callback.
         };
         $options  = SubscribeOptions::single(new SubscriptionOptions(
             'events/+/temperature',

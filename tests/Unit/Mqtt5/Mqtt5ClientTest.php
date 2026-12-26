@@ -165,6 +165,7 @@ class Mqtt5ClientTest extends TestCase
         $client->connect();
 
         $callback = static function (): void {
+            // Intentionally empty callback.
         };
 
         $client->subscribe('events/+/temperature', $callback, 2);
@@ -282,12 +283,16 @@ class Mqtt5ClientTest extends TestCase
         $client = $this->createClient();
 
         $this->assertSame($client, $client->registerLoopEventHandler(static function (): void {
+            // Intentionally empty callback.
         }));
         $this->assertSame($client, $client->registerPublishEventHandler(static function (): void {
+            // Intentionally empty callback.
         }));
         $this->assertSame($client, $client->registerMessageReceivedEventHandler(static function (): void {
+            // Intentionally empty callback.
         }));
         $this->assertSame($client, $client->registerConnectedEventHandler(static function (): void {
+            // Intentionally empty callback.
         }));
         $this->assertSame($client, $client->unregisterLoopEventHandler());
     }
@@ -337,6 +342,7 @@ class Mqtt5ClientTest extends TestCase
         $client = $this->createClient();
 
         $this->assertSame($client, $client->registerServerDisconnectEventHandler(static function (): void {
+            // Intentionally empty callback.
         }));
         $this->assertSame($client, $client->unregisterServerDisconnectEventHandler());
     }

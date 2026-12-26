@@ -38,6 +38,7 @@ class ConnectionSettings
     private ?string $tlsClientCertificateKeyFile       = null;
     private ?string $tlsClientCertificateKeyPassphrase = null;
     private ?string $tlsAlpn                           = null;
+    private int $tlsCryptoMethod                       = STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
     private ?Mqtt5ConnectionOptions $mqtt5Options      = null;
 
     /**
@@ -552,6 +553,28 @@ class ConnectionSettings
     public function getTlsAlpn(): ?string
     {
         return $this->tlsAlpn;
+    }
+
+    /**
+     * The TLS crypto method flags passed to stream_socket_enable_crypto().
+     *
+     * Defaults to TLS 1.2 and TLS 1.3. Use STREAM_CRYPTO_METHOD_ANY_CLIENT to restore
+     * the previous behaviour, which also permits older TLS versions.
+     *
+     * @return ConnectionSettings A copy of the original object with the new setting applied.
+     */
+    public function setTlsCryptoMethod(int $tlsCryptoMethod): ConnectionSettings
+    {
+        $copy = clone $this;
+
+        $copy->tlsCryptoMethod = $tlsCryptoMethod;
+
+        return $copy;
+    }
+
+    public function getTlsCryptoMethod(): int
+    {
+        return $this->tlsCryptoMethod;
     }
 
     /**

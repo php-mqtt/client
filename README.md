@@ -1066,7 +1066,12 @@ $connectionSettings = (new \PhpMqtt\Client\ConnectionSettings)
 
     // The TLS ALPN is used to establish a TLS encrypted mqtt connection on port 443,
     // which usually is reserved for TLS encrypted HTTP traffic.
-    ->setTlsAlpn(null);
+    ->setTlsAlpn(null)
+
+    // The TLS crypto method flags passed to stream_socket_enable_crypto().
+    // Defaults to TLS 1.2 and TLS 1.3. Use STREAM_CRYPTO_METHOD_ANY_CLIENT to
+    // restore the previous behavior that also permits older TLS versions.
+    ->setTlsCryptoMethod(STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT);
 ```
 
 ### Hooks

@@ -37,6 +37,9 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
   (`MQTT_3_1` or `MQTT_3_1_1`) instead of the string constants `MqttClient::MQTT_3_1` /
   `MqttClient::MQTT_3_1_1`. Passing strings is no longer supported and results in a `TypeError`.
 - The minimum PHP version is now `8.1` to support native enums.
+- TLS connections now negotiate TLS 1.2 or TLS 1.3 by default. To restore the previous
+  `STREAM_CRYPTO_METHOD_ANY_CLIENT` behavior (which also permits older TLS versions), configure
+  `ConnectionSettings::setTlsCryptoMethod(STREAM_CRYPTO_METHOD_ANY_CLIENT)`.
 - `\PhpMqtt\Client\MessageType` is now a native backed enum and the `myclabs/php-enum` dependency has
   been removed. Use enum cases such as `MessageType::PUBLISH` and strict comparisons (`===`) instead of
   `MessageType::PUBLISH()` and `equals()`. The enum now also covers all MQTT control packet types used by

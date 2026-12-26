@@ -32,15 +32,15 @@ class FrameDecodingTest extends TestCase
 
         $this->assertFalse($this->codec->tryDecode('', $packet, $requiredBytes));
         $this->assertNull($packet);
-        $this->assertSame(-1, $requiredBytes);
+        $this->assertSame($requiredBytes, -1);
 
         $this->assertFalse($this->codec->tryDecode("\x30", $packet, $requiredBytes));
         $this->assertNull($packet);
-        $this->assertSame(-1, $requiredBytes);
+        $this->assertSame($requiredBytes, -1);
 
         $this->assertFalse($this->codec->tryDecode("\x30\xCC", $packet, $requiredBytes));
         $this->assertNull($packet);
-        $this->assertSame(-1, $requiredBytes);
+        $this->assertSame($requiredBytes, -1);
     }
 
     public function testTryDecodeWaitsForCompleteMultiByteRemainingLengthPacket(): void
@@ -70,7 +70,7 @@ class FrameDecodingTest extends TestCase
 
         $this->assertFalse($this->codec->tryDecode("\xC0", $packet, $requiredBytes));
         $this->assertNull($packet);
-        $this->assertSame(-1, $requiredBytes);
+        $this->assertSame($requiredBytes, -1);
 
         $this->assertTrue($this->codec->tryDecode("\xC0\x00", $packet, $requiredBytes));
         $this->assertInstanceOf(PingReqPacket::class, $packet);

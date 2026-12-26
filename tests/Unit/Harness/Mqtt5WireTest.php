@@ -44,7 +44,7 @@ class Mqtt5WireTest extends TestCase
 
         $offset = 0;
         $this->assertSame($value, Mqtt5Wire::decodeVariableByteInteger($encoded, $offset));
-        $this->assertSame(strlen($encoded), $offset);
+        $this->assertSame($offset, strlen($encoded));
     }
 
     public function testVariableByteIntegerRejectsOutOfRangeValues(): void
@@ -266,7 +266,7 @@ class Mqtt5WireTest extends TestCase
         $offset  = 0;
 
         $this->assertSame($properties, Mqtt5Wire::decodeProperties($encoded, $offset));
-        $this->assertSame(strlen($encoded), $offset);
+        $this->assertSame($offset, strlen($encoded));
     }
 
     public function testParsePacketsSplitsCoalescedPacketsAndKeepsRemainder(): void
