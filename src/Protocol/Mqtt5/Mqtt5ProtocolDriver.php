@@ -757,6 +757,15 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         while (true) {
             $chunk = $runtime->readFromSocketWithAutoReconnect(ClientRuntime::SOCKET_READ_BUFFER_SIZE, true);
 
+            if ($chunk === '' && $allowSleep && $sleepMicroseconds > 0 && $runtime->bufferLength() === 0) {
+                $ready = $runtime->waitForReadable($sleepMicroseconds);
+                if ($ready === null) {
+                    $runtime->sleepMicroseconds($sleepMicroseconds);
+                } elseif ($ready) {
+                    $chunk = $runtime->readFromSocketWithAutoReconnect(ClientRuntime::SOCKET_READ_BUFFER_SIZE, true);
+                }
+            }
+
             if ($chunk === '') {
                 break;
             }
@@ -774,8 +783,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($runtime->bufferLength() > 0) {
             $this->processBuffer($session, $runtime);
-        } elseif ($allowSleep) {
-            $runtime->sleepMicroseconds($sleepMicroseconds);
         }
 
         if (!$runtime->isConnected()) {

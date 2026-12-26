@@ -61,6 +61,37 @@ class Mqtt5ClientTest extends TestCase
         $this->assertNull($client->getConnectionInfo());
     }
 
+    public function testIdleLoopReadsAPacketArrivingDuringTheWait(): void
+    {
+        $clock = new FakeClock();
+        $client = new Mqtt5Client('localhost', 1883, 'test', transport: $this->transport, clock: $clock);
+        $this->transport->reads = str_split(Mqtt5Wire::connack());
+        $client->connect();
+
+        $this->transport->readiness = true;
+        $this->transport->reads = ['', Mqtt5Wire::publish('events/a', 'early', 1, packetId: 57)];
+        $client->loopOnce(0.0, true, 5000);
+
+        $this->assertSame([], $clock->sleeps);
+        $this->assertSame(57, Mqtt5Wire::decodeAck($this->transport->written[1])['packetId']);
+    }
+
+    public function testIdleLoopOnlySleepsWhenTheTransportCannotWait(): void
+    {
+        $clock = new FakeClock();
+        $client = new Mqtt5Client('localhost', 1883, 'test', transport: $this->transport, clock: $clock);
+        $this->transport->reads = str_split(Mqtt5Wire::connack());
+        $client->connect();
+
+        $this->transport->readiness = false;
+        $client->loopOnce(0.0, true, 5000);
+        $this->assertSame([], $clock->sleeps);
+
+        $this->transport->readiness = null;
+        $client->loopOnce(0.0, true, 5000);
+        $this->assertSame([5000], $clock->sleeps);
+    }
+
     public function testConnectWithoutExplicitDriverUsesDefaultMqtt5Driver(): void
     {
         $peer = new ScriptedPeer();
