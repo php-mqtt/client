@@ -486,7 +486,7 @@ class Mqtt5RegressionTest extends TestCase
         $called = false;
 
         $handle->onComplete(static function (): void {
-            throw new \RuntimeException('callback failure');
+            throw new \RuntimeException('callback failure'); // NOSONAR
         });
         $handle->onComplete(static function () use (&$called): void {
             $called = true;

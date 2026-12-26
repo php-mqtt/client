@@ -35,6 +35,12 @@ use PhpMqtt\Client\UserProperty;
  */
 final class Mqtt5PacketCodec implements PacketCodec
 {
+    private const FIELD_CLIENT_IDENTIFIER = 'client identifier';
+    private const FIELD_USER_NAME         = 'user name';
+    private const FIELD_WILL_TOPIC        = 'will topic';
+    private const FIELD_WILL_PAYLOAD      = 'will payload';
+    private const FIELD_PUBLISH_TOPIC     = 'PUBLISH topic name';
+
     /**
      * @inheritDoc
      */
@@ -270,11 +276,11 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     private function encodeConnectBody(ConnectPacket $packet): string
     {
-        Wire::validateUtf8String($packet->clientId, 'client identifier');
+        Wire::validateUtf8String($packet->clientId, self::FIELD_CLIENT_IDENTIFIER);
         $this->assertRange($packet->keepAlive, 0, 65_535, 'CONNECT keep alive');
 
         if ($packet->username !== null) {
-            Wire::validateUtf8String($packet->username, 'user name');
+            Wire::validateUtf8String($packet->username, self::FIELD_USER_NAME);
         }
 
         $flags = 0;
@@ -290,10 +296,10 @@ final class Mqtt5PacketCodec implements PacketCodec
         if ($packet->will !== null) {
             $will = $packet->will;
             $this->assertRange($will->qualityOfService, 0, 2, 'will quality of service');
-            Wire::validateTopicName($will->topic, 'will topic');
+            Wire::validateTopicName($will->topic, self::FIELD_WILL_TOPIC);
 
             if ($will->properties->payloadFormatIndicator === PayloadFormatIndicator::UTF8) {
-                Wire::validateUtf8Payload($will->payload, 'will payload');
+                Wire::validateUtf8Payload($will->payload, self::FIELD_WILL_PAYLOAD);
             }
 
             if ($will->retain) {
@@ -312,16 +318,16 @@ final class Mqtt5PacketCodec implements PacketCodec
             . chr($flags)
             . Wire::encodeTwoByteInteger($packet->keepAlive)
             . $this->encodeConnectProperties($packet->properties)
-            . Wire::encodeUtf8String($packet->clientId, 'client identifier');
+            . Wire::encodeUtf8String($packet->clientId, self::FIELD_CLIENT_IDENTIFIER);
 
         if ($packet->will !== null) {
             $body .= $this->encodeWillProperties($packet->will->properties)
-                . Wire::encodeUtf8String($packet->will->topic, 'will topic')
-                . Wire::encodeBinaryData($packet->will->payload, 'will payload');
+                . Wire::encodeUtf8String($packet->will->topic, self::FIELD_WILL_TOPIC)
+                . Wire::encodeBinaryData($packet->will->payload, self::FIELD_WILL_PAYLOAD);
         }
 
         if ($packet->username !== null) {
-            $body .= Wire::encodeUtf8String($packet->username, 'user name');
+            $body .= Wire::encodeUtf8String($packet->username, self::FIELD_USER_NAME);
         }
 
         if ($packet->password !== null) {
@@ -470,19 +476,19 @@ final class Mqtt5PacketCodec implements PacketCodec
         $bag        = PropertyDecoder::readSection($reader, PropertyContext::CONNECT, 'CONNECT');
         $properties = $this->decodeConnectProperties($bag);
 
-        $clientId = $reader->readUtf8String('client identifier');
+        $clientId = $reader->readUtf8String(self::FIELD_CLIENT_IDENTIFIER);
 
         $will = null;
 
         if ($willFlag) {
             $willBag   = PropertyDecoder::readSection($reader, PropertyContext::WILL, 'CONNECT will');
-            $willTopic = $reader->readUtf8String('will topic');
-            Wire::validateTopicName($willTopic, 'will topic');
-            $willPayload = $reader->readBinaryData('will payload');
+            $willTopic = $reader->readUtf8String(self::FIELD_WILL_TOPIC);
+            Wire::validateTopicName($willTopic, self::FIELD_WILL_TOPIC);
+            $willPayload = $reader->readBinaryData(self::FIELD_WILL_PAYLOAD);
             $willProps   = $this->decodeWillProperties($willBag);
 
             if ($willProps->payloadFormatIndicator === PayloadFormatIndicator::UTF8) {
-                Wire::validateUtf8Payload($willPayload, 'will payload');
+                Wire::validateUtf8Payload($willPayload, self::FIELD_WILL_PAYLOAD);
             }
 
             $will = new WillMessage(
@@ -498,7 +504,7 @@ final class Mqtt5PacketCodec implements PacketCodec
         $password = null;
 
         if ($usernameFlag) {
-            $username = $reader->readUtf8String('user name');
+            $username = $reader->readUtf8String(self::FIELD_USER_NAME);
         }
 
         if ($passwordFlag) {
@@ -721,7 +727,7 @@ final class Mqtt5PacketCodec implements PacketCodec
             throw new ProtocolViolationException('The DUP flag must be zero for a QoS 0 PUBLISH');
         }
 
-        Wire::validateTopicName($packet->topic, 'PUBLISH topic name', true);
+        Wire::validateTopicName($packet->topic, self::FIELD_PUBLISH_TOPIC, true);
 
         if ($packet->topic === '' && $packet->properties->topicAlias === null) {
             throw new ProtocolViolationException('An empty PUBLISH topic name requires a topic alias');
@@ -782,7 +788,7 @@ final class Mqtt5PacketCodec implements PacketCodec
             $encoder->add(PropertyIdentifier::CONTENT_TYPE, $packet->properties->contentType);
         }
 
-        $body = Wire::encodeUtf8String($packet->topic, 'PUBLISH topic name');
+        $body = Wire::encodeUtf8String($packet->topic, self::FIELD_PUBLISH_TOPIC);
 
         if ($packet->qualityOfService > 0) {
             $body .= Wire::encodeTwoByteInteger($packet->packetId);
@@ -801,7 +807,7 @@ final class Mqtt5PacketCodec implements PacketCodec
         $retain           = ($flags & 0x01) !== 0;
 
         $reader = new WireReader($body);
-        $topic  = $reader->readUtf8String('PUBLISH topic name');
+        $topic  = $reader->readUtf8String(self::FIELD_PUBLISH_TOPIC);
 
         $packetId = null;
 
@@ -815,7 +821,7 @@ final class Mqtt5PacketCodec implements PacketCodec
 
         $bag = PropertyDecoder::readSection($reader, PropertyContext::PUBLISH, 'PUBLISH');
 
-        Wire::validateTopicName($topic, 'PUBLISH topic name', true);
+        Wire::validateTopicName($topic, self::FIELD_PUBLISH_TOPIC, true);
 
         $topicAlias = $bag->getInt(PropertyIdentifier::TOPIC_ALIAS);
 

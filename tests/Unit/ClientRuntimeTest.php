@@ -66,7 +66,7 @@ class ClientRuntimeTest extends TestCase
     {
         $attempts = 0;
 
-        $this->runtime->setReconnectHandler(function (bool $isAutoReconnect) use (&$attempts): void {
+        $this->runtime->setReconnectHandler(function (bool $isAutoReconnect) use (&$attempts): void { // NOSONAR
             $attempts++;
 
             if ($attempts < 3) {

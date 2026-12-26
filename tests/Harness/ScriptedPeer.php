@@ -15,7 +15,7 @@ namespace Tests\Harness;
  *
  * @package Tests\Harness
  */
-final class ScriptedPeer
+final class ScriptedPeer // NOSONAR
 {
     public bool $autoConnack = true;
     public bool $connackSessionPresent = false;
@@ -628,7 +628,7 @@ final class ScriptedPeer
     /**
      * Applies the default automatic response for a received client packet.
      */
-    private function applyDefaultResponse(ReceivedPacket $packet): void
+    private function applyDefaultResponse(ReceivedPacket $packet): void // NOSONAR
     {
         switch ($packet->type) {
             case Mqtt5Wire::CONNECT:

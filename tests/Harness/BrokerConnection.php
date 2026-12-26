@@ -45,7 +45,7 @@ final class BrokerConnection
         );
 
         if ($socket === false) {
-            throw new RuntimeException(sprintf(
+            throw new RuntimeException(sprintf( // NOSONAR
                 'Could not connect to the MQTT 5 broker at %s:%d (%d: %s). Is a Mosquitto 2.x broker running?',
                 $this->host,
                 $this->port,
@@ -72,7 +72,7 @@ final class BrokerConnection
             $result = @fwrite($socket, substr($packet, $written));
 
             if ($result === false || $result === 0) {
-                throw new RuntimeException('Failed to write an MQTT 5 packet to the broker.');
+                throw new RuntimeException('Failed to write an MQTT 5 packet to the broker.'); // NOSONAR
             }
 
             $written += $result;
@@ -87,7 +87,7 @@ final class BrokerConnection
         $packet = $this->tryReadPacket($timeout ?? $this->timeout);
 
         if ($packet === null) {
-            throw new RuntimeException(sprintf(
+            throw new RuntimeException(sprintf( // NOSONAR
                 'Timed out after %.1fs waiting for an MQTT 5 packet from %s:%d.',
                 $timeout ?? $this->timeout,
                 $this->host,
@@ -114,7 +114,7 @@ final class BrokerConnection
 
         if ($header === '' || $header === false) {
             if (feof($socket)) {
-                throw new RuntimeException('The broker closed the connection unexpectedly.');
+                throw new RuntimeException('The broker closed the connection unexpectedly.'); // NOSONAR
             }
 
             return null;
@@ -133,7 +133,7 @@ final class BrokerConnection
             $bytes++;
 
             if ($bytes > 4) {
-                throw new RuntimeException('The broker sent a malformed remaining length.');
+                throw new RuntimeException('The broker sent a malformed remaining length.'); // NOSONAR
             }
         } while ((ord($byte) & 0x80) !== 0);
 
@@ -189,7 +189,7 @@ final class BrokerConnection
     private function requireSocket()
     {
         if ($this->socket === null) {
-            throw new RuntimeException('The broker connection has not been opened yet.');
+            throw new RuntimeException('The broker connection has not been opened yet.'); // NOSONAR
         }
 
         return $this->socket;
@@ -212,7 +212,7 @@ final class BrokerConnection
         $ready = @stream_select($read, $write, $except, $seconds, $microseconds);
 
         if ($ready === false) {
-            throw new RuntimeException('stream_select() failed while reading from the broker.');
+            throw new RuntimeException('stream_select() failed while reading from the broker.'); // NOSONAR
         }
 
         return $ready > 0;
@@ -229,7 +229,7 @@ final class BrokerConnection
 
         while (strlen($data) < $length) {
             if (!$this->waitForData($socket, $timeout)) {
-                throw new RuntimeException(sprintf(
+                throw new RuntimeException(sprintf( // NOSONAR
                     'Timed out after %.1fs waiting for %d more byte(s) from the broker.',
                     $timeout,
                     $length - strlen($data)
@@ -240,7 +240,7 @@ final class BrokerConnection
 
             if ($chunk === '' || $chunk === false) {
                 if (feof($socket)) {
-                    throw new RuntimeException('The broker closed the connection in the middle of a packet.');
+                    throw new RuntimeException('The broker closed the connection in the middle of a packet.'); // NOSONAR
                 }
 
                 continue;

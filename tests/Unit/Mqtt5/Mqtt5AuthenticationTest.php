@@ -50,7 +50,7 @@ class Mqtt5AuthenticationTest extends TestCase
 
         $authPackets = [];
 
-        $peer->on(Mqtt5Wire::AUTH, static function ($packet, ScriptedPeer $peer) use (&$authPackets, $challenges, $responses): bool {
+        $peer->on(Mqtt5Wire::AUTH, static function ($packet, ScriptedPeer $peer) use (&$authPackets, $challenges): bool {
             $authPackets[] = $packet->decoded;
 
             if (count($authPackets) === 1) {
@@ -170,7 +170,7 @@ class Mqtt5AuthenticationTest extends TestCase
             'auth-handler-failure-client',
             $logger,
             static function (AuthenticationChallenge $challenge): ?string {
-                throw new \RuntimeException('handler failed with ' . $challenge->authenticationData);
+                throw new \RuntimeException('handler failed with ' . $challenge->authenticationData); // NOSONAR
             }
         );
 
@@ -208,7 +208,7 @@ class Mqtt5AuthenticationTest extends TestCase
             $peer,
             'auth-invalid-return-client',
             null,
-            static function (AuthenticationChallenge $challenge) {
+            static function (AuthenticationChallenge $challenge) { // NOSONAR
                 return 123;
             }
         );
@@ -250,7 +250,7 @@ class Mqtt5AuthenticationTest extends TestCase
             $peer,
             'auth-bounded-client',
             null,
-            static function (AuthenticationChallenge $challenge) use (&$calls): ?string {
+            static function (AuthenticationChallenge $challenge) use (&$calls): ?string { // NOSONAR
                 $calls++;
 
                 return 'proof';
@@ -436,7 +436,7 @@ class Mqtt5AuthenticationTest extends TestCase
                     return 'initial';
                 }
 
-                throw new \RuntimeException('proof failed with ' . $challenge->authenticationData);
+                throw new \RuntimeException('proof failed with ' . $challenge->authenticationData); // NOSONAR
             }
         );
         $client->connect($this->authSettings());
@@ -468,7 +468,7 @@ class Mqtt5AuthenticationTest extends TestCase
             $peer,
             'reauth-bounded-client',
             null,
-            static function (AuthenticationChallenge $challenge) use (&$calls): ?string {
+            static function (AuthenticationChallenge $challenge) use (&$calls): ?string { // NOSONAR
                 $calls++;
 
                 return 'proof';

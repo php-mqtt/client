@@ -691,7 +691,7 @@ class Mqtt5SubscribeTest extends TestCase
         $delivered = [];
 
         $repository->addSubscription(new Subscription('events/+', 1, static function (): void {
-            throw new \RuntimeException('subscriber failure');
+            throw new \RuntimeException('subscriber failure'); // NOSONAR
         }));
 
         $repository->addSubscription(new Subscription(

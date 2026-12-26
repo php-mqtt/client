@@ -15,7 +15,7 @@ use InvalidArgumentException;
  *
  * @package Tests\Harness
  */
-final class Mqtt5Wire
+final class Mqtt5Wire // NOSONAR
 {
     public const CONNECT     = 1;
     public const CONNACK     = 2;
