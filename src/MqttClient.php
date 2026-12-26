@@ -665,11 +665,22 @@ class MqttClient implements ClientContract
         // Read data from the socket - as much as available.
         $this->buffer .= $this->readAllAvailableDataFromSocket(true);
 
+        // Drain any buffered TLS data first. Only wait when the initial read found nothing.
+        if ($allowSleep && $sleepMicroseconds > 0 && $this->buffer === '') {
+            $read  = [$this->socket];
+            $write = $except = null;
+            $ready = @stream_select($read, $write, $except, intdiv($sleepMicroseconds, 1000000), $sleepMicroseconds % 1000000);
+            if ($ready === 1) {
+                $this->buffer .= $this->readAllAvailableDataFromSocket(true);
+            } elseif ($ready === false) {
+                // Avoid a busy loop on streams that cannot be selected.
+                usleep($sleepMicroseconds);
+            }
+        }
+
         // Try to parse a message from the buffer and handle it, as long as messages can be parsed.
         if (strlen($this->buffer) > 0) {
             $this->processMessageBuffer();
-        } elseif ($allowSleep) {
-            usleep($sleepMicroseconds);
         }
 
         // Republish messages expired without confirmation.
