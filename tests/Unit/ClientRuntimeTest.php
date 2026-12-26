@@ -91,6 +91,33 @@ class ClientRuntimeTest extends TestCase
         $this->assertSame(0, $this->runtime->bufferLength());
     }
 
+    public function testConsumingNegativeLengthIsRejectedWithoutMutatingBuffer(): void
+    {
+        $this->runtime->appendToBuffer('abcdef');
+
+        try {
+            $this->runtime->consumeBuffer(-2);
+            $this->fail('Expected a negative consume length to be rejected.');
+        } catch (\InvalidArgumentException $exception) {
+            $this->assertStringContainsString('must not be negative', $exception->getMessage());
+        }
+
+        $this->assertSame('abcdef', $this->runtime->getBuffer());
+        $this->assertSame(6, $this->runtime->bufferLength());
+        $this->assertSame(0, $this->runtime->getBufferOffset());
+    }
+
+    public function testConsumingMoreThanBufferedResetsStorageAndCursor(): void
+    {
+        $this->runtime->appendToBuffer('abc');
+        $this->runtime->consumeBuffer(5);
+
+        $this->assertSame('', $this->runtime->getBuffer());
+        $this->assertSame('', $this->runtime->getRawBuffer());
+        $this->assertSame(0, $this->runtime->getBufferOffset());
+        $this->assertSame(0, $this->runtime->bufferLength());
+    }
+
     public function testReplacingBufferResetsCursor(): void
     {
         $this->runtime->appendToBuffer('abcdef');

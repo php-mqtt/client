@@ -150,6 +150,10 @@ final class Mqtt5PacketCodec implements PacketCodec
      */
     public function tryDecode(string $buffer, ?Packet &$packet = null, int &$requiredBytes = -1, int $bufferOffset = 0): bool
     {
+        if ($bufferOffset < 0) {
+            throw new \InvalidArgumentException(sprintf('The buffer offset must not be negative, got %d.', $bufferOffset));
+        }
+
         $packet        = null;
         $requiredBytes = -1;
         $length        = strlen($buffer) - $bufferOffset;

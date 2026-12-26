@@ -29,20 +29,21 @@ interface PacketCodec
     public function encode(Packet $packet): string;
 
     /**
-     * Attempts to decode one complete packet from the beginning of the given buffer.
+     * Attempts to decode one complete packet from the given buffer, starting at the given byte offset.
      *
      * Returns true and sets {@see $packet} when a complete packet is available. Returns
      * false and sets {@see $requiredBytes} to the total number of bytes needed for the
      * complete packet when the buffer does not contain a complete packet yet. If the
      * required length cannot be determined from the available bytes, {@see $requiredBytes}
-     * is set to -1.
+     * is set to -1. The required byte count is relative to the given offset.
      *
      * The given buffer is not modified by this method.
      *
+     * @throws \InvalidArgumentException If the buffer offset is negative.
      * @throws InvalidMessageException If the fixed header or remaining length is malformed.
      * @throws ProtocolViolationException If the packet violates MQTT 5 protocol rules.
      */
-    public function tryDecode(string $buffer, ?Packet &$packet = null, int &$requiredBytes = -1): bool;
+    public function tryDecode(string $buffer, ?Packet &$packet = null, int &$requiredBytes = -1, int $bufferOffset = 0): bool;
 
     /**
      * Decodes exactly one complete packet from the given wire data.

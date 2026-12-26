@@ -322,6 +322,10 @@ class ClientRuntime
      */
     public function consumeBuffer(int $length): void
     {
+        if ($length < 0) {
+            throw new \InvalidArgumentException(sprintf('The number of bytes to consume must not be negative, got %d.', $length));
+        }
+
         $this->bufferOffset += $length;
 
         if ($this->bufferOffset >= strlen($this->buffer)) {

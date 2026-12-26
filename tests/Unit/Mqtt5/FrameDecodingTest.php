@@ -97,6 +97,41 @@ class FrameDecodingTest extends TestCase
         $this->assertFalse($this->codec->tryDecode($buffer, $packet, $requiredBytes, bufferOffset: $offset + 2));
     }
 
+    public function testTryDecodeRejectsNegativeBufferOffset(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        $packet        = null;
+        $requiredBytes = -1;
+
+        $this->codec->tryDecode("\xC0\x00", $packet, $requiredBytes, bufferOffset: -1);
+    }
+
+    public function testTryDecodeAtOffsetHandlesMultiByteRemainingLengthAndTruncatedBody(): void
+    {
+        $prefix = 'abc';
+        $wire   = "\x30\xCC\x01\x00\x01t\x00" . str_repeat('x', 200);
+        $buffer = $prefix . $wire;
+        $packet = null;
+        $required = -1;
+
+        $this->assertFalse($this->codec->tryDecode(
+            substr($buffer, 0, strlen($prefix) + 206),
+            $packet,
+            $required,
+            bufferOffset: strlen($prefix)
+        ));
+        $this->assertNull($packet);
+        $this->assertSame(207, $required);
+
+        $this->assertTrue($this->codec->tryDecode($buffer, $packet, $required, bufferOffset: strlen($prefix)));
+        $this->assertInstanceOf(\PhpMqtt\Client\Protocol\Mqtt5\PublishPacket::class, $packet);
+        $this->assertSame(207, $required);
+        $this->assertSame(str_repeat('x', 200), $packet->payload);
+
+        $this->assertFalse($this->codec->tryDecode($buffer, $packet, $required, bufferOffset: strlen($buffer)));
+    }
+
     public function testTryDecodeOnlyConsumesOneCoalescedPacket(): void
     {
         $buffer        = "\xC0\x00\xD0\x00";
