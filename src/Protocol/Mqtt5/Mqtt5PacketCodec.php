@@ -800,52 +800,78 @@ final class Mqtt5PacketCodec implements PacketCodec
             Wire::validateUtf8Payload(value: $packet->payload, field: 'PUBLISH payload');
         }
 
-        $encoder = new PropertyEncoder(context: PropertyContext::PUBLISH);
+        $properties    = $packet->properties;
+        $hasProperties = $properties->payloadFormatIndicator !== null
+            || $properties->messageExpiryInterval !== null
+            || $properties->topicAlias !== null
+            || $properties->responseTopic !== null
+            || $properties->correlationData !== null
+            || $properties->userProperties !== []
+            || $properties->subscriptionIdentifiers !== []
+            || $properties->contentType !== null;
 
-        if ($packet->properties->payloadFormatIndicator !== null) {
-            $encoder->add(
-                identifier: PropertyIdentifier::PAYLOAD_FORMAT_INDICATOR,
-                value: $packet->properties->payloadFormatIndicator->value
-            );
-        }
+        if ($hasProperties) {
+            $encoder = new PropertyEncoder(context: PropertyContext::PUBLISH);
 
-        if ($packet->properties->messageExpiryInterval !== null) {
-            $encoder->add(identifier: PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL, value: $packet->properties->messageExpiryInterval);
-        }
-
-        if ($packet->properties->topicAlias !== null) {
-            $encoder->add(identifier: PropertyIdentifier::TOPIC_ALIAS, value: $packet->properties->topicAlias);
-        }
-
-        if ($packet->properties->responseTopic !== null) {
-            $encoder->add(identifier: PropertyIdentifier::RESPONSE_TOPIC, value: $packet->properties->responseTopic);
-        }
-
-        if ($packet->properties->correlationData !== null) {
-            $encoder->add(identifier: PropertyIdentifier::CORRELATION_DATA, value: $packet->properties->correlationData);
-        }
-
-        $this->addUserProperties($encoder, $packet->properties->userProperties);
-
-        foreach ($packet->properties->subscriptionIdentifiers as $subscriptionIdentifier) {
-            if (!is_int($subscriptionIdentifier)) {
-                throw new ProtocolViolationException('A PUBLISH subscription identifier must be an integer');
+            if ($properties->payloadFormatIndicator !== null) {
+                $encoder->add(
+                    identifier: PropertyIdentifier::PAYLOAD_FORMAT_INDICATOR,
+                    value: $properties->payloadFormatIndicator->value
+                );
             }
 
-            $encoder->add(identifier: PropertyIdentifier::SUBSCRIPTION_IDENTIFIER, value: $subscriptionIdentifier);
+            if ($properties->messageExpiryInterval !== null) {
+                $encoder->add(identifier: PropertyIdentifier::MESSAGE_EXPIRY_INTERVAL, value: $properties->messageExpiryInterval);
+            }
+
+            if ($properties->topicAlias !== null) {
+                $encoder->add(identifier: PropertyIdentifier::TOPIC_ALIAS, value: $properties->topicAlias);
+            }
+
+            if ($properties->responseTopic !== null) {
+                $encoder->add(identifier: PropertyIdentifier::RESPONSE_TOPIC, value: $properties->responseTopic);
+            }
+
+            if ($properties->correlationData !== null) {
+                $encoder->add(identifier: PropertyIdentifier::CORRELATION_DATA, value: $properties->correlationData);
+            }
+
+            $this->addUserProperties($encoder, $properties->userProperties);
+
+            foreach ($properties->subscriptionIdentifiers as $subscriptionIdentifier) {
+                if (!is_int($subscriptionIdentifier)) {
+                    throw new ProtocolViolationException('A PUBLISH subscription identifier must be an integer');
+                }
+
+                $encoder->add(identifier: PropertyIdentifier::SUBSCRIPTION_IDENTIFIER, value: $subscriptionIdentifier);
+            }
+
+            if ($properties->contentType !== null) {
+                $encoder->add(identifier: PropertyIdentifier::CONTENT_TYPE, value: $properties->contentType);
+            }
+
+            $encodedProperties = $encoder->finish();
+        } else {
+            $encodedProperties = "\x00";
         }
 
-        if ($packet->properties->contentType !== null) {
-            $encoder->add(identifier: PropertyIdentifier::CONTENT_TYPE, value: $packet->properties->contentType);
+        $topicLength = strlen($packet->topic);
+
+        if ($topicLength > 65_535) {
+            throw new InvalidMessageException(sprintf(
+                'The %s exceeds the maximum length of 65535 bytes.',
+                self::FIELD_PUBLISH_TOPIC
+            ));
         }
 
-        $body = Wire::encodeUtf8String(value: $packet->topic, field: self::FIELD_PUBLISH_TOPIC);
+        // The topic was already validated as MQTT UTF-8 above, so avoid validating it twice.
+        $body = pack('n', $topicLength) . $packet->topic;
 
         if ($packet->qualityOfService > QualityOfService::AT_MOST_ONCE) {
             $body .= Wire::encodeTwoByteInteger(value: $packet->packetId);
         }
 
-        return $body . $encoder->finish() . $packet->payload;
+        return $body . $encodedProperties . $packet->payload;
     }
 
     /**
