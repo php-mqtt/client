@@ -293,7 +293,7 @@ The options and their MQTT 5 defaults:
 | --- | --- | --- |
 | `cleanStart` | `false` | Resume an existing broker session when available; `true` asks the broker to discard any existing session and start a new one. |
 | `sessionExpiryInterval` | `0` | Seconds the broker keeps the session after the connection ends; the maximum is 4,294,967,295. |
-| `receiveMaximum` | `65535` | Maximum number of unacknowledged inbound QoS 1/2 PUBLISH packets the client accepts (advertised to the broker). |
+| `receiveMaximum` | `65535` | Maximum number of unacknowledged inbound QoS 1/2 PUBLISH packets the client accepts (advertised to the broker). The default is the MQTT 5 specification maximum; the receive buffer uses a cursor so large bursts are processed in linear time without lowering this limit. |
 | `maximumPacketSize` | `268_435_455` | Maximum inbound packet size the client accepts; outbound packets are limited by the broker's CONNACK value instead. |
 | `topicAliasMaximum` | `0` | Highest topic alias the client accepts from the broker (aliases 1..N). |
 | `requestResponseInformation` | `false` | Request Response Information in CONNACK (exposed as `ConnectionInfo::$responseInformation`). |

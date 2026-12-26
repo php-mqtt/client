@@ -77,6 +77,26 @@ class FrameDecodingTest extends TestCase
         $this->assertSame(2, $requiredBytes);
     }
 
+    public function testTryDecodeCanStartAtBufferOffset(): void
+    {
+        $buffer        = "prefix\xC0\x00\xD0\x00";
+        $packet        = null;
+        $requiredBytes = -1;
+        $offset        = strlen('prefix');
+
+        $this->assertTrue($this->codec->tryDecode($buffer, $packet, $requiredBytes, bufferOffset: $offset));
+        $this->assertInstanceOf(PingReqPacket::class, $packet);
+        $this->assertSame(2, $requiredBytes);
+
+        $offset += $requiredBytes;
+
+        $this->assertTrue($this->codec->tryDecode($buffer, $packet, $requiredBytes, bufferOffset: $offset));
+        $this->assertInstanceOf(PingRespPacket::class, $packet);
+        $this->assertSame(2, $requiredBytes);
+
+        $this->assertFalse($this->codec->tryDecode($buffer, $packet, $requiredBytes, bufferOffset: $offset + 2));
+    }
+
     public function testTryDecodeOnlyConsumesOneCoalescedPacket(): void
     {
         $buffer        = "\xC0\x00\xD0\x00";

@@ -859,6 +859,89 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertSame(0, $repository->countPendingOutgoingMessages());
     }
 
+    public function testCoalescedPublishBurstInSingleReadIsDeliveredInOrder(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $deliveries = [];
+
+        $client->registerMessageReceivedEventHandler(static function (
+            Mqtt5Client $mqtt,
+            string $topic,
+            string $message,
+            int $qualityOfService,
+            bool $retained,
+            MessageContext $context
+        ) use (&$deliveries): void {
+            $deliveries[] = [$topic, $message, $qualityOfService];
+        });
+
+        $client->connect();
+
+        $burst = '';
+
+        for ($i = 1; $i <= 100; $i++) {
+            $burst .= Mqtt5Wire::publish('events/burst', (string) $i, qos: 1, packetId: $i);
+        }
+
+        $peer->sendRaw($burst);
+        $client->loopOnce(0.0);
+
+        $this->assertCount(100, $deliveries);
+        $this->assertSame('events/burst', $deliveries[0][0]);
+        $this->assertSame('1', $deliveries[0][1]);
+        $this->assertSame('100', $deliveries[99][1]);
+        $this->assertCount(100, $peer->receivedPacketsOfType(Mqtt5Wire::PUBACK));
+
+        // A second burst after the buffer was fully consumed must keep working.
+        $peer->sendRaw(Mqtt5Wire::publish('events/burst', 'after-compaction', qos: 1, packetId: 101));
+        $client->loopOnce(0.0);
+
+        $this->assertCount(101, $deliveries);
+        $this->assertSame('after-compaction', $deliveries[100][1]);
+    }
+
+    public function testCoalescedBurstWithTrailingPartialPacketDeliversOnlyCompletePackets(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $deliveries = [];
+
+        $client->registerMessageReceivedEventHandler(static function (
+            Mqtt5Client $mqtt,
+            string $topic,
+            string $message,
+            int $qualityOfService,
+            bool $retained,
+            MessageContext $context
+        ) use (&$deliveries): void {
+            $deliveries[] = [$topic, $message];
+        });
+
+        $client->connect();
+
+        $first    = Mqtt5Wire::publish('events/partial', 'first', qos: 1, packetId: 1);
+        $second   = Mqtt5Wire::publish('events/partial', 'second', qos: 1, packetId: 2);
+        $splitAt  = intdiv(strlen($second), 2);
+
+        $peer->sendRaw($first . substr($second, 0, $splitAt));
+        $client->loopOnce(0.0);
+
+        $this->assertSame([['events/partial', 'first']], $deliveries);
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBACK));
+
+        $peer->sendRaw(substr($second, $splitAt));
+        $client->loopOnce(0.0);
+
+        $this->assertSame(
+            [['events/partial', 'first'], ['events/partial', 'second']],
+            $deliveries
+        );
+        $this->assertCount(2, $peer->receivedPacketsOfType(Mqtt5Wire::PUBACK));
+    }
+
     private function createClient(
         ScriptedPeer $peer,
         ?MemoryRepository $repository = null,

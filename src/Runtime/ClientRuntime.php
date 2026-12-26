@@ -35,6 +35,7 @@ class ClientRuntime
     private ?ConnectionSettings $settings     = null;
     private ?MqttClient $client               = null;
     private string $buffer                    = '';
+    private int $bufferOffset                 = 0;
     private bool $connected                   = false;
     private bool $interrupted                 = false;
     private int $bytesReceived                = 0;
@@ -275,15 +276,36 @@ class ClientRuntime
      */
     public function appendToBuffer(string $data): void
     {
+        if ($this->bufferOffset > 0) {
+            $this->buffer       = substr($this->buffer, $this->bufferOffset);
+            $this->bufferOffset = 0;
+        }
+
         $this->buffer .= $data;
     }
 
     /**
-     * Returns the current receive buffer contents.
+     * Returns the unread portion of the receive buffer.
      */
     public function getBuffer(): string
     {
+        return $this->bufferOffset === 0 ? $this->buffer : substr($this->buffer, $this->bufferOffset);
+    }
+
+    /**
+     * Returns the full underlying receive buffer, including already consumed bytes.
+     */
+    public function getRawBuffer(): string
+    {
         return $this->buffer;
+    }
+
+    /**
+     * Returns the number of consumed bytes at the beginning of the underlying receive buffer.
+     */
+    public function getBufferOffset(): int
+    {
+        return $this->bufferOffset;
     }
 
     /**
@@ -291,7 +313,8 @@ class ClientRuntime
      */
     public function setBuffer(string $buffer): void
     {
-        $this->buffer = $buffer;
+        $this->buffer       = $buffer;
+        $this->bufferOffset = 0;
     }
 
     /**
@@ -299,7 +322,12 @@ class ClientRuntime
      */
     public function consumeBuffer(int $length): void
     {
-        $this->buffer = substr($this->buffer, $length);
+        $this->bufferOffset += $length;
+
+        if ($this->bufferOffset >= strlen($this->buffer)) {
+            $this->buffer       = '';
+            $this->bufferOffset = 0;
+        }
     }
 
     /**
@@ -307,7 +335,7 @@ class ClientRuntime
      */
     public function bufferLength(): int
     {
-        return strlen($this->buffer);
+        return strlen($this->buffer) - $this->bufferOffset;
     }
 
     /**

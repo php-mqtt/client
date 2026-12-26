@@ -1038,7 +1038,12 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $packet        = null;
             $requiredBytes = -1;
 
-            $decoded = $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
+            $decoded = $this->codec->tryDecode(
+                $runtime->getRawBuffer(),
+                $packet,
+                $requiredBytes,
+                $runtime->getBufferOffset()
+            );
 
             $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumPacketSize);
 
@@ -1694,7 +1699,12 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $packet        = null;
         $requiredBytes = -1;
 
-        $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
+        $this->codec->tryDecode(
+            $runtime->getRawBuffer(),
+            $packet,
+            $requiredBytes,
+            $runtime->getBufferOffset()
+        );
 
         $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumPacketSize, $session, $runtime);
     }
@@ -2794,12 +2804,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function processBuffer(Mqtt5Session $session, ClientRuntime $runtime): void
     {
         $maximumInboundPacketSize = $this->maximumInboundPacketSize($runtime);
+        $buffer                   = $runtime->getRawBuffer();
+        $offset                   = $runtime->getBufferOffset();
 
         while (true) {
             $packet        = null;
             $requiredBytes = -1;
 
-            $decoded = $this->codec->tryDecode($runtime->getBuffer(), $packet, $requiredBytes);
+            $decoded = $this->codec->tryDecode($buffer, $packet, $requiredBytes, $offset);
 
             $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumInboundPacketSize, $session, $runtime);
 
@@ -2808,6 +2820,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             $runtime->consumeBuffer($requiredBytes);
+            $offset += $requiredBytes;
 
             /** @var Packet $packet */
             $session = $this->getSession($session);
