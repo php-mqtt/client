@@ -7,7 +7,6 @@ namespace PhpMqtt\Client;
 use PhpMqtt\Client\Concerns\GeneratesRandomClientIds;
 use PhpMqtt\Client\Concerns\OffersHooks;
 use PhpMqtt\Client\Concerns\ValidatesConfiguration;
-use PhpMqtt\Client\Contracts\MessageProcessor;
 use PhpMqtt\Client\Contracts\MqttClient as ClientContract;
 use PhpMqtt\Client\Contracts\Repository;
 use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
@@ -50,7 +49,7 @@ class MqttClient implements ClientContract
     private bool $connected                   = false;
     private ?float $lastPingAt                = null;
     private ?float $pingResponseExpectedUntil = null;
-    private MessageProcessor $messageProcessor;
+    private Mqtt31MessageProcessor $messageProcessor;
     private Repository $repository;
     private LoggerInterface $logger;
     private bool $interrupted  = false;
@@ -352,9 +351,7 @@ class MqttClient implements ClientContract
 
                     // Process the acknowledgement message.
                     $this->messageProcessor->handleConnectAcknowledgement($message);
-                    $this->sessionPresent = $this->messageProcessor instanceof Mqtt311MessageProcessor
-                        ? (bool) (ord($message[2]) & 1)
-                        : null;
+                    $this->sessionPresent = $this->messageProcessor->getSessionPresentFlag($message);
 
                     break;
                 }

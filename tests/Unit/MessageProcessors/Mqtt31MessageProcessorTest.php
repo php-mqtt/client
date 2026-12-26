@@ -362,4 +362,9 @@ class Mqtt31MessageProcessorTest extends TestCase
     {
         $this->assertEquals(hex2bin('e000'), $this->messageProcessor->buildDisconnectMessage());
     }
+
+    public function testSessionPresentIsUnavailable(): void
+    {
+        $this->assertNull($this->messageProcessor->getSessionPresentFlag(hex2bin('20020000')));
+    }
 }

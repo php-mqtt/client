@@ -81,4 +81,12 @@ class Mqtt311MessageProcessor extends Mqtt31MessageProcessor
             && $message->getContent() !== null
             && preg_match('/\x{0000}/u', $message->getContent());
     }
+
+    /**
+     * Returns the Session Present flag from a validated CONNACK, if supported.
+     */
+    public function getSessionPresentFlag(string $message): ?bool
+    {
+        return (bool) (ord($message[2]) & 1);
+    }
 }
