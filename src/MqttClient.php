@@ -902,6 +902,22 @@ class MqttClient implements ClientContract
     {
         $subscribers = $this->repository->getSubscriptionsMatchingTopic($topic);
 
+        // MQTT 3.1.1 section 3.8.4 allows the broker to deliver a PUBLISH before SUBACK.
+        // Prefer established matches when the new subscription overlaps an existing one.
+        if (empty($subscribers) && $this->repository->countPendingOutgoingMessages() > 0) {
+            foreach ($this->repository->getPendingOutgoingMessagesLastSentBefore() as $request) {
+                if (!$request instanceof SubscribeRequest) {
+                    continue;
+                }
+
+                foreach ($request->getSubscriptions() as $subscription) {
+                    if ($subscription->matchesTopic($topic)) {
+                        $subscribers[$subscription->getTopicFilter()] = $subscription;
+                    }
+                }
+            }
+        }
+
         $this->logger->debug('Delivering message received on topic [{topic}] with QoS [{qos}] from the broker to [{subscribers}] subscribers.', [
             'topic' => $topic,
             'message' => $message,
