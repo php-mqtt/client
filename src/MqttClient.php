@@ -512,6 +512,7 @@ class MqttClient implements ClientContract
     public function publish(string $topic, string $message, int $qualityOfService = 0, bool $retain = false): void
     {
         $this->ensureConnected();
+        $this->validateQualityOfService($qualityOfService);
 
         $messageId = null;
 
@@ -523,6 +524,16 @@ class MqttClient implements ClientContract
         }
 
         $this->publishMessage($topic, $message, $qualityOfService, $retain, $messageId);
+    }
+
+    /**
+     * @throws \InvalidArgumentException
+     */
+    private function validateQualityOfService(int $qualityOfService): void
+    {
+        if ($qualityOfService < self::QOS_AT_MOST_ONCE || $qualityOfService > self::QOS_EXACTLY_ONCE) {
+            throw new \InvalidArgumentException('The QoS level must be 0, 1 or 2.');
+        }
     }
 
     /**
@@ -563,6 +574,7 @@ class MqttClient implements ClientContract
     public function subscribe(string $topicFilter, ?callable $callback = null, int $qualityOfService = self::QOS_AT_MOST_ONCE): void
     {
         $this->ensureConnected();
+        $this->validateQualityOfService($qualityOfService);
 
         $this->logger->debug('Subscribing to topic [{topicFilter}] with maximum QoS [{qos}].', [
             'topicFilter' => $topicFilter,
