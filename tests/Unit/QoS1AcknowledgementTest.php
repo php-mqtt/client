@@ -37,6 +37,41 @@ class QoS1AcknowledgementTest extends TestCase
         parent::tearDown();
     }
 
+    public function testPublishBeforeSubackReachesThePendingSubscriptionBeforePuback(): void
+    {
+        $client = $this->client;
+        $client->subscribe('events/+', function ($topic, $message, $retained, $wildcards) use ($client): void {
+            $client->events[] = [$message, $wildcards];
+        }, 1);
+        $client->events = [];
+
+        $client->receivePublish($this->qos1Publish(7, 'events/data', 'first'));
+        $this->assertSame(0, $this->repository->countSubscriptions());
+        $client->receivePublish((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT()))
+            ->setMessageId(1)->setAcknowledgedQualityOfServices([1]));
+        $client->receivePublish($this->qos1Publish(8, 'events/data', 'second'));
+
+        $this->assertSame([['first', ['data']], '40020007', ['second', ['data']], '40020008'], $client->events);
+    }
+
+    public function testPendingSubscriptionDoesNotDuplicateAnActiveMatchOrSurviveRejection(): void
+    {
+        $client = $this->client;
+        $this->repository->addSubscription(new Subscription('events/data', 1, function () use ($client): void {
+            $client->events[] = 'active';
+        }));
+        $client->subscribe('events/#', function () use ($client): void {
+            $client->events[] = 'pending';
+        }, 1);
+        $client->events = [];
+        $client->receivePublish($this->qos1Publish(7, 'events/data', 'first'));
+        $client->receivePublish((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT()))
+            ->setMessageId(1)->setAcknowledgedQualityOfServices([128]));
+        $client->receivePublish($this->qos1Publish(8, 'events/other', 'second'));
+
+        $this->assertSame(['active', '40020007', '40020008'], $client->events);
+    }
+
     public function testQoS1AcknowledgesAfterAllMatchingSubscriptionsAndHooks(): void
     {
         $client = $this->client;
