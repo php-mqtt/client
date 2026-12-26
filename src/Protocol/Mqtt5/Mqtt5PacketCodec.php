@@ -148,17 +148,21 @@ final class Mqtt5PacketCodec implements PacketCodec
     /**
      * @inheritDoc
      */
-    public function tryDecode(string $buffer, ?Packet &$packet = null, int &$requiredBytes = -1): bool
+    public function tryDecode(string $buffer, ?Packet &$packet = null, int &$requiredBytes = -1, int $bufferOffset = 0): bool
     {
+        if ($bufferOffset < 0) {
+            throw new \InvalidArgumentException(sprintf('The buffer offset must not be negative, got %d.', $bufferOffset));
+        }
+
         $packet        = null;
         $requiredBytes = -1;
-        $length        = strlen($buffer);
+        $length        = strlen($buffer) - $bufferOffset;
 
         if ($length < 1) {
             return false;
         }
 
-        $first = ord($buffer[0]);
+        $first = ord($buffer[$bufferOffset]);
         $type  = $this->messageTypeFromNibble($first >> 4);
         $flags = $first & 0x0F;
 
@@ -175,7 +179,7 @@ final class Mqtt5PacketCodec implements PacketCodec
                 return false;
             }
 
-            $lastByte = ord($buffer[$offset]);
+            $lastByte = ord($buffer[$bufferOffset + $offset]);
             $offset++;
             $bytesRead++;
 
@@ -204,7 +208,7 @@ final class Mqtt5PacketCodec implements PacketCodec
             return false;
         }
 
-        $packet        = $this->decode(substr(string: $buffer, offset: 0, length: $total));
+        $packet        = $this->decode(substr(string: $buffer, offset: $bufferOffset, length: $total));
         $requiredBytes = $total;
 
         return true;

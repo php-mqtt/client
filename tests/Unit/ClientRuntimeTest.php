@@ -62,6 +62,86 @@ class ClientRuntimeTest extends TestCase
         $this->assertSame(4, $this->runtime->bufferLength());
     }
 
+    public function testBufferCursorTracksConsumedBytesAndCompactsOnAppend(): void
+    {
+        $this->runtime->appendToBuffer('abcdef');
+        $this->runtime->consumeBuffer(2);
+
+        $this->assertSame('cdef', $this->runtime->getBuffer());
+        $this->assertSame(4, $this->runtime->bufferLength());
+        $this->assertSame('abcdef', $this->runtime->getRawBuffer());
+        $this->assertSame(2, $this->runtime->getBufferOffset());
+
+        $this->runtime->appendToBuffer('gh');
+
+        $this->assertSame('cdefgh', $this->runtime->getBuffer());
+        $this->assertSame('cdefgh', $this->runtime->getRawBuffer());
+        $this->assertSame(0, $this->runtime->getBufferOffset());
+        $this->assertSame(6, $this->runtime->bufferLength());
+    }
+
+    public function testConsumingEntireBufferResetsStorageAndCursor(): void
+    {
+        $this->runtime->appendToBuffer('abc');
+        $this->runtime->consumeBuffer(3);
+
+        $this->assertSame('', $this->runtime->getBuffer());
+        $this->assertSame('', $this->runtime->getRawBuffer());
+        $this->assertSame(0, $this->runtime->getBufferOffset());
+        $this->assertSame(0, $this->runtime->bufferLength());
+    }
+
+    public function testConsumingNegativeLengthIsRejectedWithoutMutatingBuffer(): void
+    {
+        $this->runtime->appendToBuffer('abcdef');
+
+        try {
+            $this->runtime->consumeBuffer(-2);
+            $this->fail('Expected a negative consume length to be rejected.');
+        } catch (\InvalidArgumentException $exception) {
+            $this->assertStringContainsString('must not be negative', $exception->getMessage());
+        }
+
+        $this->assertSame('abcdef', $this->runtime->getBuffer());
+        $this->assertSame(6, $this->runtime->bufferLength());
+        $this->assertSame(0, $this->runtime->getBufferOffset());
+    }
+
+    public function testConsumingMoreThanBufferedResetsStorageAndCursor(): void
+    {
+        $this->runtime->appendToBuffer('abc');
+        $this->runtime->consumeBuffer(5);
+
+        $this->assertSame('', $this->runtime->getBuffer());
+        $this->assertSame('', $this->runtime->getRawBuffer());
+        $this->assertSame(0, $this->runtime->getBufferOffset());
+        $this->assertSame(0, $this->runtime->bufferLength());
+    }
+
+    public function testConsumingHugeLengthAfterPartialConsumptionResetsWithoutOverflow(): void
+    {
+        $this->runtime->appendToBuffer('abc');
+        $this->runtime->consumeBuffer(1);
+        $this->runtime->consumeBuffer(PHP_INT_MAX);
+
+        $this->assertSame('', $this->runtime->getBuffer());
+        $this->assertSame('', $this->runtime->getRawBuffer());
+        $this->assertSame(0, $this->runtime->getBufferOffset());
+        $this->assertSame(0, $this->runtime->bufferLength());
+    }
+
+    public function testReplacingBufferResetsCursor(): void
+    {
+        $this->runtime->appendToBuffer('abcdef');
+        $this->runtime->consumeBuffer(2);
+        $this->runtime->setBuffer('xyz');
+
+        $this->assertSame('xyz', $this->runtime->getBuffer());
+        $this->assertSame('xyz', $this->runtime->getRawBuffer());
+        $this->assertSame(0, $this->runtime->getBufferOffset());
+        $this->assertSame(3, $this->runtime->bufferLength());
+    }
+
     public function testReconnectSchedulingUsesClockForDelays(): void
     {
         $attempts = 0;

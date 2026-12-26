@@ -30,7 +30,7 @@ final class FakePacketCodec implements PacketCodec
         return $packet->getType()->value;
     }
 
-    public function tryDecode(string $buffer, ?Packet &$packet = null, int &$requiredBytes = -1): bool
+    public function tryDecode(string $buffer, ?Packet &$packet = null, int &$requiredBytes = -1, int $bufferOffset = 0): bool
     {
         if ($this->decodeQueue === []) {
             $requiredBytes = $this->pendingRequiredBytes ?? -1;

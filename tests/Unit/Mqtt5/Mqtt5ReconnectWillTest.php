@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Unit\Mqtt5;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\MessageContext;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\ReasonCode;
@@ -274,6 +275,53 @@ class Mqtt5ReconnectWillTest extends TestCase
         $this->assertFalse($client->isConnected());
         $this->assertSame(1, $peer->connectionCount());
         $this->assertSame('other.example:1883', $client->getLastServerDisconnect()?->serverReference);
+    }
+
+    public function testReconnectDuringCoalescedBatchDoesNotProcessStalePackets(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $client               = $this->createClient($peer, 'coalesced-reconnect-client');
+        $settings             = (new ConnectionSettings())
+            ->setReconnectAutomatically(true)
+            ->setMaxReconnectAttempts(1)
+            ->setKeepAliveInterval(1000)
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true, sessionExpiryInterval: 60));
+
+        $client->connect($settings);
+
+        $deliveries = [];
+
+        $client->registerMessageReceivedEventHandler(static function (
+            Mqtt5Client $mqtt,
+            string $topic,
+            string $message,
+            int $qualityOfService,
+            bool $retained,
+            MessageContext $context
+        ) use (&$deliveries): void {
+            $deliveries[] = [$topic, $message];
+        });
+
+        $handle = $client->publishWithOptions('events/qos2', 'payload', 2);
+
+        $this->assertNotNull($handle);
+
+        $stalePublish = Mqtt5Wire::publish('events/stale', 'stale', qos: 1, packetId: 77);
+
+        $peer->sendRaw(Mqtt5Wire::pubrec($handle->packetIdentifier) . $stalePublish);
+        $peer->dropConnection();
+
+        $client->loopOnce(0.0, false);
+
+        $this->assertSame(2, $peer->connectionCount());
+        $this->assertTrue($client->isConnected());
+        $this->assertSame([], $deliveries);
+
+        $peer->sendRaw(Mqtt5Wire::publish('events/fresh', 'fresh', qos: 1, packetId: 78));
+        $client->loopOnce(0.0, false);
+
+        $this->assertSame([['events/fresh', 'fresh']], $deliveries);
     }
 
     private function createClient(
