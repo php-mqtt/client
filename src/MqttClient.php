@@ -941,7 +941,12 @@ class MqttClient implements ClientContract
         $messages = $this->repository->getPendingOutgoingMessagesLastSentBefore($dateTime);
 
         foreach ($messages as $pendingMessage) {
-            if ($pendingMessage instanceof PublishedMessage) {
+            if ($pendingMessage instanceof PublishedMessage &&
+                $pendingMessage->getQualityOfServiceLevel() === 2 &&
+                $pendingMessage->hasBeenReceived()
+            ) {
+                $this->sendPublishRelease($pendingMessage->getMessageId());
+            } elseif ($pendingMessage instanceof PublishedMessage) {
                 $this->logger->debug('Re-publishing pending message to the broker.', [
                     'messageId' => $pendingMessage->getMessageId(),
                 ]);
