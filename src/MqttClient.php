@@ -213,7 +213,7 @@ class MqttClient implements ClientContract
             $contextOptions['ssl'] = $tlsOptions;
         }
 
-        $connectionString = 'tcp://' . $this->getHost() . ':' . $this->getPort();
+        $connectionString = $this->buildConnectionString();
         $socketContext    = stream_context_create($contextOptions);
 
         $socket = @stream_socket_client(
@@ -286,6 +286,46 @@ class MqttClient implements ClientContract
         $this->logger->debug('Socket opened and ready to use.');
 
         $this->socket = $socket;
+    }
+
+    /**
+     * Builds the stream URI used to connect to the broker.
+     */
+    private function buildConnectionString(): string
+    {
+        $host = $this->getHost();
+
+        if ($this->isIpv6Host($host)) {
+            $host = '[' . $host . ']';
+        }
+
+        return 'tcp://' . $host . ':' . $this->getPort();
+    }
+
+    /**
+     * Returns whether the given host is an unbracketed IPv6 literal, optionally with a zone identifier.
+     */
+    private function isIpv6Host(string $host): bool
+    {
+        if (str_contains($host, "\0")) {
+            return false;
+        }
+
+        if (str_starts_with($host, '[') && str_ends_with($host, ']')) {
+            return false;
+        }
+
+        if (str_contains($host, '%')) {
+            [$host, $scope] = explode('%', $host, 2);
+
+            if ($scope === '') {
+                return false;
+            }
+        }
+
+        $packedAddress = @inet_pton($host);
+
+        return $packedAddress !== false && strlen($packedAddress) === 16;
     }
 
     /**
