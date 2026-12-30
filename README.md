@@ -28,6 +28,65 @@ composer require php-mqtt/client
 
 The package requires PHP version 8.3 or higher.
 
+## WebSocket transport
+
+MQTT over WebSocket (`ws://` and `wss://`) is available as an opt-in transport for both clients. Existing
+TCP and TLS behavior remains the default; neither client constructor nor `ConnectionSettings` changes.
+Construct a `WebSocketTransport` and pass it through the existing `transport` argument:
+
+```php
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Logger;
+use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\Runtime\SystemClock;
+use PhpMqtt\Client\Transport\WebSocketTransport;
+
+$logger    = new Logger('broker.example.com', 8083, 'websocket-client');
+$headers   = [
+    'Origin' => 'https://app.example.com',
+    'X-Tenant' => 'acme',
+];
+$transport = new WebSocketTransport(
+    webSocketHost: 'broker.example.com',
+    webSocketPort: 8083,
+    logger: $logger,
+    clock: new SystemClock(),
+    path: '/mqtt',
+    headers: $headers,
+);
+$mqtt = new Mqtt3Client(
+    host: 'broker.example.com',
+    port: 8083,
+    clientId: 'websocket-client',
+    logger: $logger,
+    transport: $transport,
+);
+
+$mqtt->connect((new ConnectionSettings())->setUsername('user')->setPassword('secret'));
+```
+
+The host and port passed to `WebSocketTransport` must match the client host and port. For `wss://`, use the
+broker's secure WebSocket port and the existing TLS settings (`setUseTls(true)`, certificate authority,
+peer verification and optional client certificate). The WebSocket path defaults to `/` and must match the
+broker's configured WebSocket endpoint; `/mqtt` is a common broker configuration (for example EMQX) but is
+not standardized by MQTT. The client model is unchanged: `Mqtt3Client` and `Mqtt5Client` can both use a
+`WebSocketTransport`.
+
+The transport negotiates the required `mqtt` WebSocket subprotocol and sends MQTT packets in masked binary
+frames. Incoming fragmented frames, multiple MQTT packets per frame, partial MQTT packets across frames,
+ping/pong control frames and close frames are handled internally. MQTT packet boundaries are independent
+of WebSocket frame boundaries. Byte counters count MQTT payload bytes, excluding WebSocket framing overhead.
+
+Custom HTTP Upgrade headers are optional and use an `array<string, string>` map. Header names must be valid
+HTTP header tokens, values must not contain CR, LF, NUL or other control characters except tab, and header
+names must be unique case-insensitively. Handshake-managed headers (`Host`, `Upgrade`, `Connection`,
+`Sec-WebSocket-Key`, `Sec-WebSocket-Version`, `Sec-WebSocket-Protocol`, `Sec-WebSocket-Extensions`) cannot
+be overridden. Ordinary headers such as `Authorization`, `Cookie`, `User-Agent`, `Origin` and `X-*` are
+supported. Header values may contain credentials and are never logged by the transport.
+
+HTTP proxy CONNECT, WebSocket extensions such as `permessage-deflate`, subprotocol lists beyond `mqtt`, and
+automatic TCP/WebSocket fallback are not supported.
+
 ## Client classes and protocol versions
 
 | Protocol | Client class | Version enum |
@@ -102,7 +161,7 @@ aliases, message expiry, wills with will delay, enhanced authentication and re-a
 client/server DISCONNECT handling, and session recovery on reconnect.
 
 Both the MQTT 3 and MQTT 5 clients share protocol-neutral transport, runtime, hook and reconnect
-infrastructure (`Transport\StreamTransport`, `Runtime\ClientRuntime`), and both use the shared
+infrastructure (`Transport\StreamTransport`, `Transport\WebSocketTransport`, `Runtime\ClientRuntime`), and both use the shared
 `ConnectionSettings` for common settings such as timeouts, TLS and credentials.
 
 ### MQTT 5 support matrix
