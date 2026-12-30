@@ -372,6 +372,74 @@ class WebSocketReadTest extends TestCase
         ];
     }
 
+    public function testBlockingReadReturnsPartialPayloadBeforeEof(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $transport    = $this->connectWithServerFrames(
+            $this->serverFrame("\x82", 'abc'),
+            $responseFile,
+            false,
+            true
+        );
+
+        $this->assertSame('abc', $transport->read(4));
+
+        try {
+            $transport->read(1);
+            $this->fail('Expected the next read to surface the EOF failure.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+    }
+
+    /**
+     * @dataProvider runtimeEofBoundaryProvider
+     */
+    public function testRuntimeDrainPreservesPayloadBeforeEof(int $size): void
+    {
+        $payload = random_bytes($size);
+        $transport = $this->connectWithServerFrames(
+            $this->serverFrame("\x82", $payload),
+            $this->temporaryFile(),
+            false,
+            true
+        );
+        $runtime = new ClientRuntime($transport, new SystemClock(), new NullLogger());
+
+        $result  = '';
+        $failure = null;
+
+        for ($i = 0; $i < 500; $i++) {
+            try {
+                $chunk = $runtime->readAllAvailableDataFromSocket(false);
+            } catch (DataTransferException $exception) {
+                $failure = $exception;
+                break;
+            }
+
+            $result .= $chunk;
+
+            if ($chunk === '') {
+                usleep(10_000);
+            }
+        }
+
+        $this->assertSame($payload, $result);
+        $this->assertNotNull($failure);
+        $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $failure->getCode());
+    }
+
+    /**
+     * @return array<string, array{int}>
+     */
+    public function runtimeEofBoundaryProvider(): array
+    {
+        return [
+            '8192 bytes before EOF' => [8192],
+            '16384 bytes before EOF' => [16384],
+        ];
+    }
+
     public function testCloseFrameAnswersAndThrows(): void
     {
         $responseFile = $this->temporaryFile();
@@ -417,14 +485,23 @@ class WebSocketReadTest extends TestCase
         $transport->close();
     }
 
-    private function connectWithServerFrames(string $rawFrames, ?string $responseFile = null, bool $split = false): WebSocketTransport
-    {
+    private function connectWithServerFrames(
+        string $rawFrames,
+        ?string $responseFile = null,
+        bool $split = false,
+        bool $closeAfterWrite = false,
+    ): WebSocketTransport {
         $requestFile = $this->temporaryFile();
         $inputFile   = $this->temporaryFile();
         file_put_contents($inputFile, $rawFrames);
 
         $args = [$requestFile, $inputFile, $responseFile ?? $this->temporaryFile()];
-        $command = array_merge([PHP_BINARY, __DIR__ . '/Fixtures/web_socket_peer.php', $split ? 'send-frames-split' : 'send-frames'], $args);
+        if ($closeAfterWrite) {
+            $mode = 'send-and-close';
+        } else {
+            $mode = $split ? 'send-frames-split' : 'send-frames';
+        }
+        $command = array_merge([PHP_BINARY, __DIR__ . '/Fixtures/web_socket_peer.php', $mode], $args);
         $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         $this->assertIsResource($process);
         $this->processes[] = $process;

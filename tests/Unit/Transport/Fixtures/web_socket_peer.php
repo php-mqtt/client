@@ -145,7 +145,7 @@ if ($mode === 'capture-frame') {
     exit(0);
 }
 
-if ($mode === 'send-frames' || $mode === 'send-frames-split') {
+if ($mode === 'send-frames' || $mode === 'send-frames-split' || $mode === 'send-and-close') {
     if ($inputFile !== null) {
         $data = file_get_contents($inputFile);
         if ($mode === 'send-frames-split' && $data !== '') {
@@ -156,6 +156,11 @@ if ($mode === 'send-frames' || $mode === 'send-frames-split') {
         } else {
             fwrite($client, $data);
         }
+    }
+
+    if ($mode === 'send-and-close') {
+        fclose($client);
+        exit(0);
     }
 
     stream_set_blocking($client, false);

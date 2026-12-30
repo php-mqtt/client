@@ -271,7 +271,14 @@ final class WebSocketTransport extends StreamTransport
                 return $this->takePayload($limit);
             }
 
-            $chunk = parent::read(8192, true);
+            try {
+                $chunk = parent::read(8192, true);
+            } catch (DataTransferException $exception) {
+                $this->pendingFailure = $exception;
+
+                return '';
+            }
+
             if ($chunk !== '') {
                 $this->rawBuffer .= $chunk;
 
@@ -310,12 +317,20 @@ final class WebSocketTransport extends StreamTransport
             }
 
             if ($this->socket === null || feof($this->socket)) {
-                $this->close();
-
-                throw new DataTransferException(
+                $failure = new DataTransferException(
                     code: DataTransferException::EXCEPTION_RX_DATA,
                     error: 'The socket has reached EOF which indicates it has been closed by the broker.'
                 );
+
+                $this->close();
+
+                if ($result !== '') {
+                    $this->pendingFailure = $failure;
+
+                    return $result;
+                }
+
+                throw $failure;
             }
 
             $remaining = $deadline - $this->webSocketClock->monotonicNanoseconds();
@@ -334,13 +349,32 @@ final class WebSocketTransport extends StreamTransport
             }
 
             if ($readable === null) {
-                throw new DataTransferException(
+                $failure = new DataTransferException(
                     code: DataTransferException::EXCEPTION_RX_DATA,
                     error: 'Waiting for data from the WebSocket failed.'
                 );
+
+                if ($result !== '') {
+                    $this->pendingFailure = $failure;
+
+                    return $result;
+                }
+
+                throw $failure;
             }
 
-            $chunk = parent::read(8192, true);
+            try {
+                $chunk = parent::read(8192, true);
+            } catch (DataTransferException $exception) {
+                if ($result !== '') {
+                    $this->pendingFailure = $exception;
+
+                    return $result;
+                }
+
+                throw $exception;
+            }
+
             if ($chunk !== '') {
                 $this->rawBuffer .= $chunk;
             }
