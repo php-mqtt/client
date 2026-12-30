@@ -6,6 +6,7 @@ namespace Tests\Unit\Transport;
 
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\DataTransferException;
+use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\Runtime\SystemClock;
 use PhpMqtt\Client\Transport\WebSocketTransport;
 use PHPUnit\Framework\TestCase;
@@ -264,10 +265,11 @@ class WebSocketReadTest extends TestCase
         $transport    = $this->connectWithServerFrames($input, $responseFile);
 
         $this->assertSame('abc', $transport->read(3, true));
+        $this->assertSame('', $transport->read(1, true));
 
         try {
             $transport->read(1, true);
-            $this->fail('Expected the subsequent non-blocking read to surface the close frame.');
+            $this->fail('Expected the following non-blocking read to surface the close frame.');
         } catch (DataTransferException $exception) {
             $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
         }
@@ -313,6 +315,61 @@ class WebSocketReadTest extends TestCase
         $this->assertNotEmpty($frames);
         $this->assertSame(0x8, $frames[0]['opcode']);
         $this->assertSame(1002, unpack('n', $frames[0]['payload'])[1]);
+    }
+
+    /**
+     * @dataProvider runtimeBoundaryProvider
+     */
+    public function testRuntimeDrainPreservesPayloadBeforeTerminalFrame(int $size, string $terminalType): void
+    {
+        $payload  = random_bytes($size);
+        $terminal = $terminalType === 'close'
+            ? $this->serverFrame("\x88", pack('n', 1000))
+            : "\x82\x81\x00\x00\x00\x00a";
+        $input = $this->serverFrame("\x82", $payload) . $terminal;
+
+        $responseFile = $this->temporaryFile();
+        $transport    = $this->connectWithServerFrames($input, $responseFile);
+        $runtime      = new ClientRuntime($transport, new SystemClock(), new NullLogger());
+
+        $result  = '';
+        $failure = null;
+
+        for ($i = 0; $i < 500; $i++) {
+            try {
+                $chunk = $runtime->readAllAvailableDataFromSocket(false);
+            } catch (DataTransferException $exception) {
+                $failure = $exception;
+                break;
+            }
+
+            $result .= $chunk;
+
+            if ($chunk === '') {
+                usleep(10_000);
+            }
+        }
+
+        $this->assertSame($payload, $result);
+        $this->assertNotNull($failure);
+        $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $failure->getCode());
+
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertNotEmpty($frames);
+        $this->assertSame(0x8, $frames[0]['opcode']);
+    }
+
+    /**
+     * @return array<string, array{int, string}>
+     */
+    public function runtimeBoundaryProvider(): array
+    {
+        return [
+            '8192 bytes before close' => [8192, 'close'],
+            '8192 bytes before malformed frame' => [8192, 'malformed'],
+            '16384 bytes before close' => [16384, 'close'],
+            '16384 bytes before malformed frame' => [16384, 'malformed'],
+        ];
     }
 
     public function testCloseFrameAnswersAndThrows(): void

@@ -259,7 +259,13 @@ final class WebSocketTransport extends StreamTransport
         }
 
         if ($withoutBlocking) {
-            $this->processBufferedFrames();
+            try {
+                $this->processBufferedFrames();
+            } catch (DataTransferException $exception) {
+                $this->pendingFailure = $exception;
+
+                return '';
+            }
 
             if ($this->payloadBuffer !== '') {
                 return $this->takePayload($limit);
@@ -268,7 +274,14 @@ final class WebSocketTransport extends StreamTransport
             $chunk = parent::read(8192, true);
             if ($chunk !== '') {
                 $this->rawBuffer .= $chunk;
-                $this->processBufferedFrames();
+
+                try {
+                    $this->processBufferedFrames();
+                } catch (DataTransferException $exception) {
+                    $this->pendingFailure = $exception;
+
+                    return '';
+                }
             }
 
             return $this->takePayload($limit);
