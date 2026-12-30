@@ -163,6 +163,7 @@ class WebSocketHandshakeTest extends TestCase
         return [
             'bad accept' => ['bad-accept'],
             'missing subprotocol' => ['missing-subprotocol'],
+            'uppercase subprotocol' => ['uppercase-subprotocol'],
             'http error' => ['http-error'],
             'missing upgrade' => ['missing-upgrade'],
             'bad connection' => ['bad-connection'],

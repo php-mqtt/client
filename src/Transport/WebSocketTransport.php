@@ -175,7 +175,7 @@ final class WebSocketTransport extends StreamTransport
             $this->failHandshake('missing or invalid Sec-WebSocket-Accept header');
         }
 
-        if (!isset($headers['sec-websocket-protocol']) || strtolower($headers['sec-websocket-protocol']) !== 'mqtt') {
+        if (!isset($headers['sec-websocket-protocol']) || $headers['sec-websocket-protocol'] !== 'mqtt') {
             $this->failHandshake('the broker did not select the mqtt WebSocket subprotocol');
         }
 

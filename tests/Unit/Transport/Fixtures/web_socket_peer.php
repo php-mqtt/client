@@ -100,6 +100,13 @@ if ($mode === 'missing-subprotocol') {
     exit(0);
 }
 
+if ($mode === 'uppercase-subprotocol') {
+    fwrite($client, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        . 'Sec-WebSocket-Accept: ' . $accept . "\r\nSec-WebSocket-Protocol: MQTT\r\n\r\n");
+    fclose($client);
+    exit(0);
+}
+
 if ($mode === 'http-error') {
     fwrite($client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
     fclose($client);
