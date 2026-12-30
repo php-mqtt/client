@@ -57,8 +57,7 @@ if (preg_match('/^Sec-WebSocket-Key:\s*(.+)$/mi', $request, $matches) === 1) {
     $key = trim($matches[1]);
 }
 
-// NOSONAR - RFC 6455 mandates SHA-1 for the Sec-WebSocket-Accept handshake value.
-$accept = base64_encode(sha1($key . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
+$accept = base64_encode(sha1($key . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true)); // NOSONAR - RFC 6455 mandates SHA-1 for Sec-WebSocket-Accept.
 
 $validResponse = RESPONSE_101
     . ACCEPT_HEADER . $accept . CRLF
