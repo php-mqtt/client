@@ -236,6 +236,48 @@ class WebSocketReadTest extends TestCase
         $this->assertSame(1009, unpack('n', $frames[0]['payload'])[1]);
     }
 
+    public function testPayloadCoalescedWithCloseFrameIsReturnedBeforeCloseError(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $input        = $this->serverFrame("\x82", 'abc') . $this->serverFrame("\x88", pack('n', 1000));
+        $transport    = $this->connectWithServerFrames($input, $responseFile);
+
+        $this->assertSame('abc', $transport->read(3));
+
+        try {
+            $transport->read(1);
+            $this->fail('Expected the subsequent read to surface the close frame.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertNotEmpty($frames);
+        $this->assertSame(0x8, $frames[0]['opcode']);
+        $this->assertSame(pack('n', 1000), $frames[0]['payload']);
+    }
+
+    public function testNonBlockingPayloadCoalescedWithCloseFrameIsReturnedFirst(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $input        = $this->serverFrame("\x82", 'abc') . $this->serverFrame("\x88", pack('n', 1000));
+        $transport    = $this->connectWithServerFrames($input, $responseFile);
+
+        $this->assertSame('abc', $transport->read(3, true));
+
+        try {
+            $transport->read(1, true);
+            $this->fail('Expected the subsequent non-blocking read to surface the close frame.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertNotEmpty($frames);
+        $this->assertSame(0x8, $frames[0]['opcode']);
+        $this->assertSame(pack('n', 1000), $frames[0]['payload']);
+    }
+
     public function testCloseFrameAnswersAndThrows(): void
     {
         $responseFile = $this->temporaryFile();

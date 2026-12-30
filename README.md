@@ -76,6 +76,8 @@ The transport negotiates the required `mqtt` WebSocket subprotocol and sends MQT
 frames. Incoming fragmented frames, multiple MQTT packets per frame, partial MQTT packets across frames,
 ping/pong control frames and close frames are handled internally. MQTT packet boundaries are independent
 of WebSocket frame boundaries. Byte counters count MQTT payload bytes, excluding WebSocket framing overhead.
+WebSocket frame payloads and reassembled messages are limited to 16 MiB; larger outbound writes fail with a
+`DataTransferException`.
 
 Custom HTTP Upgrade headers are optional and use an `array<string, string>` map. Header names must be valid
 HTTP header tokens, values must not contain CR, LF, NUL or other control characters except tab, and header

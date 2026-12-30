@@ -365,7 +365,7 @@ final class WebSocketTransport extends StreamTransport
      */
     private function processBufferedFrames(): void
     {
-        while ($this->rawBuffer !== '') {
+        while ($this->rawBuffer !== '' && $this->payloadBuffer === '') {
             $consumed = null;
 
             try {
