@@ -70,13 +70,7 @@ class WebSocketTransportConstructionTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
 
-        new WebSocketTransport(
-            host: 'localhost',
-            port: 8083,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: $path,
-        );
+        $this->createTransport(path: $path);
     }
 
     /**
@@ -102,13 +96,7 @@ class WebSocketTransportConstructionTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
 
-        new WebSocketTransport(
-            host: 'localhost',
-            port: 8083,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            headers: $headers,
-        );
+        $this->createTransport(headers: $headers);
     }
 
     /**
@@ -196,6 +184,21 @@ class WebSocketTransportConstructionTest extends TestCase
         $mqtt3     = new Mqtt3Client('localhost', 1883, 'client', transport: $transport);
 
         $this->assertSame($transport, $this->transportOf($mqtt3));
+    }
+
+    /**
+     * @param array<mixed, mixed> $headers
+     */
+    private function createTransport(string $path = '/mqtt', array $headers = []): WebSocketTransport
+    {
+        return new WebSocketTransport(
+            host: 'localhost',
+            port: 8083,
+            logger: new NullLogger(),
+            clock: new SystemClock(),
+            path: $path,
+            headers: $headers,
+        );
     }
 
     private function transportOf(object $client): object

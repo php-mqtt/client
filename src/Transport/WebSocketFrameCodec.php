@@ -215,7 +215,7 @@ final class WebSocketFrameCodec
         $statusCode = unpack('n', substr($payload, 0, 2))[1];
         $validCodes = [1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014];
 
-        if ((!in_array($statusCode, $validCodes, true) && ($statusCode < 3000 || $statusCode > 4999))) {
+        if (!in_array($statusCode, $validCodes, true) && ($statusCode < 3000 || $statusCode > 4999)) {
             throw $this->protocolError('The WebSocket close frame contains an invalid status code.');
         }
 

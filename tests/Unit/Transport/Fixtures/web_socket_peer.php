@@ -2,6 +2,11 @@
 
 declare(strict_types=1);
 
+const CRLF         = "\r\n";
+const HEADER_END   = "\r\n\r\n";
+const RESPONSE_101 = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n";
+const ACCEPT_HEADER = 'Sec-WebSocket-Accept: ';
+
 /**
  * Loopback WebSocket test peer used by transport unit tests.
  *
@@ -35,7 +40,7 @@ if ($client === false) {
 stream_set_timeout($client, 5);
 
 $request = '';
-while (!str_contains($request, "\r\n\r\n") && !feof($client)) {
+while (!str_contains($request, HEADER_END) && !feof($client)) {
     $byte = fread($client, 1);
     if ($byte === '' && feof($client)) {
         break;
@@ -52,13 +57,12 @@ if (preg_match('/^Sec-WebSocket-Key:\s*(.+)$/mi', $request, $matches) === 1) {
     $key = trim($matches[1]);
 }
 
+// NOSONAR - RFC 6455 mandates SHA-1 for the Sec-WebSocket-Accept handshake value.
 $accept = base64_encode(sha1($key . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
 
-$validResponse = "HTTP/1.1 101 Switching Protocols\r\n"
-    . "Upgrade: websocket\r\n"
-    . "Connection: Upgrade\r\n"
-    . 'Sec-WebSocket-Accept: ' . $accept . "\r\n"
-    . "Sec-WebSocket-Protocol: mqtt\r\n\r\n";
+$validResponse = RESPONSE_101
+    . ACCEPT_HEADER . $accept . CRLF
+    . 'Sec-WebSocket-Protocol: mqtt' . CRLF . CRLF;
 
 if ($mode === 'silent') {
     sleep(5);
@@ -67,48 +71,48 @@ if ($mode === 'silent') {
 }
 
 if ($mode === 'oversized-headers') {
-    fwrite($client, "HTTP/1.1 101 Switching Protocols\r\nX-Padding: " . str_repeat('x', 20_000) . "\r\n\r\n");
+    fwrite($client, "HTTP/1.1 101 Switching Protocols\r\nX-Padding: " . str_repeat('x', 20_000) . HEADER_END);
     fclose($client);
     exit(0);
 }
 
 if ($mode === 'missing-upgrade') {
     fwrite($client, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
-        . 'Sec-WebSocket-Accept: ' . $accept . "\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n");
+        . ACCEPT_HEADER . $accept . "\r\nSec-WebSocket-Protocol: mqtt" . HEADER_END);
     fclose($client);
     exit(0);
 }
 
 if ($mode === 'bad-connection') {
     fwrite($client, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: keep-alive\r\n"
-        . 'Sec-WebSocket-Accept: ' . $accept . "\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n");
+        . ACCEPT_HEADER . $accept . "\r\nSec-WebSocket-Protocol: mqtt" . HEADER_END);
     fclose($client);
     exit(0);
 }
 
 if ($mode === 'bad-accept') {
-    fwrite($client, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-        . "Sec-WebSocket-Accept: invalid\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n");
+    fwrite($client, RESPONSE_101
+        . "Sec-WebSocket-Accept: invalid\r\nSec-WebSocket-Protocol: mqtt" . HEADER_END);
     fclose($client);
     exit(0);
 }
 
 if ($mode === 'missing-subprotocol') {
-    fwrite($client, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-        . 'Sec-WebSocket-Accept: ' . $accept . "\r\n\r\n");
+    fwrite($client, RESPONSE_101
+        . ACCEPT_HEADER . $accept . HEADER_END);
     fclose($client);
     exit(0);
 }
 
 if ($mode === 'uppercase-subprotocol') {
-    fwrite($client, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-        . 'Sec-WebSocket-Accept: ' . $accept . "\r\nSec-WebSocket-Protocol: MQTT\r\n\r\n");
+    fwrite($client, RESPONSE_101
+        . ACCEPT_HEADER . $accept . "\r\nSec-WebSocket-Protocol: MQTT" . HEADER_END);
     fclose($client);
     exit(0);
 }
 
 if ($mode === 'http-error') {
-    fwrite($client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+    fwrite($client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0" . HEADER_END);
     fclose($client);
     exit(0);
 }
