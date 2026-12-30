@@ -298,8 +298,8 @@ class WebSocketReadTest extends TestCase
         $port = (int) trim($portLine);
 
         $transport = new WebSocketTransport(
-            webSocketHost: '127.0.0.1',
-            webSocketPort: $port,
+            host: '127.0.0.1',
+            port: $port,
             logger: new NullLogger(),
             clock: new SystemClock(),
             path: '/mqtt',

@@ -44,8 +44,8 @@ class WebSocketHandshakeTest extends TestCase
         $requestFile = $this->temporaryFile();
         $peer        = $this->startPeer('valid', $requestFile);
         $transport   = new WebSocketTransport(
-            webSocketHost: '127.0.0.1',
-            webSocketPort: $peer['port'],
+            host: '127.0.0.1',
+            port: $peer['port'],
             logger: new NullLogger(),
             clock: new SystemClock(),
             path: '/mqtt',
@@ -73,8 +73,8 @@ class WebSocketHandshakeTest extends TestCase
         $requestFile = $this->temporaryFile();
         $peer        = $this->startPeer('valid', $requestFile);
         $transport   = new WebSocketTransport(
-            webSocketHost: '127.0.0.1',
-            webSocketPort: $peer['port'],
+            host: '127.0.0.1',
+            port: $peer['port'],
             logger: new NullLogger(),
             clock: new SystemClock(),
             path: '/mqtt',
@@ -107,8 +107,8 @@ class WebSocketHandshakeTest extends TestCase
         $requestFile = $this->temporaryFile();
         $peer        = $this->startPeer('valid', $requestFile);
         $transport   = new WebSocketTransport(
-            webSocketHost: '127.0.0.1',
-            webSocketPort: $peer['port'],
+            host: '127.0.0.1',
+            port: $peer['port'],
             logger: new NullLogger(),
             clock: new SystemClock(),
             path: '/mqtt',
@@ -131,8 +131,8 @@ class WebSocketHandshakeTest extends TestCase
         $peer        = $this->startPeer($mode, $requestFile);
         $logger      = new RecordingLogger();
         $transport   = new WebSocketTransport(
-            webSocketHost: '127.0.0.1',
-            webSocketPort: $peer['port'],
+            host: '127.0.0.1',
+            port: $peer['port'],
             logger: $logger,
             clock: new SystemClock(),
             path: '/mqtt',
@@ -176,8 +176,8 @@ class WebSocketHandshakeTest extends TestCase
         $requestFile = $this->temporaryFile();
         $peer        = $this->startPeer('silent', $requestFile);
         $transport   = new WebSocketTransport(
-            webSocketHost: '127.0.0.1',
-            webSocketPort: $peer['port'],
+            host: '127.0.0.1',
+            port: $peer['port'],
             logger: new NullLogger(),
             clock: new SystemClock(),
             path: '/mqtt',
@@ -193,8 +193,8 @@ class WebSocketHandshakeTest extends TestCase
     {
         $method = new \ReflectionMethod(WebSocketTransport::class, 'calculateAccept');
         $actual = $method->invoke(new WebSocketTransport(
-            webSocketHost: 'localhost',
-            webSocketPort: 8083,
+            host: 'localhost',
+            port: 8083,
             logger: new NullLogger(),
             clock: new SystemClock(),
         ), 'dGhlIHNhbXBsZSBub25jZQ==');
@@ -210,8 +210,8 @@ class WebSocketHandshakeTest extends TestCase
         }
 
         $transport = new WebSocketTransport(
-            webSocketHost: $host,
-            webSocketPort: 8083,
+            host: $host,
+            port: 8083,
             logger: new NullLogger(),
             clock: new SystemClock(),
         );

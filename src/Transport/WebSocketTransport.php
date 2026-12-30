@@ -50,8 +50,8 @@ final class WebSocketTransport extends StreamTransport
      * @param array<string, string> $headers Additional HTTP headers for the Upgrade request.
      */
     public function __construct(
-        private string $webSocketHost,
-        private int $webSocketPort,
+        private string $host,
+        private int $port,
         LoggerInterface $logger,
         Clock $clock,
         private string $path = '/',
@@ -68,7 +68,7 @@ final class WebSocketTransport extends StreamTransport
         $this->webSocketClock  = $clock;
         $this->codec           = new WebSocketFrameCodec();
 
-        parent::__construct($this->webSocketHost, $this->webSocketPort, $logger, $clock);
+        parent::__construct($this->host, $this->port, $logger, $clock);
     }
 
     /**
@@ -187,13 +187,13 @@ final class WebSocketTransport extends StreamTransport
      */
     private function buildHostHeader(): string
     {
-        $host = $this->webSocketHost;
+        $host = $this->host;
 
         if (str_contains($host, ':') && !(str_starts_with($host, '[') && str_ends_with($host, ']'))) {
             $host = '[' . $host . ']';
         }
 
-        return $host . ':' . $this->webSocketPort;
+        return $host . ':' . $this->port;
     }
 
     /**

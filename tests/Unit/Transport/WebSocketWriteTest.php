@@ -47,8 +47,8 @@ class WebSocketWriteTest extends TestCase
         $resultFile  = $this->temporaryFile();
         $peer        = $this->startPeer('capture-frame', [$requestFile, $resultFile]);
         $transport   = new WebSocketTransport(
-            webSocketHost: '127.0.0.1',
-            webSocketPort: $peer['port'],
+            host: '127.0.0.1',
+            port: $peer['port'],
             logger: new NullLogger(),
             clock: new SystemClock(),
             path: '/mqtt',
@@ -84,8 +84,8 @@ class WebSocketWriteTest extends TestCase
     public function testWritingWhileDisconnectedThrows(): void
     {
         $transport = new WebSocketTransport(
-            webSocketHost: '127.0.0.1',
-            webSocketPort: 8083,
+            host: '127.0.0.1',
+            port: 8083,
             logger: new NullLogger(),
             clock: new SystemClock(),
         );

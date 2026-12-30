@@ -24,8 +24,8 @@ class WebSocketTransportConstructionTest extends TestCase
     public function testDefaultsPathAndHeaders(): void
     {
         $transport = new WebSocketTransport(
-            webSocketHost: 'localhost',
-            webSocketPort: 8083,
+            host: 'localhost',
+            port: 8083,
             logger: new NullLogger(),
             clock: new SystemClock(),
         );
@@ -34,12 +34,25 @@ class WebSocketTransportConstructionTest extends TestCase
         $this->assertSame([], (new \ReflectionProperty($transport, 'headers'))->getValue($transport));
     }
 
+    public function testNamedArgumentsUseHostAndPort(): void
+    {
+        $transport = new WebSocketTransport(
+            host: 'broker.example.com',
+            port: 8083,
+            logger: new NullLogger(),
+            clock: new SystemClock(),
+        );
+
+        $this->assertSame('broker.example.com', (new \ReflectionProperty($transport, 'host'))->getValue($transport));
+        $this->assertSame(8083, (new \ReflectionProperty($transport, 'port'))->getValue($transport));
+    }
+
     public function testAcceptsExplicitPathAndHeaders(): void
     {
         $headers   = ['Origin' => 'https://app.example.com', 'X-Tenant' => 'acme'];
         $transport = new WebSocketTransport(
-            webSocketHost: 'localhost',
-            webSocketPort: 8083,
+            host: 'localhost',
+            port: 8083,
             logger: new NullLogger(),
             clock: new SystemClock(),
             path: '/custom?tenant=a',
@@ -58,8 +71,8 @@ class WebSocketTransportConstructionTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
 
         new WebSocketTransport(
-            webSocketHost: 'localhost',
-            webSocketPort: 8083,
+            host: 'localhost',
+            port: 8083,
             logger: new NullLogger(),
             clock: new SystemClock(),
             path: $path,
@@ -90,8 +103,8 @@ class WebSocketTransportConstructionTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
 
         new WebSocketTransport(
-            webSocketHost: 'localhost',
-            webSocketPort: 8083,
+            host: 'localhost',
+            port: 8083,
             logger: new NullLogger(),
             clock: new SystemClock(),
             headers: $headers,
@@ -132,8 +145,8 @@ class WebSocketTransportConstructionTest extends TestCase
             'X-Tenant' => 'acme',
         ];
         $transport = new WebSocketTransport(
-            webSocketHost: 'localhost',
-            webSocketPort: 8083,
+            host: 'localhost',
+            port: 8083,
             logger: new NullLogger(),
             clock: new SystemClock(),
             headers: $headers,
@@ -145,8 +158,8 @@ class WebSocketTransportConstructionTest extends TestCase
     public function testCanBeInjectedIntoBothClients(): void
     {
         $transport = new WebSocketTransport(
-            webSocketHost: 'localhost',
-            webSocketPort: 8083,
+            host: 'localhost',
+            port: 8083,
             logger: new NullLogger(),
             clock: new SystemClock(),
         );

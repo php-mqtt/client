@@ -108,8 +108,8 @@ class Mqtt5WebSocketTest extends TestCase
     {
         $port      = $port ?? $this->mqttBrokerWebSocketPort;
         $transport = new WebSocketTransport(
-            webSocketHost: $this->mqttBrokerHost,
-            webSocketPort: $port,
+            host: $this->mqttBrokerHost,
+            port: $port,
             logger: new NullLogger(),
             clock: new SystemClock(),
             path: '/mqtt',

@@ -47,8 +47,8 @@ $headers   = [
     'X-Tenant' => 'acme',
 ];
 $transport = new WebSocketTransport(
-    webSocketHost: 'broker.example.com',
-    webSocketPort: 8083,
+    host: 'broker.example.com',
+    port: 8083,
     logger: $logger,
     clock: new SystemClock(),
     path: '/mqtt',
