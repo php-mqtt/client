@@ -218,6 +218,298 @@ final class WebSocketTransport extends StreamTransport
     }
 
     /**
+     * {@inheritDoc}
+     */
+    public function write(string $data, ?int $length = null): int
+    {
+        $calculatedLength = strlen($data);
+        $length           = min($length ?? $calculatedLength, $calculatedLength);
+
+        if ($length <= 0) {
+            return 0;
+        }
+
+        $frame = $this->codec->encodeBinaryFrame(substr($data, 0, $length));
+
+        parent::write($frame, strlen($frame));
+
+        return $length;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function read(int $limit = 8192, bool $withoutBlocking = false, ?float $timeout = null): string
+    {
+        if ($limit <= 0) {
+            return '';
+        }
+
+        if ($withoutBlocking) {
+            $this->processBufferedFrames();
+
+            if ($this->payloadBuffer !== '') {
+                return $this->takePayload($limit);
+            }
+
+            $chunk = parent::read(8192, true);
+            if ($chunk !== '') {
+                $this->rawBuffer .= $chunk;
+                $this->processBufferedFrames();
+            }
+
+            return $this->takePayload($limit);
+        }
+
+        $result        = '';
+        $socketTimeout = $timeout ?? ($this->settings !== null ? $this->settings->getSocketTimeout() : 5);
+        $deadline      = $this->webSocketClock->monotonicNanoseconds() + (int) max(0.0, $socketTimeout * 1_000_000_000);
+
+        while (strlen($result) < $limit) {
+            $this->processBufferedFrames();
+
+            if ($this->payloadBuffer !== '') {
+                $result .= $this->takePayload($limit - strlen($result));
+                continue;
+            }
+
+            if ($this->socket === null || feof($this->socket)) {
+                $this->close();
+
+                throw new DataTransferException(
+                    code: DataTransferException::EXCEPTION_RX_DATA,
+                    error: 'The socket has reached EOF which indicates it has been closed by the broker.'
+                );
+            }
+
+            $remaining = $deadline - $this->webSocketClock->monotonicNanoseconds();
+            if ($remaining <= 0) {
+                $this->webSocketLogger->error('Reading data from the WebSocket of the broker timed out.');
+
+                throw new DataTransferException(
+                    code: DataTransferException::EXCEPTION_RX_DATA,
+                    error: 'Reading data from the WebSocket timed out.'
+                );
+            }
+
+            $readable = parent::waitForReadable((int) intdiv($remaining, 1_000));
+            if ($readable === false) {
+                continue;
+            }
+
+            if ($readable === null) {
+                throw new DataTransferException(
+                    code: DataTransferException::EXCEPTION_RX_DATA,
+                    error: 'Waiting for data from the WebSocket failed.'
+                );
+            }
+
+            $chunk = parent::read(8192, true);
+            if ($chunk !== '') {
+                $this->rawBuffer .= $chunk;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function waitForReadable(int $microseconds): ?bool
+    {
+        if ($this->payloadBuffer !== '') {
+            return true;
+        }
+
+        if ($this->rawBuffer !== '') {
+            $consumed = null;
+            if ($this->codec->decode($this->rawBuffer, $consumed) !== null) {
+                return true;
+            }
+        }
+
+        return parent::waitForReadable($microseconds);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function shutdownWrite(): void
+    {
+        $this->sendCloseBestEffort();
+        $this->resetWebSocketState();
+
+        parent::shutdownWrite();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function close(): void
+    {
+        $this->resetWebSocketState();
+
+        parent::close();
+    }
+
+    /**
+     * Decodes all complete frames currently buffered in the raw buffer.
+     */
+    private function processBufferedFrames(): void
+    {
+        while ($this->rawBuffer !== '') {
+            $consumed = null;
+
+            try {
+                $frame = $this->codec->decode($this->rawBuffer, $consumed);
+            } catch (DataTransferException $exception) {
+                $this->close();
+
+                throw $exception;
+            }
+
+            if ($frame === null) {
+                return;
+            }
+
+            $this->rawBuffer = substr($this->rawBuffer, (int) $consumed);
+            $this->handleFrame($frame);
+        }
+    }
+
+    /**
+     * Handles one decoded server frame.
+     *
+     * @param array{fin: bool, opcode: int, payload: string} $frame
+     */
+    private function handleFrame(array $frame): void
+    {
+        $opcode = $frame['opcode'];
+
+        if ($opcode === WebSocketFrameCodec::OPCODE_PING) {
+            parent::write($this->codec->encodeControlFrame(WebSocketFrameCodec::OPCODE_PONG, $frame['payload']));
+
+            return;
+        }
+
+        if ($opcode === WebSocketFrameCodec::OPCODE_PONG) {
+            return;
+        }
+
+        if ($opcode === WebSocketFrameCodec::OPCODE_CLOSE) {
+            $this->sendCloseBestEffort($frame['payload']);
+            $this->resetWebSocketState();
+            parent::close();
+
+            throw new DataTransferException(
+                code: DataTransferException::EXCEPTION_RX_DATA,
+                error: 'The WebSocket connection was closed by the broker.'
+            );
+        }
+
+        if ($opcode === WebSocketFrameCodec::OPCODE_TEXT) {
+            $this->failProtocol('Text WebSocket frames are not supported for MQTT.', 1003);
+        }
+
+        if ($opcode === WebSocketFrameCodec::OPCODE_BINARY) {
+            if ($this->fragmentedOpcode !== null) {
+                $this->failProtocol('A new data frame was received during a fragmented WebSocket message.', 1002);
+            }
+
+            if ($frame['fin']) {
+                $this->appendPayload($frame['payload']);
+
+                return;
+            }
+
+            $this->fragmentedOpcode  = WebSocketFrameCodec::OPCODE_BINARY;
+            $this->fragmentedPayload = $frame['payload'];
+
+            return;
+        }
+
+        if ($opcode === WebSocketFrameCodec::OPCODE_CONTINUATION) {
+            if ($this->fragmentedOpcode === null) {
+                $this->failProtocol('An unexpected WebSocket continuation frame was received.', 1002);
+            }
+
+            $this->fragmentedPayload .= $frame['payload'];
+
+            if (strlen($this->fragmentedPayload) > WebSocketFrameCodec::MAX_PAYLOAD_BYTES) {
+                $this->failProtocol('The fragmented WebSocket message exceeds the maximum supported size.', 1009);
+            }
+
+            if ($frame['fin']) {
+                $payload                 = $this->fragmentedPayload;
+                $this->fragmentedOpcode  = null;
+                $this->fragmentedPayload = '';
+                $this->appendPayload($payload);
+            }
+        }
+    }
+
+    /**
+     * Appends decoded payload bytes to the payload buffer.
+     */
+    private function appendPayload(string $payload): void
+    {
+        if (strlen($this->payloadBuffer) + strlen($payload) > WebSocketFrameCodec::MAX_PAYLOAD_BYTES) {
+            $this->failProtocol('The buffered WebSocket payload exceeds the maximum supported size.', 1009);
+        }
+
+        $this->payloadBuffer .= $payload;
+    }
+
+    /**
+     * Takes up to the given number of decoded payload bytes from the buffer.
+     */
+    private function takePayload(int $limit): string
+    {
+        if ($this->payloadBuffer === '' || $limit <= 0) {
+            return '';
+        }
+
+        $chunk               = substr($this->payloadBuffer, 0, $limit);
+        $this->payloadBuffer = substr($this->payloadBuffer, strlen($chunk));
+
+        return $chunk;
+    }
+
+    /**
+     * Closes the WebSocket, sends a protocol error close frame and throws.
+     */
+    private function failProtocol(string $message, int $closeCode): never
+    {
+        $this->sendCloseBestEffort(pack('n', $closeCode));
+        $this->resetWebSocketState();
+        parent::close();
+
+        throw new DataTransferException(
+            code: DataTransferException::EXCEPTION_RX_DATA,
+            error: $message
+        );
+    }
+
+    /**
+     * Sends a masked close frame at most once, ignoring transport failures.
+     */
+    private function sendCloseBestEffort(string $payload = ''): void
+    {
+        if ($this->closeSent || $this->socket === null || !is_resource($this->socket)) {
+            return;
+        }
+
+        $this->closeSent = true;
+
+        try {
+            parent::write($this->codec->encodeControlFrame(WebSocketFrameCodec::OPCODE_CLOSE, $payload));
+        } catch (DataTransferException) {
+            // Closing is best effort; the connection is already being torn down.
+        }
+    }
+
+    /**
      * Resets WebSocket stream state before opening a connection.
      */
     private function resetWebSocketState(): void

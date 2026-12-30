@@ -1,0 +1,333 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Unit\Transport;
+
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Exceptions\DataTransferException;
+use PhpMqtt\Client\Runtime\SystemClock;
+use PhpMqtt\Client\Transport\WebSocketTransport;
+use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
+
+/**
+ * Tests inbound WebSocket framing, buffering and control frames.
+ *
+ * @package Tests\Unit\Transport
+ */
+class WebSocketReadTest extends TestCase
+{
+    /** @var array<int, resource> */
+    private array $processes = [];
+
+    /** @var string[] */
+    private array $temporaryFiles = [];
+
+    protected function tearDown(): void
+    {
+        foreach ($this->processes as $process) {
+            @proc_terminate($process);
+            @proc_close($process);
+        }
+
+        foreach ($this->temporaryFiles as $file) {
+            @unlink($file);
+        }
+
+        parent::tearDown();
+    }
+
+    public function testNonBlockingReadReturnsDecodedFramePayload(): void
+    {
+        $transport = $this->connectWithServerFrames($this->serverFrame("\x82", 'abc'));
+
+        $this->assertSame('abc', $transport->read(8192, true));
+        $this->assertSame('', $transport->read(8192, true));
+
+        $transport->close();
+    }
+
+    public function testExcessPayloadIsBufferedForSubsequentReads(): void
+    {
+        $transport = $this->connectWithServerFrames($this->serverFrame("\x82", 'abcdef'));
+
+        $this->assertSame('ab', $transport->read(2, true));
+        $this->assertTrue($transport->waitForReadable(0));
+        $this->assertSame('cd', $transport->read(2, true));
+        $this->assertSame('ef', $transport->read(2, true));
+
+        $transport->close();
+    }
+
+    public function testCoalescedAndSplitFramesProduceTheSameByteStream(): void
+    {
+        $coalesced = $this->connectWithServerFrames(
+            $this->serverFrame("\x82", 'abc') . $this->serverFrame("\x82", 'def')
+        );
+        $this->assertSame('abcdef', $coalesced->read(6));
+        $coalesced->close();
+
+        $split = $this->connectWithServerFrames(
+            $this->serverFrame("\x82", 'abc') . $this->serverFrame("\x82", 'def')
+        );
+        $this->assertSame('abcdef', $split->read(6));
+        $split->close();
+    }
+
+    public function testFragmentedMessageIsReassembledAndPingAnswered(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $input        = $this->serverFrame("\x02", 'hel', false)
+            . $this->serverFrame("\x89", 'p')
+            . $this->serverFrame("\x80", 'lo', true);
+        $transport = $this->connectWithServerFrames($input, $responseFile);
+
+        $this->assertSame('hello', $transport->read(5));
+        $transport->close();
+
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertNotEmpty($frames);
+        $this->assertSame(0xA, $frames[0]['opcode']);
+        $this->assertSame('p', $frames[0]['payload']);
+        $this->assertTrue($frames[0]['masked']);
+    }
+
+    public function testPongIsIgnored(): void
+    {
+        $transport = $this->connectWithServerFrames(
+            $this->serverFrame("\x8a", 'ignored') . $this->serverFrame("\x82", 'data')
+        );
+
+        $this->assertSame('data', $transport->read(4));
+        $transport->close();
+    }
+
+    public function testTextFrameFailsWithUnsupportedDataCloseCode(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $transport    = $this->connectWithServerFrames($this->serverFrame("\x81", 'hello'), $responseFile);
+
+        try {
+            $transport->read(5);
+            $this->fail('Expected text frames to be rejected.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $this->assertFalse($transport->isConnected());
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertNotEmpty($frames);
+        $this->assertSame(0x8, $frames[0]['opcode']);
+        $this->assertSame(1003, unpack('n', $frames[0]['payload'])[1]);
+    }
+
+    public function testUnexpectedContinuationFailsWithProtocolCloseCode(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $transport    = $this->connectWithServerFrames($this->serverFrame("\x80", 'bad'), $responseFile);
+
+        try {
+            $transport->read(3);
+            $this->fail('Expected an unexpected continuation to fail.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $this->assertFalse($transport->isConnected());
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertSame(0x8, $frames[0]['opcode']);
+        $this->assertSame(1002, unpack('n', $frames[0]['payload'])[1]);
+    }
+
+    public function testNewDataFrameDuringFragmentationFails(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $input        = $this->serverFrame("\x02", 'a', false) . $this->serverFrame("\x82", 'b');
+        $transport    = $this->connectWithServerFrames($input, $responseFile);
+
+        try {
+            $transport->read(2);
+            $this->fail('Expected a nested data frame to fail.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertSame(1002, unpack('n', $frames[0]['payload'])[1]);
+    }
+
+    public function testMalformedFrameClosesConnection(): void
+    {
+        $transport = $this->connectWithServerFrames("\x82\x81\x00\x00\x00\x00a");
+
+        try {
+            $transport->read(1);
+            $this->fail('Expected a masked server frame to fail.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $this->assertFalse($transport->isConnected());
+    }
+
+    public function testCloseFrameAnswersAndThrows(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $transport    = $this->connectWithServerFrames($this->serverFrame("\x88", pack('n', 1000)), $responseFile);
+
+        try {
+            $transport->read(1);
+            $this->fail('Expected a close frame to end the connection.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $this->assertFalse($transport->isConnected());
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertNotEmpty($frames);
+        $this->assertSame(0x8, $frames[0]['opcode']);
+        $this->assertSame(pack('n', 1000), $frames[0]['payload']);
+    }
+
+    public function testBlockingReadTimesOutOnPartialFrame(): void
+    {
+        $transport = $this->connectWithServerFrames("\x82\x05he");
+
+        $this->expectException(DataTransferException::class);
+        $this->expectExceptionCode(DataTransferException::EXCEPTION_RX_DATA);
+
+        try {
+            $transport->read(5, false, 0.2);
+        } finally {
+            $transport->close();
+        }
+    }
+
+    public function testWaitForReadableIgnoresPartialBufferedFrame(): void
+    {
+        $transport = $this->connectWithServerFrames("\x82\x05he");
+        $this->assertSame('', $transport->read(5, true));
+
+        $started = microtime(true);
+        $this->assertFalse($transport->waitForReadable(50_000));
+        $this->assertGreaterThanOrEqual(0.03, microtime(true) - $started);
+
+        $transport->close();
+    }
+
+    private function connectWithServerFrames(string $rawFrames, ?string $responseFile = null): WebSocketTransport
+    {
+        $requestFile = $this->temporaryFile();
+        $inputFile   = $this->temporaryFile();
+        file_put_contents($inputFile, $rawFrames);
+
+        $args = [$requestFile, $inputFile, $responseFile ?? $this->temporaryFile()];
+        $command = array_merge([PHP_BINARY, __DIR__ . '/Fixtures/web_socket_peer.php', 'send-frames'], $args);
+        $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($process);
+        $this->processes[] = $process;
+
+        $portLine = fgets($pipes[1]);
+        $this->assertIsString($portLine);
+        $port = (int) trim($portLine);
+
+        $transport = new WebSocketTransport(
+            webSocketHost: '127.0.0.1',
+            webSocketPort: $port,
+            logger: new NullLogger(),
+            clock: new SystemClock(),
+            path: '/mqtt',
+        );
+        $transport->connect(new ConnectionSettings());
+
+        return $transport;
+    }
+
+    private function serverFrame(string $firstByte, string $payload, ?bool $final = null): string
+    {
+        $first = ord($firstByte);
+        if ($final !== null) {
+            $first = $final ? ($first | 0x80) : ($first & 0x7F);
+        }
+
+        $length = strlen($payload);
+        if ($length < 126) {
+            $header = chr($first) . chr($length);
+        } elseif ($length <= 65535) {
+            $header = chr($first) . "\x7e" . pack('n', $length);
+        } else {
+            $header = chr($first) . "\x7f" . pack('J', $length);
+        }
+
+        return $header . $payload;
+    }
+
+    /**
+     * @return array<int, array{fin: bool, opcode: int, masked: bool, payload: string}>
+     */
+    private function parseClientFrames(string $raw): array
+    {
+        $frames = [];
+        $offset = 0;
+
+        while ($offset + 2 <= strlen($raw)) {
+            $first  = ord($raw[$offset]);
+            $second = ord($raw[$offset + 1]);
+            $masked = ($second & 0x80) !== 0;
+            $length = $second & 0x7F;
+            $pos    = $offset + 2;
+
+            if ($length === 126) {
+                $length = unpack('n', substr($raw, $pos, 2))[1];
+                $pos   += 2;
+            } elseif ($length === 127) {
+                $length = unpack('J', substr($raw, $pos, 8))[1];
+                $pos   += 8;
+            }
+
+            $mask = $masked ? substr($raw, $pos, 4) : '';
+            if ($masked) {
+                $pos += 4;
+            }
+
+            $payload = substr($raw, $pos, $length);
+            if ($masked && $mask !== '') {
+                $payload = $payload ^ substr(str_repeat($mask, intdiv($length, 4) + 1), 0, $length);
+            }
+
+            $frames[] = [
+                'fin' => ($first & 0x80) !== 0,
+                'opcode' => $first & 0x0F,
+                'masked' => $masked,
+                'payload' => $payload,
+            ];
+            $offset = $pos + $length;
+        }
+
+        return $frames;
+    }
+
+    private function waitForFileContents(string $file): string
+    {
+        $deadline = microtime(true) + 2.0;
+        do {
+            $contents = (string) file_get_contents($file);
+            if ($contents !== '') {
+                return $contents;
+            }
+            usleep(10_000);
+        } while (microtime(true) < $deadline);
+
+        $this->fail(sprintf('The peer did not write a result to %s in time.', $file));
+    }
+
+    private function temporaryFile(): string
+    {
+        $file = tempnam(sys_get_temp_dir(), 'php-mqtt-ws-');
+        $this->assertIsString($file);
+        $this->temporaryFiles[] = $file;
+
+        return $file;
+    }
+}

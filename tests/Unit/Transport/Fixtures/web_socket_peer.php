@@ -117,7 +117,7 @@ if ($mode === 'text-frame') {
 if ($mode === 'capture-frame') {
     $frame   = readClientFrame($client);
     $payload = unmaskPayload($frame['payload'], $frame['mask']);
-    file_put_contents($outputFile, json_encode([
+    file_put_contents($outputFile ?? $inputFile, json_encode([
         'fin' => $frame['fin'],
         'opcode' => $frame['opcode'],
         'masked' => $frame['masked'],
@@ -134,7 +134,7 @@ if ($mode === 'send-frames') {
 
     stream_set_blocking($client, false);
     $response  = '';
-    $deadline  = microtime(true) + 3.0;
+    $deadline  = microtime(true) + 2.0;
     while (microtime(true) < $deadline && !feof($client)) {
         $chunk = fread($client, 8192);
         if ($chunk === '' || $chunk === false) {
