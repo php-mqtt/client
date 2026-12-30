@@ -110,6 +110,14 @@ if ($mode === 'uppercase-subprotocol') {
     exit(0);
 }
 
+if ($mode === 'extension') {
+    fwrite($client, RESPONSE_101
+        . ACCEPT_HEADER . $accept . "\r\nSec-WebSocket-Protocol: mqtt\r\n"
+        . "Sec-WebSocket-Extensions: permessage-deflate" . HEADER_END);
+    fclose($client);
+    exit(0);
+}
+
 if ($mode === 'http-error') {
     fwrite($client, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0" . HEADER_END);
     fclose($client);

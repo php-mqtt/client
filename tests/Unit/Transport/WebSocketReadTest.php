@@ -278,6 +278,43 @@ class WebSocketReadTest extends TestCase
         $this->assertSame(pack('n', 1000), $frames[0]['payload']);
     }
 
+    public function testBlockingReadReturnsPartialPayloadBeforeCoalescedClose(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $input        = $this->serverFrame("\x82", 'abc') . $this->serverFrame("\x88", pack('n', 1000));
+        $transport    = $this->connectWithServerFrames($input, $responseFile);
+
+        $this->assertSame('abc', $transport->read(4));
+
+        try {
+            $transport->read(1);
+            $this->fail('Expected the next read to surface the deferred close frame.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+    }
+
+    public function testBlockingReadReturnsPartialPayloadBeforeCoalescedMalformedFrame(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $input        = $this->serverFrame("\x82", 'abc') . "\x82\x81\x00\x00\x00\x00a";
+        $transport    = $this->connectWithServerFrames($input, $responseFile);
+
+        $this->assertSame('abc', $transport->read(4));
+
+        try {
+            $transport->read(1);
+            $this->fail('Expected the next read to surface the protocol error.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertNotEmpty($frames);
+        $this->assertSame(0x8, $frames[0]['opcode']);
+        $this->assertSame(1002, unpack('n', $frames[0]['payload'])[1]);
+    }
+
     public function testCloseFrameAnswersAndThrows(): void
     {
         $responseFile = $this->temporaryFile();

@@ -35,11 +35,12 @@ final class WebSocketTransport extends StreamTransport
      */
     private array $headers;
 
-    private string $rawBuffer         = '';
-    private string $payloadBuffer     = '';
-    private ?int $fragmentedOpcode    = null;
-    private string $fragmentedPayload = '';
-    private bool $closeSent           = false;
+    private string $rawBuffer                      = '';
+    private string $payloadBuffer                  = '';
+    private ?int $fragmentedOpcode                 = null;
+    private string $fragmentedPayload              = '';
+    private bool $closeSent                        = false;
+    private ?DataTransferException $pendingFailure = null;
     private LoggerInterface $webSocketLogger;
     private Clock $webSocketClock;
     private WebSocketFrameCodec $codec;
@@ -179,6 +180,10 @@ final class WebSocketTransport extends StreamTransport
             $this->failHandshake('the broker did not select the mqtt WebSocket subprotocol');
         }
 
+        if (isset($headers['sec-websocket-extensions'])) {
+            $this->failHandshake('the broker selected an extension that was not offered');
+        }
+
         $this->webSocketLogger->debug('WebSocket handshake completed successfully.');
     }
 
@@ -245,6 +250,14 @@ final class WebSocketTransport extends StreamTransport
             return '';
         }
 
+        if ($this->pendingFailure !== null) {
+            $failure = $this->pendingFailure;
+            $this->resetWebSocketState();
+            parent::close();
+
+            throw $failure;
+        }
+
         if ($withoutBlocking) {
             $this->processBufferedFrames();
 
@@ -266,7 +279,17 @@ final class WebSocketTransport extends StreamTransport
         $deadline      = $this->webSocketClock->monotonicNanoseconds() + (int) max(0.0, $socketTimeout * 1_000_000_000);
 
         while (strlen($result) < $limit) {
-            $this->processBufferedFrames();
+            try {
+                $this->processBufferedFrames();
+            } catch (DataTransferException $exception) {
+                if ($result !== '') {
+                    $this->pendingFailure = $exception;
+
+                    return $result;
+                }
+
+                throw $exception;
+            }
 
             if ($this->payloadBuffer !== '') {
                 $result .= $this->takePayload($limit - strlen($result));
@@ -319,6 +342,10 @@ final class WebSocketTransport extends StreamTransport
     public function waitForReadable(int $microseconds): ?bool
     {
         if ($this->payloadBuffer !== '') {
+            return true;
+        }
+
+        if ($this->pendingFailure !== null) {
             return true;
         }
 
@@ -544,6 +571,7 @@ final class WebSocketTransport extends StreamTransport
         $this->fragmentedOpcode  = null;
         $this->fragmentedPayload = '';
         $this->closeSent         = false;
+        $this->pendingFailure    = null;
     }
 
     /**
