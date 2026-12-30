@@ -6,6 +6,7 @@ namespace Tests\Unit\Transport;
 
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Transport\WebSocketFrameCodec;
+use PhpMqtt\Client\Transport\WebSocketProtocolException;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -170,6 +171,59 @@ class WebSocketFrameCodecTest extends TestCase
         $this->expectExceptionCode(DataTransferException::EXCEPTION_RX_DATA);
 
         $this->codec->decode("\x82\x7f\x00\x00\x00\x00\x01\x00\x00\x01");
+    }
+
+    /**
+     * @dataProvider nonMinimalLengthFrameProvider
+     */
+    public function testRejectsNonMinimalPayloadLengthEncodings(string $frame): void
+    {
+        $this->expectException(WebSocketProtocolException::class);
+        $this->expectExceptionCode(DataTransferException::EXCEPTION_RX_DATA);
+        $this->expectExceptionMessage('Non-minimal');
+
+        $this->codec->decode($frame, $consumed);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function nonMinimalLengthFrameProvider(): array
+    {
+        return [
+            'sixteen bit encoding for five bytes' => ["\x82\x7e\x00\x05Hello"],
+            'sixty-four bit encoding for one byte' => ["\x82\x7f\x00\x00\x00\x00\x00\x00\x00\x01a"],
+        ];
+    }
+
+    /**
+     * @dataProvider invalidClosePayloadProvider
+     */
+    public function testRejectsInvalidClosePayloads(string $payload, int $expectedCloseCode): void
+    {
+        $frame = "\x88" . chr(strlen($payload)) . $payload;
+
+        try {
+            $this->codec->decode($frame, $consumed);
+            $this->fail('Expected invalid close payload to be rejected.');
+        } catch (WebSocketProtocolException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+            $this->assertSame($expectedCloseCode, $exception->getWebSocketCloseCode());
+        }
+    }
+
+    /**
+     * @return array<string, array{string, int}>
+     */
+    public function invalidClosePayloadProvider(): array
+    {
+        return [
+            'one byte status' => ["\x03", 1002],
+            'reserved status 1005' => [pack('n', 1005), 1002],
+            'reserved status 1004' => [pack('n', 1004), 1002],
+            'invalid status 999' => [pack('n', 999), 1002],
+            'invalid UTF-8 reason' => [pack('n', 1000) . "\xc3\x28", 1007],
+        ];
     }
 
     public function testControlFrameEncodingRejectsInvalidOpcodes(): void

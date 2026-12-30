@@ -134,9 +134,17 @@ if ($mode === 'capture-frame') {
     exit(0);
 }
 
-if ($mode === 'send-frames') {
+if ($mode === 'send-frames' || $mode === 'send-frames-split') {
     if ($inputFile !== null) {
-        fwrite($client, file_get_contents($inputFile));
+        $data = file_get_contents($inputFile);
+        if ($mode === 'send-frames-split' && $data !== '') {
+            $splitAt = intdiv(strlen($data), 2);
+            fwrite($client, substr($data, 0, $splitAt));
+            usleep(20_000);
+            fwrite($client, substr($data, $splitAt));
+        } else {
+            fwrite($client, $data);
+        }
     }
 
     stream_set_blocking($client, false);

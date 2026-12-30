@@ -119,6 +119,10 @@ final class WebSocketFrameCodec
 
             $length = unpack('n', substr($buffer, 2, 2))[1];
             $offset = 4;
+
+            if ($length < 126) {
+                throw $this->protocolError('Non-minimal WebSocket frame payload length encoding.');
+            }
         } elseif ($length === 127) {
             if ($bufferLength < 10) {
                 return null;
@@ -131,6 +135,10 @@ final class WebSocketFrameCodec
             }
 
             $offset = 10;
+
+            if ($length <= 65535) {
+                throw $this->protocolError('Non-minimal WebSocket frame payload length encoding.');
+            }
         }
 
         if (in_array($opcode, [self::OPCODE_CLOSE, self::OPCODE_PING, self::OPCODE_PONG], true) && (!$final || $length > 125)) {
@@ -138,11 +146,17 @@ final class WebSocketFrameCodec
         }
 
         if ($length > self::MAX_PAYLOAD_BYTES) {
-            throw $this->protocolError('The WebSocket frame payload exceeds the maximum supported size.');
+            throw $this->protocolError('The WebSocket frame payload exceeds the maximum supported size.', 1009);
         }
 
         if ($bufferLength < $offset + $length) {
             return null;
+        }
+
+        $payload = substr($buffer, $offset, $length);
+
+        if ($opcode === self::OPCODE_CLOSE) {
+            $this->validateClosePayload($payload);
         }
 
         $consumed = $offset + $length;
@@ -150,7 +164,7 @@ final class WebSocketFrameCodec
         return [
             'fin' => $final,
             'opcode' => $opcode,
-            'payload' => substr($buffer, $offset, $length),
+            'payload' => $payload,
         ];
     }
 
@@ -184,12 +198,40 @@ final class WebSocketFrameCodec
     }
 
     /**
-     * Creates a protocol-level receive error.
+     * Validates a received close frame payload according to RFC 6455.
      */
-    private function protocolError(string $message): DataTransferException
+    private function validateClosePayload(string $payload): void
     {
-        return new DataTransferException(
-            code: DataTransferException::EXCEPTION_RX_DATA,
+        $length = strlen($payload);
+
+        if ($length === 0) {
+            return;
+        }
+
+        if ($length === 1) {
+            throw $this->protocolError('A WebSocket close frame cannot contain a one-byte status code.');
+        }
+
+        $statusCode = unpack('n', substr($payload, 0, 2))[1];
+        $validCodes = [1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014];
+
+        if ((!in_array($statusCode, $validCodes, true) && ($statusCode < 3000 || $statusCode > 4999))) {
+            throw $this->protocolError('The WebSocket close frame contains an invalid status code.');
+        }
+
+        $reason = substr($payload, 2);
+        if ($reason !== '' && preg_match('//u', $reason) !== 1) {
+            throw $this->protocolError('The WebSocket close frame reason is not valid UTF-8.', 1007);
+        }
+    }
+
+    /**
+     * Creates a protocol-level receive error with its WebSocket close code.
+     */
+    private function protocolError(string $message, int $closeCode = 1002): WebSocketProtocolException
+    {
+        return new WebSocketProtocolException(
+            webSocketCloseCode: $closeCode,
             error: $message
         );
     }

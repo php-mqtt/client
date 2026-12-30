@@ -69,7 +69,9 @@ class WebSocketReadTest extends TestCase
         $coalesced->close();
 
         $split = $this->connectWithServerFrames(
-            $this->serverFrame("\x82", 'abc') . $this->serverFrame("\x82", 'def')
+            $this->serverFrame("\x82", 'abc') . $this->serverFrame("\x82", 'def'),
+            null,
+            true
         );
         $this->assertSame('abcdef', $split->read(6));
         $split->close();
@@ -157,9 +159,27 @@ class WebSocketReadTest extends TestCase
         $this->assertSame(1002, unpack('n', $frames[0]['payload'])[1]);
     }
 
-    public function testMalformedFrameClosesConnection(): void
+    public function testTextFrameDuringFragmentationFailsWithProtocolCloseCode(): void
     {
-        $transport = $this->connectWithServerFrames("\x82\x81\x00\x00\x00\x00a");
+        $responseFile = $this->temporaryFile();
+        $input        = $this->serverFrame("\x02", 'a', false) . $this->serverFrame("\x81", 'text');
+        $transport    = $this->connectWithServerFrames($input, $responseFile);
+
+        try {
+            $transport->read(2);
+            $this->fail('Expected text during fragmentation to fail as a protocol error.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertSame(1002, unpack('n', $frames[0]['payload'])[1]);
+    }
+
+    public function testMalformedFrameSendsProtocolCloseAndClosesConnection(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $transport    = $this->connectWithServerFrames("\x82\x81\x00\x00\x00\x00a", $responseFile);
 
         try {
             $transport->read(1);
@@ -169,6 +189,51 @@ class WebSocketReadTest extends TestCase
         }
 
         $this->assertFalse($transport->isConnected());
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertNotEmpty($frames);
+        $this->assertSame(0x8, $frames[0]['opcode']);
+        $this->assertSame(1002, unpack('n', $frames[0]['payload'])[1]);
+    }
+
+    public function testWaitForReadableSurfacesMalformedBufferedFrameWithProtocolClose(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $transport    = $this->connectWithServerFrames('', $responseFile);
+
+        $rawBuffer = new \ReflectionProperty(WebSocketTransport::class, 'rawBuffer');
+        $rawBuffer->setValue($transport, "\x82\x81\x00\x00\x00\x00a");
+
+        try {
+            $transport->waitForReadable(1_000);
+            $this->fail('Expected malformed buffered frame to fail.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $this->assertFalse($transport->isConnected());
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertNotEmpty($frames);
+        $this->assertSame(0x8, $frames[0]['opcode']);
+        $this->assertSame(1002, unpack('n', $frames[0]['payload'])[1]);
+    }
+
+    public function testOversizeFrameUsesMessageTooBigCloseCode(): void
+    {
+        $responseFile = $this->temporaryFile();
+        $transport    = $this->connectWithServerFrames(
+            "\x82\x7f" . pack('J', 16 * 1024 * 1024 + 1),
+            $responseFile
+        );
+
+        try {
+            $transport->read(1);
+            $this->fail('Expected oversize frame to fail.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+        }
+
+        $frames = $this->parseClientFrames($this->waitForFileContents($responseFile));
+        $this->assertSame(1009, unpack('n', $frames[0]['payload'])[1]);
     }
 
     public function testCloseFrameAnswersAndThrows(): void
@@ -216,14 +281,14 @@ class WebSocketReadTest extends TestCase
         $transport->close();
     }
 
-    private function connectWithServerFrames(string $rawFrames, ?string $responseFile = null): WebSocketTransport
+    private function connectWithServerFrames(string $rawFrames, ?string $responseFile = null, bool $split = false): WebSocketTransport
     {
         $requestFile = $this->temporaryFile();
         $inputFile   = $this->temporaryFile();
         file_put_contents($inputFile, $rawFrames);
 
         $args = [$requestFile, $inputFile, $responseFile ?? $this->temporaryFile()];
-        $command = array_merge([PHP_BINARY, __DIR__ . '/Fixtures/web_socket_peer.php', 'send-frames'], $args);
+        $command = array_merge([PHP_BINARY, __DIR__ . '/Fixtures/web_socket_peer.php', $split ? 'send-frames-split' : 'send-frames'], $args);
         $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         $this->assertIsResource($process);
         $this->processes[] = $process;

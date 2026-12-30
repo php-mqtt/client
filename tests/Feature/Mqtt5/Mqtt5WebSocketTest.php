@@ -60,11 +60,56 @@ class Mqtt5WebSocketTest extends TestCase
         $subscriber->disconnect();
     }
 
-    private function createClient(string $prefix): Mqtt5Client
+    public function testConnectsPublishesAndSubscribesOverSecureWebSocket(): void
     {
+        if ($this->mqttBrokerWebSocketTlsPort <= 0) {
+            $this->markTestSkipped('Secure WebSocket broker port is not configured.');
+        }
+
+        if ($this->skipTlsTests) {
+            $this->markTestSkipped('TLS tests are disabled.');
+        }
+
+        $topic      = $this->uniqueTopic('mqtt5-websocket-tls');
+        $payload    = 'hello mqtt5 secure websocket';
+        $subscriber = $this->createClient('subscriber-wss', $this->mqttBrokerWebSocketTlsPort);
+        $publisher  = $this->createClient('publisher-wss', $this->mqttBrokerWebSocketTlsPort);
+
+        $settings = (new ConnectionSettings())
+            ->setUseTls(true)
+            ->setTlsSelfSignedAllowed(false)
+            ->setTlsVerifyPeer(true)
+            ->setTlsVerifyPeerName(true)
+            ->setTlsCertificateAuthorityFile($this->tlsCertificateDirectory . '/ca.crt')
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true));
+
+        $subscriber->connect($settings);
+        $this->assertTrue($subscriber->isConnected());
+        $subscriber->subscribe(
+            $topic,
+            function (string $receivedTopic, string $message) use ($subscriber, $topic, $payload): void {
+                $this->assertSame($topic, $receivedTopic);
+                $this->assertSame($payload, $message);
+                $subscriber->interrupt();
+            },
+            1
+        );
+
+        $publisher->connect($settings);
+        $publisher->publish($topic, $payload, 1);
+        $publisher->loop(true, true);
+        $subscriber->loop(true, true);
+
+        $publisher->disconnect();
+        $subscriber->disconnect();
+    }
+
+    private function createClient(string $prefix, ?int $port = null): Mqtt5Client
+    {
+        $port      = $port ?? $this->mqttBrokerWebSocketPort;
         $transport = new WebSocketTransport(
             webSocketHost: $this->mqttBrokerHost,
-            webSocketPort: $this->mqttBrokerWebSocketPort,
+            webSocketPort: $port,
             logger: new NullLogger(),
             clock: new SystemClock(),
             path: '/mqtt',
@@ -72,7 +117,7 @@ class Mqtt5WebSocketTest extends TestCase
 
         return new Mqtt5Client(
             host: $this->mqttBrokerHost,
-            port: $this->mqttBrokerWebSocketPort,
+            port: $port,
             clientId: $this->uniqueClientId($prefix),
             transport: $transport,
         );

@@ -324,7 +324,14 @@ final class WebSocketTransport extends StreamTransport
 
         if ($this->rawBuffer !== '') {
             $consumed = null;
-            if ($this->codec->decode($this->rawBuffer, $consumed) !== null) {
+
+            try {
+                $frame = $this->codec->decode($this->rawBuffer, $consumed);
+            } catch (DataTransferException $exception) {
+                $this->handleCodecFailure($exception);
+            }
+
+            if ($frame !== null) {
                 return true;
             }
         }
@@ -364,9 +371,7 @@ final class WebSocketTransport extends StreamTransport
             try {
                 $frame = $this->codec->decode($this->rawBuffer, $consumed);
             } catch (DataTransferException $exception) {
-                $this->close();
-
-                throw $exception;
+                $this->handleCodecFailure($exception);
             }
 
             if ($frame === null) {
@@ -409,6 +414,10 @@ final class WebSocketTransport extends StreamTransport
         }
 
         if ($opcode === WebSocketFrameCodec::OPCODE_TEXT) {
+            if ($this->fragmentedOpcode !== null) {
+                $this->failProtocol('A new data frame was received during a fragmented WebSocket message.', 1002);
+            }
+
             $this->failProtocol('Text WebSocket frames are not supported for MQTT.', 1003);
         }
 
@@ -489,6 +498,22 @@ final class WebSocketTransport extends StreamTransport
             code: DataTransferException::EXCEPTION_RX_DATA,
             error: $message
         );
+    }
+
+    /**
+     * Handles a codec failure by sending the appropriate close frame and closing.
+     */
+    private function handleCodecFailure(DataTransferException $exception): never
+    {
+        $closeCode = $exception instanceof WebSocketProtocolException
+            ? $exception->getWebSocketCloseCode()
+            : 1002;
+
+        $this->sendCloseBestEffort(pack('n', $closeCode));
+        $this->resetWebSocketState();
+        parent::close();
+
+        throw $exception;
     }
 
     /**
