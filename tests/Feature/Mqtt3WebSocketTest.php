@@ -12,11 +12,11 @@ use Psr\Log\NullLogger;
 use Tests\TestCase;
 
 /**
- * Integration tests for MQTT over WebSocket and secure WebSocket.
+ * MQTT 3 integration tests over WebSocket and secure WebSocket.
  *
  * @package Tests\Feature
  */
-class WebSocketTransportTest extends TestCase
+class Mqtt3WebSocketTest extends TestCase
 {
     public function testPublishesAndSubscribesQos1OverWebSocket(): void
     {
