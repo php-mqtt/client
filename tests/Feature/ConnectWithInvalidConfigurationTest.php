@@ -7,11 +7,13 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\ProtocolNotSupportedException;
 use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\TlsSettings;
 use Tests\TestCase;
 
 /**
@@ -141,46 +143,66 @@ class ConnectWithInvalidConfigurationTest extends TestCase
 
     public function test_tls_certificate_authority_file_cannot_be_invalid_file_path(): void
     {
-        $connectionSettings = (new ConnectionSettings)->setTlsCertificateAuthorityFile(__DIR__.'/not_existing_file');
+        $endpoint = Endpoint::createTls(
+            $this->mqttBrokerHost,
+            $this->mqttBrokerTlsPort,
+            new TlsSettings(certificateAuthorityFile: __DIR__ . '/not_existing_file')
+        );
 
-        $this->connectAndExpectConfigurationExceptionUsingSettings($connectionSettings);
+        $this->connectAndExpectConfigurationExceptionUsingEndpoint($endpoint);
     }
 
     public function test_tls_certificate_authority_path_cannot_be_invalid_directory_path(): void
     {
-        $connectionSettings = (new ConnectionSettings)->setTlsCertificateAuthorityPath(__DIR__.'/not_existing_directory');
+        $endpoint = Endpoint::createTls(
+            $this->mqttBrokerHost,
+            $this->mqttBrokerTlsPort,
+            new TlsSettings(certificateAuthorityPath: __DIR__ . '/not_existing_directory')
+        );
 
-        $this->connectAndExpectConfigurationExceptionUsingSettings($connectionSettings);
+        $this->connectAndExpectConfigurationExceptionUsingEndpoint($endpoint);
     }
 
     public function test_tls_client_certificate_file_cannot_be_invalid_file_path(): void
     {
-        $connectionSettings = (new ConnectionSettings)->setTlsClientCertificateFile(__DIR__.'/not_existing_file');
+        $endpoint = Endpoint::createTls(
+            $this->mqttBrokerHost,
+            $this->mqttBrokerTlsPort,
+            new TlsSettings(clientCertificateFile: __DIR__ . '/not_existing_file')
+        );
 
-        $this->connectAndExpectConfigurationExceptionUsingSettings($connectionSettings);
+        $this->connectAndExpectConfigurationExceptionUsingEndpoint($endpoint);
     }
 
     public function test_tls_client_certificate_key_file_cannot_be_invalid_file_path(): void
     {
-        $connectionSettings = (new ConnectionSettings)->setTlsClientCertificateKeyFile(__DIR__.'/not_existing_file');
+        $endpoint = Endpoint::createTls(
+            $this->mqttBrokerHost,
+            $this->mqttBrokerTlsPort,
+            new TlsSettings(
+                clientCertificateFile: __DIR__ . '/../resources/invalid-test-certificate.crt',
+                clientCertificateKeyFile: __DIR__ . '/not_existing_file',
+            )
+        );
 
-        $this->connectAndExpectConfigurationExceptionUsingSettings($connectionSettings);
+        $this->connectAndExpectConfigurationExceptionUsingEndpoint($endpoint);
     }
 
-    public function test_tls_client_certificate_file_must_be_set_if_client_certificate_key_file_is_set(): void
+    public function test_tls_client_certificate_key_file_requires_client_certificate_file(): void
     {
-        $connectionSettings = (new ConnectionSettings)->setTlsClientCertificateKeyFile(__DIR__.'/../resources/invalid-test-certificate.key');
+        $this->expectException(\InvalidArgumentException::class);
 
-        $this->connectAndExpectConfigurationExceptionUsingSettings($connectionSettings);
+        new TlsSettings(clientCertificateKeyFile: __DIR__ . '/../resources/invalid-test-certificate.key');
     }
 
-    public function test_tls_client_certificate_key_file_must_be_set_if_client_certificate_key_passphrase_is_set(): void
+    public function test_tls_client_certificate_key_passphrase_requires_key_file(): void
     {
-        $connectionSettings = (new ConnectionSettings)
-            ->setTlsClientCertificateFile(__DIR__.'/../resources/invalid-test-certificate.crt')
-            ->setTlsClientCertificateKeyPassphrase('some');
+        $this->expectException(\InvalidArgumentException::class);
 
-        $this->connectAndExpectConfigurationExceptionUsingSettings($connectionSettings);
+        new TlsSettings(
+            clientCertificateFile: __DIR__ . '/../resources/invalid-test-certificate.crt',
+            clientCertificateKeyPassphrase: 'some',
+        );
     }
 
     /**
@@ -192,9 +214,27 @@ class ConnectWithInvalidConfigurationTest extends TestCase
      */
     private function connectAndExpectConfigurationExceptionUsingSettings(ConnectionSettings $connectionSettings): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, 'test-invalid-connection-settings');
+        $client = new Mqtt3Client(
+            Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort),
+            'test-invalid-connection-settings'
+        );
 
         $this->expectException(ConfigurationInvalidException::class);
         $client->connect($connectionSettings);
+    }
+
+    /**
+     * Performs the actual connection test using the given endpoint. Expects the endpoint configuration to be invalid.
+     *
+     * @throws ConfigurationInvalidException
+     * @throws ConnectingToBrokerFailedException
+     * @throws ProtocolNotSupportedException
+     */
+    private function connectAndExpectConfigurationExceptionUsingEndpoint(Endpoint $endpoint): void
+    {
+        $client = new Mqtt3Client($endpoint, 'test-invalid-connection-settings');
+
+        $this->expectException(ConfigurationInvalidException::class);
+        $client->connect();
     }
 }

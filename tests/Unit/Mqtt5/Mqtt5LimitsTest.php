@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
@@ -972,8 +973,7 @@ class Mqtt5LimitsTest extends TestCase
     ): Mqtt5Client
     {
         return new Mqtt5Client(
-            'localhost',
-            1883,
+            Endpoint::createTcp('localhost', 1883),
             'limits-client',
             repository: $repository ?? new MemoryRepository(),
             transport: new FakePeerTransport($peer),

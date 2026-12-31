@@ -12,6 +12,7 @@ use PhpMqtt\Client\Contracts\MqttClient;
 use PhpMqtt\Client\Contracts\MessageProcessor;
 use PhpMqtt\Client\Contracts\Repository;
 use PhpMqtt\Client\Contracts\Transport;
+use PhpMqtt\Client\Contracts\TransportFactory;
 use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
@@ -26,10 +27,8 @@ use PhpMqtt\Client\MessageProcessors\Mqtt31MessageProcessor;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\Runtime\SystemClock;
-use PhpMqtt\Client\Transport\StreamTransport;
-use PhpMqtt\Client\Transport\WebSocketTransport;
+use PhpMqtt\Client\Transport\DefaultTransportFactory;
 use Psr\Log\LoggerInterface;
-use Psr\Log\NullLogger;
 
 /**
  * An MQTT client implementing protocol versions 3.1 and 3.1.1.
@@ -45,6 +44,7 @@ class Mqtt3Client implements MqttClient
     use OffersHooks;
     use ValidatesConfiguration;
 
+    private Endpoint $endpoint;
     private string $clientId;
     private MessageProcessor $messageProcessor;
     private Repository $repository;
@@ -66,25 +66,31 @@ class Mqtt3Client implements MqttClient
      *   - If no repository is given, an in-memory repository is created for you. Once you terminate
      *     your script, all stored data (like resend queues) is lost.
      *   - If no logger is given, log messages are dropped. Any PSR-3 logger will work.
-     *   - A custom transport and clock can be injected for deterministic tests.
+     *   - A custom transport factory, transport and clock can be injected for deterministic tests.
+     *     Passing both a transport factory and a transport is rejected.
      */
     public function __construct(
-        private string $host,
-        private int $port = 1883,
+        Endpoint $endpoint,
         ?string $clientId = null,
         Mqtt3ProtocolVersion $protocol = Mqtt3ProtocolVersion::MQTT_3_1,
         ?Repository $repository = null,
         ?LoggerInterface $logger = null,
+        ?TransportFactory $transportFactory = null,
         ?Transport $transport = null,
         ?Clock $clock = null,
     )
     {
+        $this->endpoint   = $endpoint;
         $this->clientId   = $clientId ?? $this->generateRandomClientId();
         $this->repository = $repository ?? new MemoryRepository();
-        $this->logger     = new Logger($this->host, $this->port, $this->clientId, $logger);
+        $this->logger     = new Logger($endpoint->getHost(), $endpoint->getPort(), $this->clientId, $logger);
 
-        $clock     = $clock ?? new SystemClock();
-        $transport = $transport ?? new StreamTransport($this->host, $this->port, $this->logger, $clock);
+        if ($transport !== null && $transportFactory !== null) {
+            throw new \InvalidArgumentException('Cannot pass both a transport factory and a transport.');
+        }
+
+        $clock       = $clock ?? new SystemClock();
+        $transport ??= ($transportFactory ?? new DefaultTransportFactory())->create($endpoint, $this->logger, $clock);
 
         $this->runtime = new ClientRuntime($transport, $clock, $this->logger);
         $this->runtime->setReconnectHandler(function (bool $isAutoReconnect): void {
@@ -95,49 +101,6 @@ class Mqtt3Client implements MqttClient
             Mqtt3ProtocolVersion::MQTT_3_1_1 => new Mqtt311MessageProcessor($this->clientId, $this->logger),
             Mqtt3ProtocolVersion::MQTT_3_1 => new Mqtt31MessageProcessor($this->clientId, $this->logger),
         };
-    }
-
-    /**
-     * Constructs a new MQTT 3 client using a WebSocket transport for the given endpoint.
-     *
-     * The host and port are configured on both the client and its WebSocket transport
-     * exactly once, avoiding duplicated endpoint arguments at call sites.
-     *
-     * @param array<string, string> $headers Additional HTTP headers for the Upgrade request.
-     */
-    public static function createWithWebSockets(
-        string $host,
-        int $port,
-        ?string $clientId = null,
-        Mqtt3ProtocolVersion $protocol = Mqtt3ProtocolVersion::MQTT_3_1,
-        ?Repository $repository = null,
-        ?LoggerInterface $logger = null,
-        ?Clock $clock = null,
-        string $path = '/',
-        array $headers = [],
-    ): self
-    {
-        $clock ??= new SystemClock();
-
-        $transport = new WebSocketTransport(
-            host: $host,
-            port: $port,
-            logger: $logger ?? new NullLogger(),
-            clock: $clock,
-            path: $path,
-            headers: $headers,
-        );
-
-        return new self(
-            host: $host,
-            port: $port,
-            clientId: $clientId,
-            protocol: $protocol,
-            repository: $repository,
-            logger: $logger,
-            transport: $transport,
-            clock: $clock,
-        );
     }
 
     /**
@@ -161,6 +124,7 @@ class Mqtt3Client implements MqttClient
 
         $settings = $settings ?? new ConnectionSettings();
 
+        $this->ensureEndpointIsValid($this->endpoint);
         $this->ensureConnectionSettingsAreValid($settings);
 
         if ($settings->getMqtt5Options() !== null) {
@@ -313,7 +277,7 @@ class Mqtt3Client implements MqttClient
      */
     public function getHost(): string
     {
-        return $this->host;
+        return $this->endpoint->getHost();
     }
 
     /**
@@ -321,7 +285,15 @@ class Mqtt3Client implements MqttClient
      */
     public function getPort(): int
     {
-        return $this->port;
+        return $this->endpoint->getPort();
+    }
+
+    /**
+     * Returns the endpoint used by this client.
+     */
+    public function getEndpoint(): Endpoint
+    {
+        return $this->endpoint;
     }
 
     /**

@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\ProxySettings;
+use PhpMqtt\Client\TlsSettings;
 use Tests\TestCase;
 
 /**
@@ -59,12 +61,15 @@ class ProxyTransportTest extends TestCase
         }
 
         $client = new Mqtt3Client(
-            $this->mqttBrokerHost,
-            $this->mqttBrokerTlsPort,
+            Endpoint::createTls(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerTlsPort,
+                new TlsSettings(certificateAuthorityFile: $this->tlsCertificateDirectory . '/ca.crt'),
+            ),
             $this->uniqueClientId('proxy-tls')
         );
 
-        $client->connect($this->connectionSettings(withTls: true), true);
+        $client->connect($this->connectionSettings(), true);
         $this->assertTrue($client->isConnected());
         $client->publish($this->uniqueTopic('proxy-tls'), 'secure through proxy', 1);
         $client->loop(true, true);
@@ -73,11 +78,9 @@ class ProxyTransportTest extends TestCase
 
     public function testConnectsAndPublishesOverWebSocketThroughProxy(): void
     {
-        $client = Mqtt3Client::createWithWebSockets(
-            host: $this->mqttBrokerHost,
-            port: $this->mqttBrokerWebSocketPort,
-            clientId: $this->uniqueClientId('proxy-ws'),
-            path: '/mqtt',
+        $client = new Mqtt3Client(
+            Endpoint::createWebSocket($this->mqttBrokerHost, $this->mqttBrokerWebSocketPort, '/mqtt'),
+            $this->uniqueClientId('proxy-ws')
         );
 
         $client->connect($this->connectionSettings(), true);
@@ -93,14 +96,17 @@ class ProxyTransportTest extends TestCase
             $this->markTestSkipped('TLS tests are disabled.');
         }
 
-        $client = Mqtt3Client::createWithWebSockets(
-            host: $this->mqttBrokerHost,
-            port: $this->mqttBrokerWebSocketTlsPort,
-            clientId: $this->uniqueClientId('proxy-wss'),
-            path: '/mqtt',
+        $client = new Mqtt3Client(
+            Endpoint::createSecureWebSocket(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerWebSocketTlsPort,
+                new TlsSettings(certificateAuthorityFile: $this->tlsCertificateDirectory . '/ca.crt'),
+                '/mqtt',
+            ),
+            $this->uniqueClientId('proxy-wss')
         );
 
-        $client->connect($this->connectionSettings(withTls: true), true);
+        $client->connect($this->connectionSettings(), true);
         $this->assertTrue($client->isConnected());
         $client->publish($this->uniqueTopic('proxy-wss'), 'secure websocket through proxy', 1);
         $client->loop(true, true);
@@ -110,8 +116,7 @@ class ProxyTransportTest extends TestCase
     public function testWrongProxyCredentialsAreRejected(): void
     {
         $client = new Mqtt3Client(
-            $this->mqttBrokerHost,
-            $this->mqttBrokerPort,
+            Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort),
             $this->uniqueClientId('proxy-auth')
         );
 
@@ -134,32 +139,20 @@ class ProxyTransportTest extends TestCase
     private function createClient(string $prefix): Mqtt3Client
     {
         return new Mqtt3Client(
-            $this->mqttBrokerHost,
-            $this->mqttBrokerPort,
+            Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort),
             $this->uniqueClientId($prefix)
         );
     }
 
-    private function connectionSettings(bool $withTls = false): ConnectionSettings
+    private function connectionSettings(): ConnectionSettings
     {
-        $settings = (new ConnectionSettings())
+        return (new ConnectionSettings())
             ->setProxy(new ProxySettings(
                 host: $this->mqttProxyHost,
                 port: $this->mqttProxyPort,
                 username: $this->mqttProxyUsername,
                 password: $this->mqttProxyPassword
             ));
-
-        if ($withTls) {
-            $settings = $settings
-                ->setUseTls(true)
-                ->setTlsSelfSignedAllowed(false)
-                ->setTlsVerifyPeer(true)
-                ->setTlsVerifyPeerName(true)
-                ->setTlsCertificateAuthorityFile($this->tlsCertificateDirectory . '/ca.crt');
-        }
-
-        return $settings;
     }
 
     private function requireProxy(): void

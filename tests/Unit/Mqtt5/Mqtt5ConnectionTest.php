@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\DisconnectOptions;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
@@ -536,7 +537,7 @@ class Mqtt5ConnectionTest extends TestCase
         $transport = new FakePeerTransport($peer);
         $transport->setMaxReadSize(1);
 
-        $client = new Mqtt5Client('localhost', 1883, 'fragmented-client', transport: $transport, clock: new FakeClock());
+        $client = new Mqtt5Client(Endpoint::createTcp('localhost', 1883), 'fragmented-client', transport: $transport, clock: new FakeClock());
 
         $client->connect();
 
@@ -611,8 +612,7 @@ class Mqtt5ConnectionTest extends TestCase
         ?MemoryRepository $repository = null,
     ): Mqtt5Client {
         return new Mqtt5Client(
-            'localhost',
-            1883,
+            Endpoint::createTcp('localhost', 1883),
             $clientId,
             repository: $repository,
             transport: new FakePeerTransport($peer),

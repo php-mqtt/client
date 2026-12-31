@@ -12,6 +12,7 @@ use PhpMqtt\Client\Contracts\Clock;
 use PhpMqtt\Client\Contracts\MqttClient;
 use PhpMqtt\Client\Contracts\Repository;
 use PhpMqtt\Client\Contracts\Transport;
+use PhpMqtt\Client\Contracts\TransportFactory;
 use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
@@ -26,11 +27,9 @@ use PhpMqtt\Client\Protocol\Session;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\Runtime\SystemClock;
-use PhpMqtt\Client\Transport\StreamTransport;
-use PhpMqtt\Client\Transport\WebSocketTransport;
+use PhpMqtt\Client\Transport\DefaultTransportFactory;
 use PhpMqtt\Client\UnsubscribeOptions;
 use Psr\Log\LoggerInterface;
-use Psr\Log\NullLogger;
 
 /**
  * An MQTT 5 client implementing protocol version 5.0.
@@ -55,6 +54,7 @@ class Mqtt5Client implements MqttClient
     use ValidatesConfiguration;
     use ValidatesMqtt5Options;
 
+    private Endpoint $endpoint;
     private string $clientId;
     private Mqtt5ProtocolVersion $protocol;
     private Repository $repository;
@@ -71,88 +71,47 @@ class Mqtt5Client implements MqttClient
      *   - If no client id is given, a random one is generated.
      *   - If no repository is given, an in-memory repository is created for you.
      *   - If no logger is given, log messages are dropped. Any PSR-3 logger will work.
-     *   - A custom transport, clock and protocol driver can be injected for deterministic tests.
+     *   - A custom transport factory, transport, clock and protocol driver can be injected for deterministic tests.
+     *     Passing both a transport factory and a transport is rejected.
      *   - An optional enhanced authentication handler receives {@see AuthenticationChallenge} instances
      *     and returns binary authentication data for AUTH responses. Authentication data is never logged.
      */
     public function __construct(
-        private string $host,
-        private int $port = 1883,
+        Endpoint $endpoint,
         ?string $clientId = null,
         Mqtt5ProtocolVersion $protocol = Mqtt5ProtocolVersion::MQTT_5_0,
         ?Repository $repository = null,
         ?LoggerInterface $logger = null,
+        ?TransportFactory $transportFactory = null,
         ?Transport $transport = null,
         ?Clock $clock = null,
         ?ProtocolDriver $driver = null,
         ?callable $authenticationHandler = null,
     )
     {
+        $this->endpoint   = $endpoint;
         $this->clientId   = $clientId ?? $this->generateRandomClientId();
         $this->protocol   = $protocol;
         $this->repository = $repository ?? new MemoryRepository();
-        $this->logger     = new Logger($this->host, $this->port, $this->clientId, $logger);
+        $this->logger     = new Logger($endpoint->getHost(), $endpoint->getPort(), $this->clientId, $logger);
         $this->driver     = $driver ?? new Mqtt5ProtocolDriver($this->clientId);
 
         if ($authenticationHandler !== null) {
             $this->driver->setAuthenticationHandler($authenticationHandler);
         }
 
-        $clock     = $clock ?? new SystemClock();
-        $transport = $transport ?? new StreamTransport($this->host, $this->port, $this->logger, $clock);
+        if ($transport !== null && $transportFactory !== null) {
+            throw new \InvalidArgumentException('Cannot pass both a transport factory and a transport.');
+        }
+
+        $clock       = $clock ?? new SystemClock();
+        $transport ??= ($transportFactory ?? new DefaultTransportFactory())->create($endpoint, $this->logger, $clock);
 
         $this->runtime = new ClientRuntime($transport, $clock, $this->logger);
         $this->runtime->setClient($this);
         $this->runtime->setReconnectHandler(function (bool $isAutoReconnect): void {
             $this->connectInternal($isAutoReconnect);
         });
-    }
-
-    /**
-     * Constructs a new MQTT 5 client using a WebSocket transport for the given endpoint.
-     *
-     * The host and port are configured on both the client and its WebSocket transport
-     * exactly once, avoiding duplicated endpoint arguments at call sites.
-     *
-     * @param array<string, string> $headers Additional HTTP headers for the Upgrade request.
-     */
-    public static function createWithWebSockets(
-        string $host,
-        int $port,
-        ?string $clientId = null,
-        Mqtt5ProtocolVersion $protocol = Mqtt5ProtocolVersion::MQTT_5_0,
-        ?Repository $repository = null,
-        ?LoggerInterface $logger = null,
-        ?Clock $clock = null,
-        ?ProtocolDriver $driver = null,
-        ?callable $authenticationHandler = null,
-        string $path = '/',
-        array $headers = [],
-    ): self
-    {
-        $clock ??= new SystemClock();
-
-        $transport = new WebSocketTransport(
-            host: $host,
-            port: $port,
-            logger: $logger ?? new NullLogger(),
-            clock: $clock,
-            path: $path,
-            headers: $headers,
-        );
-
-        return new self(
-            host: $host,
-            port: $port,
-            clientId: $clientId,
-            protocol: $protocol,
-            repository: $repository,
-            logger: $logger,
-            transport: $transport,
-            clock: $clock,
-            driver: $driver,
-            authenticationHandler: $authenticationHandler,
-        );
     }
 
     /**
@@ -198,6 +157,7 @@ class Mqtt5Client implements MqttClient
 
         $settings = $settings ?? new ConnectionSettings();
 
+        $this->ensureEndpointIsValid($this->endpoint);
         $this->ensureConnectionSettingsAreValid($settings);
 
         $options = $settings->getMqtt5Options();
@@ -594,7 +554,7 @@ class Mqtt5Client implements MqttClient
      */
     public function getHost(): string
     {
-        return $this->host;
+        return $this->endpoint->getHost();
     }
 
     /**
@@ -602,7 +562,15 @@ class Mqtt5Client implements MqttClient
      */
     public function getPort(): int
     {
-        return $this->port;
+        return $this->endpoint->getPort();
+    }
+
+    /**
+     * Returns the endpoint used by this client.
+     */
+    public function getEndpoint(): Endpoint
+    {
+        return $this->endpoint;
     }
 
     /**

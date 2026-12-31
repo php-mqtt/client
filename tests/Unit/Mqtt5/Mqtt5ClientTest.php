@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\AcknowledgementHandle;
 use PhpMqtt\Client\AcknowledgementResult;
 use PhpMqtt\Client\ConnectionInfo;
@@ -64,7 +65,7 @@ class Mqtt5ClientTest extends TestCase
     public function testIdleLoopReadsAPacketArrivingDuringTheWait(): void
     {
         $clock = new FakeClock();
-        $client = new Mqtt5Client('localhost', 1883, 'test', transport: $this->transport, clock: $clock);
+        $client = new Mqtt5Client(Endpoint::createTcp('localhost', 1883), 'test', transport: $this->transport, clock: $clock);
         $this->transport->reads = str_split(Mqtt5Wire::connack());
         $client->connect();
 
@@ -79,7 +80,7 @@ class Mqtt5ClientTest extends TestCase
     public function testIdleLoopOnlySleepsWhenTheTransportCannotWait(): void
     {
         $clock = new FakeClock();
-        $client = new Mqtt5Client('localhost', 1883, 'test', transport: $this->transport, clock: $clock);
+        $client = new Mqtt5Client(Endpoint::createTcp('localhost', 1883), 'test', transport: $this->transport, clock: $clock);
         $this->transport->reads = str_split(Mqtt5Wire::connack());
         $client->connect();
 
@@ -98,7 +99,7 @@ class Mqtt5ClientTest extends TestCase
         $peer->connackProperties = ['serverKeepAlive' => 7];
 
         $transport = new FakePeerTransport($peer);
-        $client    = new Mqtt5Client('localhost', 1883, 'test-client', transport: $transport, clock: new FakeClock());
+        $client    = new Mqtt5Client(Endpoint::createTcp('localhost', 1883), 'test-client', transport: $transport, clock: new FakeClock());
 
         $client->connect();
 
@@ -381,15 +382,12 @@ class Mqtt5ClientTest extends TestCase
     private function createClient(): Mqtt5Client
     {
         return new Mqtt5Client(
-            'localhost',
-            1883,
+            Endpoint::createTcp('localhost', 1883),
             'test-client',
             Mqtt5ProtocolVersion::MQTT_5_0,
-            null,
-            null,
-            $this->transport,
-            new FakeClock(),
-            $this->driver
+            transport: $this->transport,
+            clock: new FakeClock(),
+            driver: $this->driver
         );
     }
 

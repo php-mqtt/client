@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Tests\Feature\Mqtt5;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\ProxySettings;
 use PhpMqtt\Client\ReasonCode;
+use PhpMqtt\Client\TlsSettings;
 use Tests\TestCase;
 
 /**
@@ -64,14 +66,17 @@ class Mqtt5ProxyTransportTest extends TestCase
             $this->markTestSkipped('TLS tests are disabled.');
         }
 
-        $client = Mqtt5Client::createWithWebSockets(
-            host: $this->mqttBrokerHost,
-            port: $this->mqttBrokerWebSocketTlsPort,
-            clientId: $this->uniqueClientId('mqtt5-proxy-wss'),
-            path: '/mqtt',
+        $client = new Mqtt5Client(
+            Endpoint::createSecureWebSocket(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerWebSocketTlsPort,
+                new TlsSettings(certificateAuthorityFile: $this->tlsCertificateDirectory . '/ca.crt'),
+                '/mqtt',
+            ),
+            $this->uniqueClientId('mqtt5-proxy-wss')
         );
 
-        $client->connect($this->connectionSettings(withTls: true));
+        $client->connect($this->connectionSettings());
         $this->assertTrue($client->isConnected());
         $client->publish($this->uniqueTopic('mqtt5-proxy-wss'), 'secure mqtt5 websocket through proxy', 1);
         $client->loop(true, true);
@@ -81,15 +86,14 @@ class Mqtt5ProxyTransportTest extends TestCase
     private function createClient(string $prefix): Mqtt5Client
     {
         return new Mqtt5Client(
-            $this->mqttBrokerHost,
-            $this->mqttBrokerPort,
+            Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort),
             $this->uniqueClientId($prefix)
         );
     }
 
-    private function connectionSettings(bool $withTls = false): ConnectionSettings
+    private function connectionSettings(): ConnectionSettings
     {
-        $settings = (new ConnectionSettings())
+        return (new ConnectionSettings())
             ->setProxy(new ProxySettings(
                 host: $this->mqttProxyHost,
                 port: $this->mqttProxyPort,
@@ -97,16 +101,5 @@ class Mqtt5ProxyTransportTest extends TestCase
                 password: $this->mqttProxyPassword
             ))
             ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true));
-
-        if ($withTls) {
-            $settings = $settings
-                ->setUseTls(true)
-                ->setTlsSelfSignedAllowed(false)
-                ->setTlsVerifyPeer(true)
-                ->setTlsVerifyPeerName(true)
-                ->setTlsCertificateAuthorityFile($this->tlsCertificateDirectory . '/ca.crt');
-        }
-
-        return $settings;
     }
 }

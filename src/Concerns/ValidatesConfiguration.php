@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhpMqtt\Client\Concerns;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\QualityOfService;
 
@@ -62,29 +63,15 @@ trait ValidatesConfiguration
             || $settings->getLastWillQualityOfService() > QualityOfService::EXACTLY_ONCE) {
             throw new ConfigurationInvalidException('The QoS for the last will must be a value in the range of 0 to 2.');
         }
+    }
 
-        if ($settings->getTlsCertificateAuthorityFile() !== null && !is_file($settings->getTlsCertificateAuthorityFile())) {
-            throw new ConfigurationInvalidException('The Certificate Authority file setting must contain the path to a regular file.');
-        }
-
-        if ($settings->getTlsCertificateAuthorityPath() !== null && !is_dir($settings->getTlsCertificateAuthorityPath())) {
-            throw new ConfigurationInvalidException('The Certificate Authority path setting must contain the path to a directory.');
-        }
-
-        if ($settings->getTlsClientCertificateFile() !== null && !is_file($settings->getTlsClientCertificateFile())) {
-            throw new ConfigurationInvalidException('The client certificate file setting must contain the path to a regular file.');
-        }
-
-        if ($settings->getTlsClientCertificateKeyFile() !== null && !is_file($settings->getTlsClientCertificateKeyFile())) {
-            throw new ConfigurationInvalidException('The client certificate key file setting must contain the path to a regular file.');
-        }
-
-        if ($settings->getTlsClientCertificateKeyFile() !== null && $settings->getTlsClientCertificateFile() === null) {
-            throw new ConfigurationInvalidException('Using a client certificate key file without certificate does not work.');
-        }
-
-        if ($settings->getTlsClientCertificateKeyPassphrase() !== null && $settings->getTlsClientCertificateKeyFile() === null) {
-            throw new ConfigurationInvalidException('Using a client certificate key passphrase without key file does not work.');
-        }
+    /**
+     * Ensures the given endpoint and its TLS settings are valid for establishing a connection.
+     *
+     * @throws ConfigurationInvalidException
+     */
+    protected function ensureEndpointIsValid(Endpoint $endpoint): void
+    {
+        $endpoint->getTlsSettings()?->validateForConnection();
     }
 }

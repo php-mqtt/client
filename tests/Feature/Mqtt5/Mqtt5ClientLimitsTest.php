@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\AcknowledgementHandle;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
@@ -183,7 +184,7 @@ class Mqtt5ClientLimitsTest extends TestCase
 
     private function createClient(string $clientId): Mqtt5Client
     {
-        return new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId($clientId));
+        return new Mqtt5Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $this->uniqueClientId($clientId));
     }
 
     /**

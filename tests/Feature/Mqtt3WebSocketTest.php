@@ -5,10 +5,9 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
-use PhpMqtt\Client\Runtime\SystemClock;
-use PhpMqtt\Client\Transport\WebSocketTransport;
-use Psr\Log\NullLogger;
+use PhpMqtt\Client\TlsSettings;
 use Tests\TestCase;
 
 /**
@@ -80,37 +79,31 @@ class Mqtt3WebSocketTest extends TestCase
     {
         $this->requireWebSocketTls();
 
-        $client   = $this->createClient('wss', $this->mqttBrokerWebSocketTlsPort);
-        $settings = (new ConnectionSettings())
-            ->setUseTls(true)
-            ->setTlsSelfSignedAllowed(false)
-            ->setTlsVerifyPeer(true)
-            ->setTlsVerifyPeerName(true)
-            ->setTlsCertificateAuthorityFile($this->tlsCertificateDirectory . '/ca.crt');
+        $client = $this->createClient('wss', $this->mqttBrokerWebSocketTlsPort, true);
 
-        $client->connect($settings, true);
+        $client->connect(new ConnectionSettings(), true);
         $this->assertTrue($client->isConnected());
         $client->publish($this->uniqueTopic('websocket-tls'), 'secure', 1);
         $client->loop(true, true);
         $client->disconnect();
     }
 
-    private function createClient(string $prefix, ?int $port = null): Mqtt3Client
+    private function createClient(string $prefix, ?int $port = null, bool $secure = false): Mqtt3Client
     {
-        $port      = $port ?? $this->mqttBrokerWebSocketPort;
-        $transport = new WebSocketTransport(
-            host: $this->mqttBrokerHost,
-            port: $port,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: '/mqtt',
-        );
+        $port = $port ?? $this->mqttBrokerWebSocketPort;
+
+        $endpoint = $secure
+            ? Endpoint::createSecureWebSocket(
+                $this->mqttBrokerHost,
+                $port,
+                new TlsSettings(certificateAuthorityFile: $this->tlsCertificateDirectory . '/ca.crt'),
+                '/mqtt',
+            )
+            : Endpoint::createWebSocket($this->mqttBrokerHost, $port, '/mqtt');
 
         return new Mqtt3Client(
-            host: $this->mqttBrokerHost,
-            port: $port,
+            endpoint: $endpoint,
             clientId: $this->uniqueClientId($prefix),
-            transport: $transport,
         );
     }
 

@@ -7,8 +7,10 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\TlsSettings;
 use Tests\TestCase;
 
 /**
@@ -29,28 +31,33 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_but_without_further_configuration_throws_for_self_signed_certificate(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsPort, $this->uniqueClientId('test-tls-settings'));
-
-        $connectionSettings = (new ConnectionSettings)
-            ->setUseTls(true);
+        $client = new Mqtt3Client(
+            Endpoint::createTls($this->mqttBrokerHost, $this->mqttBrokerTlsPort),
+            $this->uniqueClientId('test-tls-settings')
+        );
 
         $this->expectException(ConnectingToBrokerFailedException::class);
         $this->expectExceptionCode(ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_TLS_ERROR);
 
-        $client->connect($connectionSettings, true);
+        $client->connect(new ConnectionSettings(), true);
     }
 
     public function test_connecting_with_tls_with_ignored_self_signed_certificate_works_as_intended(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsPort, $this->uniqueClientId('test-tls-settings'));
+        $client = new Mqtt3Client(
+            Endpoint::createTls(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerTlsPort,
+                new TlsSettings(
+                    verifyPeer: false,
+                    verifyPeerName: false,
+                    allowSelfSigned: true,
+                ),
+            ),
+            $this->uniqueClientId('test-tls-settings')
+        );
 
-        $connectionSettings = (new ConnectionSettings)
-            ->setUseTls(true)
-            ->setTlsSelfSignedAllowed(true)
-            ->setTlsVerifyPeer(false)
-            ->setTlsVerifyPeerName(false);
-
-        $client->connect($connectionSettings, true);
+        $client->connect(new ConnectionSettings(), true);
 
         $this->assertTrue($client->isConnected());
 
@@ -59,16 +66,18 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_with_validated_self_signed_certificate_using_cafile__works_as_intended(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsPort, $this->uniqueClientId('test-tls-settings'));
+        $client = new Mqtt3Client(
+            Endpoint::createTls(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerTlsPort,
+                new TlsSettings(
+                    certificateAuthorityFile: $this->tlsCertificateDirectory . '/ca.crt',
+                ),
+            ),
+            $this->uniqueClientId('test-tls-settings')
+        );
 
-        $connectionSettings = (new ConnectionSettings)
-            ->setUseTls(true)
-            ->setTlsSelfSignedAllowed(false)
-            ->setTlsVerifyPeer(true)
-            ->setTlsVerifyPeerName(true)
-            ->setTlsCertificateAuthorityFile($this->tlsCertificateDirectory . '/ca.crt');
-
-        $client->connect($connectionSettings, true);
+        $client->connect(new ConnectionSettings(), true);
 
         $this->assertTrue($client->isConnected());
 
@@ -77,16 +86,18 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_with_validated_self_signed_certificate_using_capath_works_as_intended(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsPort, $this->uniqueClientId('test-tls-settings'));
+        $client = new Mqtt3Client(
+            Endpoint::createTls(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerTlsPort,
+                new TlsSettings(
+                    certificateAuthorityPath: $this->tlsCertificateDirectory,
+                ),
+            ),
+            $this->uniqueClientId('test-tls-settings')
+        );
 
-        $connectionSettings = (new ConnectionSettings)
-            ->setUseTls(true)
-            ->setTlsSelfSignedAllowed(false)
-            ->setTlsVerifyPeer(true)
-            ->setTlsVerifyPeerName(true)
-            ->setTlsCertificateAuthorityPath($this->tlsCertificateDirectory);
-
-        $client->connect($connectionSettings, true);
+        $client->connect(new ConnectionSettings(), true);
 
         $this->assertTrue($client->isConnected());
 
@@ -95,18 +106,20 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_and_client_certificate_with_validated_self_signed_certificate_works_as_intended(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsWithClientCertificatePort, $this->uniqueClientId('test-tls-settings'));
+        $client = new Mqtt3Client(
+            Endpoint::createTls(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerTlsWithClientCertificatePort,
+                new TlsSettings(
+                    certificateAuthorityFile: $this->tlsCertificateDirectory . '/ca.crt',
+                    clientCertificateFile: $this->tlsCertificateDirectory . '/client.crt',
+                    clientCertificateKeyFile: $this->tlsCertificateDirectory . '/client.key',
+                ),
+            ),
+            $this->uniqueClientId('test-tls-settings')
+        );
 
-        $connectionSettings = (new ConnectionSettings)
-            ->setUseTls(true)
-            ->setTlsSelfSignedAllowed(false)
-            ->setTlsVerifyPeer(true)
-            ->setTlsVerifyPeerName(true)
-            ->setTlsCertificateAuthorityFile($this->tlsCertificateDirectory . '/ca.crt')
-            ->setTlsClientCertificateFile($this->tlsCertificateDirectory . '/client.crt')
-            ->setTlsClientCertificateKeyFile($this->tlsCertificateDirectory . '/client.key');
-
-        $client->connect($connectionSettings, true);
+        $client->connect(new ConnectionSettings(), true);
 
         $this->assertTrue($client->isConnected());
 
@@ -115,19 +128,21 @@ class ConnectWithTlsSettingsTest extends TestCase
 
     public function test_connecting_with_tls_and_passphrase_protected_client_certificate_with_validated_self_signed_certificate_works_as_intended(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerTlsWithClientCertificatePort, $this->uniqueClientId('test-tls-settings'));
+        $client = new Mqtt3Client(
+            Endpoint::createTls(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerTlsWithClientCertificatePort,
+                new TlsSettings(
+                    certificateAuthorityFile: $this->tlsCertificateDirectory . '/ca.crt',
+                    clientCertificateFile: $this->tlsCertificateDirectory . '/client2.crt',
+                    clientCertificateKeyFile: $this->tlsCertificateDirectory . '/client2.key',
+                    clientCertificateKeyPassphrase: 's3cr3t',
+                ),
+            ),
+            $this->uniqueClientId('test-tls-settings')
+        );
 
-        $connectionSettings = (new ConnectionSettings)
-            ->setUseTls(true)
-            ->setTlsSelfSignedAllowed(false)
-            ->setTlsVerifyPeer(true)
-            ->setTlsVerifyPeerName(true)
-            ->setTlsCertificateAuthorityFile($this->tlsCertificateDirectory . '/ca.crt')
-            ->setTlsClientCertificateFile($this->tlsCertificateDirectory . '/client2.crt')
-            ->setTlsClientCertificateKeyFile($this->tlsCertificateDirectory . '/client2.key')
-            ->setTlsClientCertificateKeyPassphrase('s3cr3t');
-
-        $client->connect($connectionSettings, true);
+        $client->connect(new ConnectionSettings(), true);
 
         $this->assertTrue($client->isConnected());
 

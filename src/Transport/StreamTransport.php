@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Transport;
 
+use InvalidArgumentException;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\Clock;
 use PhpMqtt\Client\Contracts\Transport;
+use PhpMqtt\Client\Endpoint;
+use PhpMqtt\Client\EndpointScheme;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
+use PhpMqtt\Client\HostAddress;
 use PhpMqtt\Client\ProxySettings;
 use Psr\Log\LoggerInterface;
 
@@ -35,12 +39,24 @@ class StreamTransport implements Transport
      * StreamTransport constructor.
      */
     public function __construct(
-        private string $host,
-        private int $port,
-        private LoggerInterface $logger,
-        private Clock $clock,
+        protected Endpoint $endpoint,
+        protected LoggerInterface $logger,
+        protected Clock $clock,
     )
     {
+        if (!($this instanceof WebSocketTransport)
+            && !in_array($this->endpoint->getScheme(), [EndpointScheme::TCP, EndpointScheme::TLS], true)
+        ) {
+            throw new InvalidArgumentException('The stream transport requires a tcp or tls endpoint.');
+        }
+    }
+
+    /**
+     * Returns the endpoint used by this transport.
+     */
+    public function getEndpoint(): Endpoint
+    {
+        return $this->endpoint;
     }
 
     /**
@@ -70,54 +86,53 @@ class StreamTransport implements Transport
         $proxy = $settings->getProxy();
 
         $contextOptions = [];
+        $tlsSettings    = $this->endpoint->getTlsSettings();
 
-        // Only if TLS is enabled, we add all TLS options to the context options.
-        if ($settings->shouldUseTls()) {
+        // Only if the endpoint scheme uses TLS, we add all TLS options to the context options.
+        if ($tlsSettings !== null) {
             $this->logger->debug('Using TLS for the connection to the broker.');
 
-            $shouldVerifyPeer = $settings->shouldTlsVerifyPeer()
-                                || $settings->getTlsCertificateAuthorityFile() !== null
-                                || $settings->getTlsCertificateAuthorityPath() !== null;
+            $shouldVerifyPeer = $tlsSettings->shouldVerifyPeer();
 
             if (!$shouldVerifyPeer) {
                 $this->logger->warning('Using TLS without peer verification is discouraged. Are you aware of the security risk?');
             }
 
-            if ($settings->isTlsSelfSignedAllowed()) {
+            if ($tlsSettings->allowSelfSigned) {
                 $this->logger->warning('Using TLS with self-signed certificates is discouraged. Please use a CA file to verify it.');
             }
 
             $tlsOptions = [
                 'verify_peer' => $shouldVerifyPeer,
-                'verify_peer_name' => $settings->shouldTlsVerifyPeerName(),
-                'allow_self_signed' => $settings->isTlsSelfSignedAllowed(),
+                'verify_peer_name' => $tlsSettings->verifyPeerName,
+                'allow_self_signed' => $tlsSettings->allowSelfSigned,
             ];
 
-            if ($settings->getTlsCertificateAuthorityFile() !== null) {
-                $tlsOptions['cafile'] = $settings->getTlsCertificateAuthorityFile();
+            if ($tlsSettings->certificateAuthorityFile !== null) {
+                $tlsOptions['cafile'] = $tlsSettings->certificateAuthorityFile;
             }
 
-            if ($settings->getTlsCertificateAuthorityPath() !== null) {
-                $tlsOptions['capath'] = $settings->getTlsCertificateAuthorityPath();
+            if ($tlsSettings->certificateAuthorityPath !== null) {
+                $tlsOptions['capath'] = $tlsSettings->certificateAuthorityPath;
             }
 
-            if ($settings->getTlsClientCertificateFile() !== null) {
-                $tlsOptions['local_cert'] = $settings->getTlsClientCertificateFile();
+            if ($tlsSettings->clientCertificateFile !== null) {
+                $tlsOptions['local_cert'] = $tlsSettings->clientCertificateFile;
             }
 
-            if ($settings->getTlsClientCertificateKeyFile() !== null) {
-                $tlsOptions['local_pk'] = $settings->getTlsClientCertificateKeyFile();
+            if ($tlsSettings->clientCertificateKeyFile !== null) {
+                $tlsOptions['local_pk'] = $tlsSettings->clientCertificateKeyFile;
             }
 
-            if ($settings->getTlsClientCertificateKeyPassphrase() !== null) {
-                $tlsOptions['passphrase'] = $settings->getTlsClientCertificateKeyPassphrase();
+            if ($tlsSettings->clientCertificateKeyPassphrase !== null) {
+                $tlsOptions['passphrase'] = $tlsSettings->clientCertificateKeyPassphrase;
             }
 
-            if ($settings->getTlsAlpn() !== null) {
-                $tlsOptions['alpn_protocols'] = $settings->getTlsAlpn();
+            if ($tlsSettings->alpn !== null) {
+                $tlsOptions['alpn_protocols'] = $tlsSettings->alpn;
             }
 
-            $tlsOptions['peer_name'] = $this->getTlsPeerName();
+            $tlsOptions['peer_name'] = $tlsSettings->peerName ?? $this->getTlsPeerName();
 
             $contextOptions['ssl'] = $tlsOptions;
         }
@@ -172,7 +187,7 @@ class StreamTransport implements Transport
 
         // If TLS is enabled, we need to enable it on the already created stream.
         // Until now, we only created a normal TCP stream.
-        if ($settings->shouldUseTls()) {
+        if ($tlsSettings !== null) {
             // Since stream_socket_enable_crypto() communicates errors using error_get_last(),
             // we need to clear a potentially set error at this point to be sure the error we
             // retrieve in the error handling part is actually of this function call and not
@@ -181,7 +196,7 @@ class StreamTransport implements Transport
 
             $this->logger->debug('Enabling TLS on the existing socket connection.');
 
-            $enableEncryptionResult = @stream_socket_enable_crypto($socket, true, $settings->getTlsCryptoMethod());
+            $enableEncryptionResult = @stream_socket_enable_crypto($socket, true, $tlsSettings->cryptoMethod);
 
             if ($enableEncryptionResult === false) {
                 // At this point, PHP should have given us something like this:
@@ -225,7 +240,7 @@ class StreamTransport implements Transport
      */
     private function buildConnectionString(): string
     {
-        return $this->buildConnectionStringFor(host: $this->host, port: $this->port);
+        return $this->buildConnectionStringFor(host: $this->endpoint->getHost(), port: $this->endpoint->getPort());
     }
 
     /**
@@ -257,18 +272,7 @@ class StreamTransport implements Transport
      */
     protected function encodeAuthorityHost(string $host): string
     {
-        $unbracketed = $this->stripIpv6Brackets($host);
-        if (!$this->isIpv6Host($unbracketed)) {
-            return $host;
-        }
-
-        if (!str_contains($unbracketed, '%')) {
-            return '[' . $unbracketed . ']';
-        }
-
-        [$address, $zone] = explode('%', $unbracketed, 2);
-
-        return '[' . $address . '%25' . rawurlencode($zone) . ']';
+        return HostAddress::encodeAuthorityHost($host);
     }
 
     /**
@@ -276,9 +280,9 @@ class StreamTransport implements Transport
      */
     private function getTlsPeerName(): string
     {
-        $host = $this->stripIpv6Brackets($this->host);
+        $host = HostAddress::stripIpv6Brackets($this->endpoint->getHost());
 
-        if ($this->isIpv6Host($host) && str_contains($host, '%')) {
+        if (HostAddress::isIpv6Host($host) && str_contains($host, '%')) {
             [$host] = explode('%', $host, 2);
         }
 
@@ -290,49 +294,7 @@ class StreamTransport implements Transport
      */
     private function stripIpv6Brackets(string $host): string
     {
-        if (str_starts_with($host, '[') && str_ends_with($host, ']')) {
-            return substr($host, 1, -1);
-        }
-
-        return $host;
-    }
-
-    /**
-     * Determines whether a broker host is valid in a CONNECT or Host authority.
-     */
-    private function isValidAuthorityHost(string $host): bool
-    {
-        if ($host === '' || preg_match('/[\x00-\x20\x7f\/\\\\?#@]/', $host) === 1) {
-            return false;
-        }
-
-        if ((str_contains($host, '[') || str_contains($host, ']'))
-            && (!str_starts_with($host, '[') || !str_ends_with($host, ']'))
-        ) {
-            return false;
-        }
-
-        $unbracketed  = $this->stripIpv6Brackets($host);
-        $wasBracketed = $unbracketed !== $host;
-        $zone         = null;
-
-        if (str_contains($unbracketed, '%')) {
-            [$unbracketed, $zone] = explode('%', $unbracketed, 2);
-            if ($zone === '' || preg_match('/^[A-Za-z0-9._~-]+$/', $zone) !== 1) {
-                return false;
-            }
-        }
-
-        if (str_contains($unbracketed, ':')) {
-            $packedAddress = @inet_pton($unbracketed);
-            if ($packedAddress === false || strlen($packedAddress) !== 16) {
-                return false;
-            }
-        } elseif ($wasBracketed) {
-            return false;
-        }
-
-        return $zone === null || str_contains($unbracketed, ':');
+        return HostAddress::stripIpv6Brackets($host);
     }
 
     /**
@@ -342,19 +304,19 @@ class StreamTransport implements Transport
      */
     private function performProxyTunnel($socket, ConnectionSettings $settings, ProxySettings $proxy): void
     {
-        if (!$this->isValidAuthorityHost($this->host)) {
+        if (!HostAddress::isValid($this->endpoint->getHost())) {
             $this->failProxyTunnel(
                 $socket,
                 'the broker host must not be empty or contain invalid IPv6/port syntax, whitespace, controls or URI delimiters.'
             );
         }
 
-        if ($this->port < 1 || $this->port > 65_535) {
+        if ($this->endpoint->getPort() < 1 || $this->endpoint->getPort() > 65_535) {
             $this->failProxyTunnel($socket, 'the broker port must be between 1 and 65535.');
         }
 
         $deadline  = $this->clock->monotonicNanoseconds() + max(1, $settings->getConnectTimeout()) * 1_000_000_000;
-        $authority = $this->buildAuthority(host: $this->host, port: $this->port);
+        $authority = $this->buildAuthority(host: $this->endpoint->getHost(), port: $this->endpoint->getPort());
 
         $request = "CONNECT {$authority} HTTP/1.1\r\nHost: {$authority}\r\n";
         if ($proxy->username !== null) {
@@ -568,25 +530,7 @@ class StreamTransport implements Transport
      */
     private function isIpv6Host(string $host): bool
     {
-        if (str_contains($host, "\0")) {
-            return false;
-        }
-
-        if (str_starts_with($host, '[') && str_ends_with($host, ']')) {
-            return false;
-        }
-
-        if (str_contains($host, '%')) {
-            [$host, $scope] = explode('%', $host, 2);
-
-            if ($scope === '') {
-                return false;
-            }
-        }
-
-        $packedAddress = @inet_pton($host);
-
-        return $packedAddress !== false && strlen($packedAddress) === 16;
+        return HostAddress::isIpv6Host($host);
     }
 
     /**

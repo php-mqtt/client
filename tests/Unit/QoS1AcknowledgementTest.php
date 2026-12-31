@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Message;
 use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Mqtt3Client;
@@ -211,14 +212,12 @@ class QoS1AcknowledgementTestClient extends Mqtt3Client
         $this->transport = new FakeTransport();
 
         parent::__construct(
-            'localhost',
-            1883,
+            Endpoint::createTcp('localhost', 1883),
             'test-client',
             Mqtt3ProtocolVersion::MQTT_3_1_1,
             $repository,
-            null,
-            $this->transport,
-            new FakeClock()
+            transport: $this->transport,
+            clock: new FakeClock()
         );
     }
 

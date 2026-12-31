@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Transport;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Runtime\ClientRuntime;
@@ -546,12 +547,10 @@ class WebSocketReadTest extends TestCase
         $port = (int) trim($portLine);
 
         $transport = new WebSocketTransport(
-            host: '127.0.0.1',
-            port: $port,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: '/mqtt',
-        );
+            Endpoint::createWebSocket('127.0.0.1', $port, '/mqtt'),
+            new NullLogger(),
+            new SystemClock(),
+            );
         $transport->connect(new ConnectionSettings());
 
         return $transport;

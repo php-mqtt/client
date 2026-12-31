@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Transport;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Runtime\SystemClock;
@@ -44,12 +45,10 @@ class WebSocketHandshakeTest extends TestCase
         $requestFile = $this->temporaryFile();
         $peer        = $this->startPeer('valid', $requestFile);
         $transport   = new WebSocketTransport(
-            host: '127.0.0.1',
-            port: $peer['port'],
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: '/mqtt',
-        );
+            Endpoint::createWebSocket('127.0.0.1', $peer['port'], '/mqtt'),
+            new NullLogger(),
+            new SystemClock(),
+            );
 
         $transport->connect(new ConnectionSettings());
 
@@ -78,12 +77,10 @@ class WebSocketHandshakeTest extends TestCase
 
         foreach ($hosts as $host => $expectedHostHeader) {
             $transport = new WebSocketTransport(
-                host: $host,
-                port: 1883,
-                logger: new NullLogger(),
-                clock: new SystemClock(),
-                path: '/mqtt',
-            );
+                Endpoint::createWebSocket($host, 1883, '/mqtt'),
+                new NullLogger(),
+                new SystemClock(),
+                );
 
             $method = new \ReflectionMethod($transport, 'buildHostHeader');
             $method->setAccessible(true);
@@ -97,17 +94,14 @@ class WebSocketHandshakeTest extends TestCase
         $requestFile = $this->temporaryFile();
         $peer        = $this->startPeer('valid', $requestFile);
         $transport   = new WebSocketTransport(
-            host: '127.0.0.1',
-            port: $peer['port'],
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: '/mqtt',
-            headers: [
+            Endpoint::createWebSocket('127.0.0.1', $peer['port'], '/mqtt', [
                 'Origin' => 'https://app.example.com',
                 'Authorization' => 'Bearer test-token',
                 'X-Tenant' => 'acme',
-            ],
-        );
+            ]),
+            new NullLogger(),
+            new SystemClock(),
+            );
 
         $transport->connect(new ConnectionSettings());
 
@@ -131,12 +125,10 @@ class WebSocketHandshakeTest extends TestCase
         $requestFile = $this->temporaryFile();
         $peer        = $this->startPeer('valid', $requestFile);
         $transport   = new WebSocketTransport(
-            host: '127.0.0.1',
-            port: $peer['port'],
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: '/mqtt',
-        );
+            Endpoint::createWebSocket('127.0.0.1', $peer['port'], '/mqtt'),
+            new NullLogger(),
+            new SystemClock(),
+            );
 
         $transport->connect(new ConnectionSettings());
 
@@ -155,13 +147,10 @@ class WebSocketHandshakeTest extends TestCase
         $peer        = $this->startPeer($mode, $requestFile);
         $logger      = new RecordingLogger();
         $transport   = new WebSocketTransport(
-            host: '127.0.0.1',
-            port: $peer['port'],
-            logger: $logger,
-            clock: new SystemClock(),
-            path: '/mqtt',
-            headers: ['Authorization' => 'Bearer secret-token'],
-        );
+            Endpoint::createWebSocket('127.0.0.1', $peer['port'], '/mqtt', ['Authorization' => 'Bearer secret-token']),
+            $logger,
+            new SystemClock(),
+            );
 
         try {
             $transport->connect((new ConnectionSettings())->setConnectTimeout(1)->setSocketTimeout(1));
@@ -201,12 +190,10 @@ class WebSocketHandshakeTest extends TestCase
         $requestFile = $this->temporaryFile();
         $peer        = $this->startPeer('silent', $requestFile);
         $transport   = new WebSocketTransport(
-            host: '127.0.0.1',
-            port: $peer['port'],
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: '/mqtt',
-        );
+            Endpoint::createWebSocket('127.0.0.1', $peer['port'], '/mqtt'),
+            new NullLogger(),
+            new SystemClock(),
+            );
 
         $this->expectException(ConnectingToBrokerFailedException::class);
         $this->expectExceptionCode(ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_SOCKET_ERROR);
@@ -218,11 +205,10 @@ class WebSocketHandshakeTest extends TestCase
     {
         $method = new \ReflectionMethod(WebSocketTransport::class, 'calculateAccept');
         $actual = $method->invoke(new WebSocketTransport(
-            host: 'localhost',
-            port: 8083,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-        ), 'dGhlIHNhbXBsZSBub25jZQ==');
+            Endpoint::createWebSocket('localhost', 8083),
+            new NullLogger(),
+            new SystemClock(),
+            ), 'dGhlIHNhbXBsZSBub25jZQ==');
 
         $this->assertSame('s3pPLMBiTxaQ9kYGzzhZRbK+xOo=', $actual);
     }
@@ -235,11 +221,10 @@ class WebSocketHandshakeTest extends TestCase
         }
 
         $transport = new WebSocketTransport(
-            host: $host,
-            port: 8083,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-        );
+            Endpoint::createWebSocket($host, 8083),
+            new NullLogger(),
+            new SystemClock(),
+            );
 
         $method = new \ReflectionMethod(WebSocketTransport::class, 'buildHostHeader');
         $this->assertSame('[::1]:8083', $method->invoke($transport));

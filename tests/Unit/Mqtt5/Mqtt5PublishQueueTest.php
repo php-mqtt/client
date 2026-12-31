@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
@@ -30,8 +31,7 @@ class Mqtt5PublishQueueTest extends TestCase
 
         $repository = new CountingMemoryRepository();
         $client     = new Mqtt5Client(
-            'localhost',
-            1883,
+            Endpoint::createTcp('localhost', 1883),
             'publish-queue-client',
             repository: $repository,
             transport: new FakePeerTransport($peer),
@@ -77,8 +77,7 @@ class Mqtt5PublishQueueTest extends TestCase
         $peer->connackProperties = ['receiveMaximum' => 2];
 
         $client = new Mqtt5Client(
-            'localhost',
-            1883,
+            Endpoint::createTcp('localhost', 1883),
             'publish-queue-fifo-client',
             repository: new CountingMemoryRepository(),
             transport: new FakePeerTransport($peer),

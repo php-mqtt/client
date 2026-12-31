@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\MessageContext;
 use PhpMqtt\Client\Mqtt5Client;
@@ -330,8 +331,7 @@ class Mqtt5ReconnectWillTest extends TestCase
         ?RecordingLogger $logger = null,
     ): Mqtt5Client {
         return new Mqtt5Client(
-            'localhost',
-            1883,
+            Endpoint::createTcp('localhost', 1883),
             $clientId,
             transport: new FakePeerTransport($peer),
             clock: new FakeClock(),
