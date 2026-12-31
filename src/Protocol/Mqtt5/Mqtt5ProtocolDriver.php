@@ -1642,10 +1642,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
     /**
      * Records a client-to-broker topic alias mapping for the active connection.
+     *
+     * Alias-only publishes carry an empty topic and must not replace the topic
+     * established for the alias on this connection.
      */
     private function registerOutboundTopicAlias(Mqtt5Session $session, PublishPacket $packet): void
     {
-        if ($packet->properties->topicAlias !== null) {
+        if ($packet->properties->topicAlias !== null && $packet->topic !== '') {
             $session->registerOutboundTopicAlias($packet->properties->topicAlias, $packet->topic);
         }
     }
