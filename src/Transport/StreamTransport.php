@@ -117,9 +117,7 @@ class StreamTransport implements Transport
                 $tlsOptions['alpn_protocols'] = $settings->getTlsAlpn();
             }
 
-            if ($proxy !== null) {
-                $tlsOptions['peer_name'] = $this->getTlsPeerName();
-            }
+            $tlsOptions['peer_name'] = $this->getTlsPeerName();
 
             $contextOptions['ssl'] = $tlsOptions;
         }
@@ -247,11 +245,32 @@ class StreamTransport implements Transport
      */
     private function buildAuthority(string $host, int $port): string
     {
-        if ($this->isIpv6Host($host)) {
-            $host = '[' . $host . ']';
+        return $this->encodeAuthorityHost($host) . ':' . $port;
+    }
+
+    /**
+     * Formats a host for an HTTP authority-form value or Host header.
+     *
+     * Unbracketed IPv6 literals are bracketed and scoped IPv6 zone identifiers are
+     * percent-encoded according to RFC 6874 without double-encoding already encoded zones.
+     */
+    protected function encodeAuthorityHost(string $host): string
+    {
+        $unbracketed = $this->stripIpv6Brackets($host);
+        if (!$this->isIpv6Host($unbracketed)) {
+            return $host;
         }
 
-        return $host . ':' . $port;
+        if (!str_contains($unbracketed, '%')) {
+            return '[' . $unbracketed . ']';
+        }
+
+        [$address, $zone] = explode('%', $unbracketed, 2);
+        if (str_starts_with($zone, '25') && strlen($zone) > 2) {
+            $zone = substr($zone, 2);
+        }
+
+        return '[' . $address . '%25' . rawurlencode(rawurldecode($zone)) . ']';
     }
 
     /**
@@ -259,13 +278,57 @@ class StreamTransport implements Transport
      */
     private function getTlsPeerName(): string
     {
-        $host = $this->host;
+        $host = $this->stripIpv6Brackets($this->host);
 
+        if ($this->isIpv6Host($host) && str_contains($host, '%')) {
+            [$host] = explode('%', $host, 2);
+        }
+
+        return $host;
+    }
+
+    /**
+     * Removes surrounding brackets from a bracketed IPv6 literal.
+     */
+    private function stripIpv6Brackets(string $host): string
+    {
         if (str_starts_with($host, '[') && str_ends_with($host, ']')) {
             return substr($host, 1, -1);
         }
 
         return $host;
+    }
+
+    /**
+     * Determines whether a broker host is valid in a CONNECT or Host authority.
+     */
+    private function isValidAuthorityHost(string $host): bool
+    {
+        if ($host === '' || preg_match('/[\x00-\x20\x7f\/\\\\?#@]/', $host) === 1) {
+            return false;
+        }
+
+        $unbracketed  = $this->stripIpv6Brackets($host);
+        $wasBracketed = $unbracketed !== $host;
+        $zone         = null;
+
+        if (str_contains($unbracketed, '%')) {
+            [$unbracketed, $zone] = explode('%', $unbracketed, 2);
+            if ($zone === '' || preg_match('/^[A-Za-z0-9._~-]+$/', $zone) !== 1) {
+                return false;
+            }
+        }
+
+        if (str_contains($unbracketed, ':')) {
+            $packedAddress = @inet_pton($unbracketed);
+            if ($packedAddress === false || strlen($packedAddress) !== 16) {
+                return false;
+            }
+        } elseif ($wasBracketed) {
+            return false;
+        }
+
+        return $zone === null || str_contains($unbracketed, ':');
     }
 
     /**
@@ -275,10 +338,10 @@ class StreamTransport implements Transport
      */
     private function performProxyTunnel($socket, ConnectionSettings $settings, ProxySettings $proxy): void
     {
-        if ($this->host === '' || preg_match('/[\x00-\x20\x7f\/\\\\?#@]/', $this->host) === 1) {
+        if (!$this->isValidAuthorityHost($this->host)) {
             $this->failProxyTunnel(
                 $socket,
-                'the broker host must not be empty or contain whitespace, controls or URI delimiters.'
+                'the broker host must not be empty or contain invalid IPv6/port syntax, whitespace, controls or URI delimiters.'
             );
         }
 

@@ -77,6 +77,35 @@ class StreamTransportConnectionStringTest extends TestCase
         $this->assertTrue($options['ssl']['verify_peer_name']);
     }
 
+    public function testScopedIpv6BrokerUsesAddressWithoutZoneForTlsPeerName(): void
+    {
+        self::$connectionStrings           = [];
+        self::$contexts                    = [];
+        self::$interceptConnectionAttempts = true;
+
+        $client = new Mqtt3Client('[fe80::1%eth0]', 8883, 'test-client');
+
+        try {
+            $client->connect(
+                (new ConnectionSettings())
+                    ->setUseTls(true)
+                    ->setProxy(new ProxySettings('proxy.example.com', 3128))
+            );
+            $this->fail('Expected the connection attempt to fail.');
+        } catch (ConnectingToBrokerFailedException) {
+            // The intercepted stream_socket_client() call always fails.
+        } finally {
+            self::$interceptConnectionAttempts = false;
+        }
+
+        $this->assertSame(['tcp://proxy.example.com:3128'], self::$connectionStrings);
+        $this->assertCount(1, self::$contexts);
+        $this->assertIsResource(self::$contexts[0]);
+
+        $options = stream_context_get_options(self::$contexts[0]);
+        $this->assertSame('fe80::1', $options['ssl']['peer_name']);
+    }
+
     /**
      * @dataProvider connectionStringProvider
      */

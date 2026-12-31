@@ -91,6 +91,41 @@ class ProxyConnectionTest extends TestCase
         $transport->close();
     }
 
+    /**
+     * @dataProvider scopedIpv6BrokerHostProvider
+     */
+    public function testConnectEncodesScopedIpv6BrokerAuthority(string $host): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('success', $requestFile);
+
+        $transport = $this->createTransport($host, 8883, new NullLogger());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+        );
+
+        $request = (string) file_get_contents($requestFile);
+        $this->assertStringStartsWith("CONNECT [fe80::1%25eth0]:8883 HTTP/1.1\r\n", $request);
+        $this->assertStringContainsString("Host: [fe80::1%25eth0]:8883\r\n", $request);
+
+        $transport->close();
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function scopedIpv6BrokerHostProvider(): array
+    {
+        return [
+            'unbracketed raw zone' => ['fe80::1%eth0'],
+            'bracketed raw zone' => ['[fe80::1%eth0]'],
+            'bracketed encoded zone' => ['[fe80::1%25eth0]'],
+        ];
+    }
+
     public function testConnectBracketsIpv6BrokerAuthority(): void
     {
         $requestFile = $this->temporaryFile();
@@ -244,6 +279,10 @@ class ProxyConnectionTest extends TestCase
             'crlf injection' => ["broker\r\nX-Injected: yes"],
             'path delimiter' => ['broker/host'],
             'authority delimiter' => ['broker@host'],
+            'host with port' => ['broker.example:123'],
+            'malformed brackets' => ['[::1'],
+            'non-ipv6 bracketed host' => ['[127.0.0.1]'],
+            'invalid zone' => ['fe80::1%'],
         ];
     }
 

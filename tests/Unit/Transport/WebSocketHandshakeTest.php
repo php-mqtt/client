@@ -68,6 +68,24 @@ class WebSocketHandshakeTest extends TestCase
         $transport->close();
     }
 
+    public function testHostHeaderEncodesScopedIpv6(): void
+    {
+        foreach (['fe80::1%eth0', '[fe80::1%eth0]', '[fe80::1%25eth0]'] as $host) {
+            $transport = new WebSocketTransport(
+                host: $host,
+                port: 1883,
+                logger: new NullLogger(),
+                clock: new SystemClock(),
+                path: '/mqtt',
+            );
+
+            $method = new \ReflectionMethod($transport, 'buildHostHeader');
+            $method->setAccessible(true);
+
+            $this->assertSame('[fe80::1%25eth0]:1883', $method->invoke($transport));
+        }
+    }
+
     public function testCustomHeadersAreWrittenVerbatimOnceAfterManagedHeaders(): void
     {
         $requestFile = $this->temporaryFile();
