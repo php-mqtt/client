@@ -181,7 +181,7 @@ class ClientEndpointConstructionTest extends TestCase
         $this->assertSame($transport, $this->transportOf($client));
     }
 
-    public function testConstructorParametersExposeEndpointAndFactoryInsteadOfHostAndPort(): void
+    public function testConstructorParametersExposeEndpointAndSingleTransportParameter(): void
     {
         $mqtt3Params = array_map(
             static fn (\ReflectionParameter $parameter): string => $parameter->getName(),

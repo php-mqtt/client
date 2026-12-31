@@ -21,8 +21,9 @@ $mqtt = new Mqtt3Client(
 );
 ```
 
-Named arguments other than `host` and `port` keep their names and types. `host:` and `port:` are no
-longer constructor parameters. The `transport:` parameter accepts `Transport|TransportFactory|null`:
+Named arguments other than `host` and `port` keep their names; existing argument types remain valid,
+and `transport:` now additionally accepts `TransportFactory`. `host:` and `port:` are no longer
+constructor parameters. The `transport:` parameter accepts `Transport|TransportFactory|null`:
 `null` uses `DefaultTransportFactory`, a `TransportFactory` creates the transport, and a raw `Transport`
 is used directly. When an object implements both interfaces, `TransportFactory` takes precedence.
 Positional calls must be updated because `host` and `port` are replaced by the single `endpoint`
