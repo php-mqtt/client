@@ -413,8 +413,8 @@ class ProxyConnectionTest extends TestCase
         try {
             $transport->connect($settings);
             $this->fail('Expected the WebSocket upgrade to fail.');
-        } catch (ConnectingToBrokerFailedException) {
-            // The first upgrade response is invalid and must not leave the transport connected.
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertStringContainsString('WebSocket handshake failed', $exception->getMessage());
         }
 
         $this->assertFalse($transport->isConnected());

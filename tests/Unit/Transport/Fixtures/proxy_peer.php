@@ -2,6 +2,10 @@
 
 declare(strict_types=1);
 
+const PROXY_HEADER_END         = "\r\n\r\n";
+const PROXY_PADDING_RESPONSE   = "HTTP/1.1 200 Connection Established\r\nX-Padding: ";
+const PROXY_CONNECTED_RESPONSE = "HTTP/1.1 200 Connection Established\r\n\r\n";
+
 /**
  * Loopback HTTP CONNECT proxy test peer.
  *
@@ -41,7 +45,7 @@ if ($mode === 'delayed-read') {
 }
 
 $request = '';
-while (!str_contains($request, "\r\n\r\n") && !feof($client)) {
+while (!str_contains($request, PROXY_HEADER_END) && !feof($client)) {
     $chunk = fread($client, 8192);
     if ($chunk === false) {
         break;
@@ -141,25 +145,24 @@ if ($mode === 'oversized-headers') {
 }
 
 if ($mode === 'eof-after-headers') {
-    fwrite($client, "HTTP/1.1 200 Connection Established\r\n\r\n");
+    fwrite($client, PROXY_CONNECTED_RESPONSE);
     fclose($client);
     exit(0);
 }
 
 if ($mode === 'oversized-headers-by-one') {
-    $base   = "HTTP/1.1 200 Connection Established\r\nX-Padding: ";
-    $suffix = "\r\n\r\n";
-    $response = $base . str_repeat('x', 16_385 - strlen($base) - strlen($suffix)) . $suffix;
+    $suffix   = PROXY_HEADER_END;
+    $response = PROXY_PADDING_RESPONSE . str_repeat('x', 16_385 - strlen(PROXY_PADDING_RESPONSE) - strlen($suffix)) . $suffix;
     fwrite($client, $response);
     fclose($client);
     exit(0);
 }
 
 if (str_starts_with($mode, 'websocket-proxy-')) {
-    fwrite($client, "HTTP/1.1 200 Connection Established\r\n\r\n");
+    fwrite($client, PROXY_CONNECTED_RESPONSE);
 
     $upgradeRequest = '';
-    while (!str_contains($upgradeRequest, "\r\n\r\n") && !feof($client)) {
+    while (!str_contains($upgradeRequest, PROXY_HEADER_END) && !feof($client)) {
         $chunk = fread($client, 8192);
         if ($chunk === false || $chunk === '') {
             if (feof($client)) {
@@ -185,7 +188,7 @@ if (str_starts_with($mode, 'websocket-proxy-')) {
         exit(0);
     }
 
-    $accept = base64_encode(sha1(trim($matches[1]) . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
+    $accept = base64_encode(sha1(trim($matches[1]) . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true)); // NOSONAR - RFC 6455 requires SHA-1.
     fwrite(
         $client,
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -206,8 +209,8 @@ if (str_starts_with($mode, 'websocket-proxy-')) {
 }
 
 if ($mode === 'proxy-tls-wrong-host') {
-    $certFile = tempnam(sys_get_temp_dir(), 'proxy-cert-');
-    $keyFile  = tempnam(sys_get_temp_dir(), 'proxy-key-');
+    $certFile   = tempnam(sys_get_temp_dir(), 'proxy-cert-');
+    $keyFile    = tempnam(sys_get_temp_dir(), 'proxy-key-');
     $privateKey = openssl_pkey_new([
         'private_key_bits' => 2048,
         'private_key_type' => OPENSSL_KEYTYPE_RSA,
@@ -224,8 +227,7 @@ if ($mode === 'proxy-tls-wrong-host') {
     }
 
     $certificate = openssl_csr_sign($csr, null, $privateKey, 1, ['digest_alg' => 'sha256'], 1234);
-    if (
-        $certificate === false
+    if ($certificate === false
         || !openssl_x509_export($certificate, $certificatePem)
         || !openssl_pkey_export($privateKey, $privateKeyPem)
     ) {
@@ -236,13 +238,17 @@ if ($mode === 'proxy-tls-wrong-host') {
     file_put_contents($certFile, $certificatePem);
     file_put_contents($keyFile, $privateKeyPem);
 
-    fwrite($client, "HTTP/1.1 200 Connection Established\r\n\r\n");
+    fwrite($client, PROXY_CONNECTED_RESPONSE);
     stream_set_blocking($client, true);
     stream_context_set_option($client, 'ssl', 'local_cert', $certFile);
     stream_context_set_option($client, 'ssl', 'local_pk', $keyFile);
     stream_context_set_option($client, 'ssl', 'verify_peer', false);
     stream_context_set_option($client, 'ssl', 'allow_self_signed', true);
-    @stream_socket_enable_crypto($client, true, STREAM_CRYPTO_METHOD_TLS_SERVER);
+    @stream_socket_enable_crypto(
+        $client,
+        true,
+        STREAM_CRYPTO_METHOD_TLSv1_2_SERVER | STREAM_CRYPTO_METHOD_TLSv1_3_SERVER
+    );
 
     @fclose($client);
     @unlink($certFile);
@@ -253,9 +259,8 @@ if ($mode === 'proxy-tls-wrong-host') {
 if ($mode === 'status-204') {
     fwrite($client, "HTTP/1.1 204 No Content\r\n\r\n");
 } elseif ($mode === 'exact-max-headers') {
-    $base   = "HTTP/1.1 200 Connection Established\r\nX-Padding: ";
-    $suffix = "\r\n\r\n";
-    $response = $base . str_repeat('x', 16_384 - strlen($base) - strlen($suffix)) . $suffix;
+    $suffix   = PROXY_HEADER_END;
+    $response = PROXY_PADDING_RESPONSE . str_repeat('x', 16_384 - strlen(PROXY_PADDING_RESPONSE) - strlen($suffix)) . $suffix;
     fwrite($client, $response);
 } elseif ($mode === 'coalesced-response-trailing') {
     fwrite($client, "HTTP/1.1 200 Connection Established\r\nProxy-Agent: test-proxy\r\n\r\nEXTRA");
