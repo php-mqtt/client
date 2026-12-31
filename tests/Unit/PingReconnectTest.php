@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt3ProtocolVersion;
 use PHPUnit\Framework\TestCase;
@@ -16,7 +17,7 @@ class PingReconnectTest extends TestCase
     {
         $clock     = new FakeClock(1000.0);
         $transport = new FakeTransport();
-        $client    = new class ('localhost', 1883, 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, null, null, $transport, $clock) extends Mqtt3Client {
+        $client    = new class (Endpoint::createTcp('localhost', 1883), 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, transport: $transport, clock: $clock) extends Mqtt3Client {
             protected function performConnectionHandshake(bool $useCleanSession = false): void
             {
             }

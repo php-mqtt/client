@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\AcknowledgementHandle;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\MessageContext;
@@ -326,7 +327,7 @@ class Mqtt5ClientSubscribeTest extends TestCase
 
     private function createClient(string $prefix): Mqtt5Client
     {
-        $client = new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId($prefix));
+        $client = new Mqtt5Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $this->uniqueClientId($prefix));
 
         $this->clients[] = $client;
 

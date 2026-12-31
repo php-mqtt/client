@@ -9,6 +9,7 @@ namespace Tests\Feature;
 use PhpMqtt\Client\QualityOfService;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt3ProtocolVersion;
 use Tests\TestCase;
@@ -22,7 +23,7 @@ class ConnectWithCustomConnectionSettingsTest extends TestCase
 {
     public function test_connecting_using_mqtt31_with_custom_connection_settings_works_as_intended(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication, $this->uniqueClientId('test-custom-connection-settings'), Mqtt3ProtocolVersion::MQTT_3_1);
+        $client = new Mqtt3Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication), $this->uniqueClientId('test-custom-connection-settings'), Mqtt3ProtocolVersion::MQTT_3_1);
 
         $connectionSettings = (new ConnectionSettings)
             ->setLastWillTopic('foo/last/will')
@@ -34,16 +35,7 @@ class ConnectWithCustomConnectionSettingsTest extends TestCase
             ->setResendTimeout(3)
             ->setKeepAliveInterval(30)
             ->setUsername($this->mqttBrokerUsername)
-            ->setPassword($this->mqttBrokerPassword)
-            ->setUseTls(false)
-            ->setTlsCertificateAuthorityFile(null)
-            ->setTlsCertificateAuthorityPath(null)
-            ->setTlsClientCertificateFile(null)
-            ->setTlsClientCertificateKeyFile(null)
-            ->setTlsClientCertificateKeyPassphrase(null)
-            ->setTlsVerifyPeer(false)
-            ->setTlsVerifyPeerName(false)
-            ->setTlsSelfSignedAllowed(true);
+            ->setPassword($this->mqttBrokerPassword);
 
         $client->connect($connectionSettings);
 
@@ -54,7 +46,7 @@ class ConnectWithCustomConnectionSettingsTest extends TestCase
 
     public function test_connecting_using_mqtt311_with_custom_connection_settings_works_as_intended(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication, $this->uniqueClientId('test-custom-connection-settings'), Mqtt3ProtocolVersion::MQTT_3_1_1);
+        $client = new Mqtt3Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication), $this->uniqueClientId('test-custom-connection-settings'), Mqtt3ProtocolVersion::MQTT_3_1_1);
 
         $connectionSettings = (new ConnectionSettings)
             ->setLastWillTopic('foo/last/will')
@@ -66,16 +58,7 @@ class ConnectWithCustomConnectionSettingsTest extends TestCase
             ->setResendTimeout(3)
             ->setKeepAliveInterval(30)
             ->setUsername($this->mqttBrokerUsername)
-            ->setPassword($this->mqttBrokerPassword)
-            ->setUseTls(false)
-            ->setTlsCertificateAuthorityFile(null)
-            ->setTlsCertificateAuthorityPath(null)
-            ->setTlsClientCertificateFile(null)
-            ->setTlsClientCertificateKeyFile(null)
-            ->setTlsClientCertificateKeyPassphrase(null)
-            ->setTlsVerifyPeer(false)
-            ->setTlsVerifyPeerName(false)
-            ->setTlsSelfSignedAllowed(true);
+            ->setPassword($this->mqttBrokerPassword);
 
         $client->connect($connectionSettings);
 

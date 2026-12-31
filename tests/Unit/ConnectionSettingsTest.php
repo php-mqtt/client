@@ -8,26 +8,48 @@ use PhpMqtt\Client\ConnectionSettings;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Tests TLS crypto method configuration defaults and immutability.
+ * Tests that TLS configuration no longer lives on ConnectionSettings.
  *
  * @package Tests\Unit
  */
 class ConnectionSettingsTest extends TestCase
 {
-    public function testTlsCryptoMethodDefaultsToTls12AndTls13(): void
+    /**
+     * @dataProvider removedTlsMethodProvider
+     */
+    public function testTlsConfigurationMethodsWereRemoved(string $method): void
     {
-        $settings = new ConnectionSettings();
-
-        $this->assertSame(
-            STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,
-            $settings->getTlsCryptoMethod()
-        );
+        $this->assertFalse(method_exists(ConnectionSettings::class, $method));
     }
 
-    public function testTlsCryptoMethodCanBeConfigured(): void
+    /**
+     * @return array<string, array{string}>
+     */
+    public function removedTlsMethodProvider(): array
     {
-        $settings = (new ConnectionSettings())->setTlsCryptoMethod(STREAM_CRYPTO_METHOD_ANY_CLIENT);
-
-        $this->assertSame(STREAM_CRYPTO_METHOD_ANY_CLIENT, $settings->getTlsCryptoMethod());
+        return [
+            'setUseTls' => ['setUseTls'],
+            'shouldUseTls' => ['shouldUseTls'],
+            'setTlsVerifyPeer' => ['setTlsVerifyPeer'],
+            'shouldTlsVerifyPeer' => ['shouldTlsVerifyPeer'],
+            'setTlsVerifyPeerName' => ['setTlsVerifyPeerName'],
+            'shouldTlsVerifyPeerName' => ['shouldTlsVerifyPeerName'],
+            'setTlsSelfSignedAllowed' => ['setTlsSelfSignedAllowed'],
+            'isTlsSelfSignedAllowed' => ['isTlsSelfSignedAllowed'],
+            'setTlsCertificateAuthorityFile' => ['setTlsCertificateAuthorityFile'],
+            'getTlsCertificateAuthorityFile' => ['getTlsCertificateAuthorityFile'],
+            'setTlsCertificateAuthorityPath' => ['setTlsCertificateAuthorityPath'],
+            'getTlsCertificateAuthorityPath' => ['getTlsCertificateAuthorityPath'],
+            'setTlsClientCertificateFile' => ['setTlsClientCertificateFile'],
+            'getTlsClientCertificateFile' => ['getTlsClientCertificateFile'],
+            'setTlsClientCertificateKeyFile' => ['setTlsClientCertificateKeyFile'],
+            'getTlsClientCertificateKeyFile' => ['getTlsClientCertificateKeyFile'],
+            'setTlsClientCertificateKeyPassphrase' => ['setTlsClientCertificateKeyPassphrase'],
+            'getTlsClientCertificateKeyPassphrase' => ['getTlsClientCertificateKeyPassphrase'],
+            'setTlsAlpn' => ['setTlsAlpn'],
+            'getTlsAlpn' => ['getTlsAlpn'],
+            'setTlsCryptoMethod' => ['setTlsCryptoMethod'],
+            'getTlsCryptoMethod' => ['getTlsCryptoMethod'],
+        ];
     }
 }

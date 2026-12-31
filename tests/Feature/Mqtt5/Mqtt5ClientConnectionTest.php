@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\ReasonCode;
+use PhpMqtt\Client\TlsSettings;
 use PhpMqtt\Client\WillOptions;
 use Tests\TestCase;
 
@@ -21,7 +23,7 @@ class Mqtt5ClientConnectionTest extends TestCase
 {
     public function testClientConnectsNegotiatesAndDisconnects(): void
     {
-        $client = new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('mqtt5-connect'));
+        $client = new Mqtt5Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $this->uniqueClientId('mqtt5-connect'));
 
         $client->connect(null, true);
 
@@ -45,7 +47,7 @@ class Mqtt5ClientConnectionTest extends TestCase
 
     public function testClientConnectsWithExplicitCleanStartAndSessionExpiry(): void
     {
-        $client = new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('mqtt5-options'));
+        $client = new Mqtt5Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $this->uniqueClientId('mqtt5-options'));
         $settings = (new ConnectionSettings())
             ->setKeepAliveInterval(30)
             ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true, sessionExpiryInterval: 120));
@@ -65,7 +67,7 @@ class Mqtt5ClientConnectionTest extends TestCase
         $identity = (new ConnectionSettings())
             ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true, sessionExpiryInterval: 120));
 
-        $first = new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, $clientId);
+        $first = new Mqtt5Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $clientId);
         $first->connect($identity);
         $this->assertNotNull($first->getConnectionInfo());
         $this->assertFalse($first->getConnectionInfo()->sessionPresent);
@@ -75,8 +77,7 @@ class Mqtt5ClientConnectionTest extends TestCase
         $repository->addSubscription(new \PhpMqtt\Client\Subscription('session/#'));
 
         $second = new Mqtt5Client(
-            $this->mqttBrokerHost,
-            $this->mqttBrokerPort,
+            Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort),
             $clientId,
             repository: $repository
         );
@@ -96,11 +97,11 @@ class Mqtt5ClientConnectionTest extends TestCase
         $identity = (new ConnectionSettings())
             ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true, sessionExpiryInterval: 120));
 
-        $first = new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, $clientId);
+        $first = new Mqtt5Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $clientId);
         $first->connect($identity);
         $first->disconnect();
 
-        $second = new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, $clientId);
+        $second = new Mqtt5Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $clientId);
         $second->connect($identity);
 
         $this->assertNotNull($second->getConnectionInfo());
@@ -111,7 +112,7 @@ class Mqtt5ClientConnectionTest extends TestCase
 
     public function testClientReceivesAssignedClientIdentifierWhenConnectingWithEmptyClientId(): void
     {
-        $client = new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, '');
+        $client = new Mqtt5Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), '');
 
         $client->connect(null, true);
 
@@ -127,8 +128,7 @@ class Mqtt5ClientConnectionTest extends TestCase
     public function testClientAcceptsUsernameAndPasswordOnAuthenticatedListener(): void
     {
         $client = new Mqtt5Client(
-            $this->mqttBrokerHost,
-            $this->mqttBrokerPortWithAuthentication,
+            Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication),
             $this->uniqueClientId('mqtt5-auth')
         );
         $settings = (new ConnectionSettings())
@@ -147,8 +147,7 @@ class Mqtt5ClientConnectionTest extends TestCase
     public function testClientRejectsInvalidCredentialsWithErrorConnack(): void
     {
         $client = new Mqtt5Client(
-            $this->mqttBrokerHost,
-            $this->mqttBrokerPortWithAuthentication,
+            Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPortWithAuthentication),
             $this->uniqueClientId('mqtt5-auth-fail')
         );
         $settings = (new ConnectionSettings())
@@ -173,7 +172,7 @@ class Mqtt5ClientConnectionTest extends TestCase
 
     public function testClientConnectsWithBasicWill(): void
     {
-        $client = new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('mqtt5-will'));
+        $client = new Mqtt5Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $this->uniqueClientId('mqtt5-will'));
         $settings = (new ConnectionSettings())
             ->setMqtt5Options(new Mqtt5ConnectionOptions(
                 cleanStart: true,
@@ -194,16 +193,14 @@ class Mqtt5ClientConnectionTest extends TestCase
         }
 
         $client = new Mqtt5Client(
-            $this->mqttBrokerHost,
-            $this->mqttBrokerTlsPort,
+            Endpoint::createTls(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerTlsPort,
+                new TlsSettings(certificateAuthorityFile: $this->tlsCertificateDirectory . '/ca.crt'),
+            ),
             $this->uniqueClientId('mqtt5-tls')
         );
         $settings = (new ConnectionSettings())
-            ->setUseTls(true)
-            ->setTlsSelfSignedAllowed(false)
-            ->setTlsVerifyPeer(true)
-            ->setTlsVerifyPeerName(true)
-            ->setTlsCertificateAuthorityFile($this->tlsCertificateDirectory . '/ca.crt')
             ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true));
 
         $client->connect($settings);

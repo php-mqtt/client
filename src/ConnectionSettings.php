@@ -14,33 +14,22 @@ namespace PhpMqtt\Client;
  */
 class ConnectionSettings
 {
-    private ?string $username                          = null;
-    private ?string $password                          = null;
-    private bool $useBlockingSocket                    = false;
-    private int $connectTimeout                        = 60;
-    private int $socketTimeout                         = 5;
-    private int $resendTimeout                         = 10;
-    private int $keepAliveInterval                     = 10;
-    private bool $reconnectAutomatically               = false;
-    private int $maxReconnectAttempts                  = 3;
-    private int $delayBetweenReconnectAttempts         = 0;
-    private ?string $lastWillTopic                     = null;
-    private ?string $lastWillMessage                   = null;
-    private int $lastWillQualityOfService              = QualityOfService::AT_MOST_ONCE;
-    private bool $lastWillRetain                       = false;
-    private bool $useTls                               = false;
-    private bool $tlsVerifyPeer                        = true;
-    private bool $tlsVerifyPeerName                    = true;
-    private bool $tlsSelfSignedAllowed                 = false;
-    private ?string $tlsCertificateAuthorityFile       = null;
-    private ?string $tlsCertificateAuthorityPath       = null;
-    private ?string $tlsClientCertificateFile          = null;
-    private ?string $tlsClientCertificateKeyFile       = null;
-    private ?string $tlsClientCertificateKeyPassphrase = null;
-    private ?string $tlsAlpn                           = null;
-    private int $tlsCryptoMethod                       = STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
-    private ?ProxySettings $proxy                      = null;
-    private ?Mqtt5ConnectionOptions $mqtt5Options      = null;
+    private ?string $username                     = null;
+    private ?string $password                     = null;
+    private bool $useBlockingSocket               = false;
+    private int $connectTimeout                   = 60;
+    private int $socketTimeout                    = 5;
+    private int $resendTimeout                    = 10;
+    private int $keepAliveInterval                = 10;
+    private bool $reconnectAutomatically          = false;
+    private int $maxReconnectAttempts             = 3;
+    private int $delayBetweenReconnectAttempts    = 0;
+    private ?string $lastWillTopic                = null;
+    private ?string $lastWillMessage              = null;
+    private int $lastWillQualityOfService         = QualityOfService::AT_MOST_ONCE;
+    private bool $lastWillRetain                  = false;
+    private ?ProxySettings $proxy                 = null;
+    private ?Mqtt5ConnectionOptions $mqtt5Options = null;
 
     /**
      * The username used for authentication when connecting to the broker.
@@ -339,243 +328,6 @@ class ConnectionSettings
     public function shouldRetainLastWill(): bool
     {
         return $this->lastWillRetain;
-    }
-
-    /**
-     * This flag determines if TLS should be used for the connection. The port which is used to
-     * connect to the broker must support TLS connections.
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setUseTls(bool $useTls): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->useTls = $useTls;
-
-        return $copy;
-    }
-
-    public function shouldUseTls(): bool
-    {
-        return $this->useTls;
-    }
-
-    /**
-     * This flag determines if the peer certificate is verified, if TLS is used.
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setTlsVerifyPeer(bool $tlsVerifyPeer): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->tlsVerifyPeer = $tlsVerifyPeer;
-
-        return $copy;
-    }
-
-    public function shouldTlsVerifyPeer(): bool
-    {
-        return $this->tlsVerifyPeer;
-    }
-
-    /**
-     * This flag determines if the peer name is verified, if TLS is used.
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setTlsVerifyPeerName(bool $tlsVerifyPeerName): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->tlsVerifyPeerName = $tlsVerifyPeerName;
-
-        return $copy;
-    }
-
-    public function shouldTlsVerifyPeerName(): bool
-    {
-        return $this->tlsVerifyPeerName;
-    }
-
-    /**
-     * This flag determines if self signed certificates of the peer should be accepted.
-     * Setting this to TRUE implies a security risk and should be avoided for production
-     * scenarios and public services.
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setTlsSelfSignedAllowed(bool $tlsSelfSignedAllowed): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->tlsSelfSignedAllowed = $tlsSelfSignedAllowed;
-
-        return $copy;
-    }
-
-    public function isTlsSelfSignedAllowed(): bool
-    {
-        return $this->tlsSelfSignedAllowed;
-    }
-
-    /**
-     * The path to a Certificate Authority certificate which is used to verify the peer
-     * certificate, if TLS is used.
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setTlsCertificateAuthorityFile(?string $tlsCertificateAuthorityFile): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->tlsCertificateAuthorityFile = $tlsCertificateAuthorityFile;
-
-        return $copy;
-    }
-
-    public function getTlsCertificateAuthorityFile(): ?string
-    {
-        return $this->tlsCertificateAuthorityFile;
-    }
-
-    /**
-     * The path to a directory containing Certificate Authority certificates which are
-     * used to verify the peer certificate, if TLS is used.
-     *
-     * Certificate files in this directory must be named by the hash of the certificate,
-     * ending with ".0" (without quotes). The certificate hash can be retrieved using the
-     * openssl_x509_parse() function, which returns an array. The hash can be found in the
-     * array under the key "hash".
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setTlsCertificateAuthorityPath(?string $tlsCertificateAuthorityPath): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->tlsCertificateAuthorityPath = $tlsCertificateAuthorityPath;
-
-        return $copy;
-    }
-
-    public function getTlsCertificateAuthorityPath(): ?string
-    {
-        return $this->tlsCertificateAuthorityPath;
-    }
-
-    /**
-     * The path to a client certificate file used for authentication, if TLS is used.
-     *
-     * The client certificate must be PEM encoded. It may optionally contain the
-     * certificate chain of issuers. The certificate key can be included in this certificate
-     * file or in a separate file ({@see ConnectionSettings::setTlsClientCertificateKeyFile()}).
-     * A passphrase can be configured using {@see ConnectionSettings::setTlsClientCertificateKeyPassphrase()}.
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setTlsClientCertificateFile(?string $tlsClientCertificateFile): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->tlsClientCertificateFile = $tlsClientCertificateFile;
-
-        return $copy;
-    }
-
-    public function getTlsClientCertificateFile(): ?string
-    {
-        return $this->tlsClientCertificateFile;
-    }
-
-    /**
-     * The path to a client certificate key file used for authentication, if TLS is used.
-     *
-     * This option requires {@see ConnectionSettings::setTlsClientCertificateFile()}
-     * to be used as well.
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setTlsClientCertificateKeyFile(?string $tlsClientCertificateKeyFile): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->tlsClientCertificateKeyFile = $tlsClientCertificateKeyFile;
-
-        return $copy;
-    }
-
-    public function getTlsClientCertificateKeyFile(): ?string
-    {
-        return $this->tlsClientCertificateKeyFile;
-    }
-
-    /**
-     * The passphrase used to decrypt the private key of the client certificate,
-     * which in return is used for authentication, if TLS is used.
-     *
-     * This option requires {@see ConnectionSettings::setTlsClientCertificateFile()}
-     * and {@see ConnectionSettings::setTlsClientCertificateKeyFile()} to be used as well.
-     *
-     * Please be aware that your passphrase is not stored in secure memory when using this option.
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setTlsClientCertificateKeyPassphrase(?string $tlsClientCertificateKeyPassphrase): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->tlsClientCertificateKeyPassphrase = $tlsClientCertificateKeyPassphrase;
-
-        return $copy;
-    }
-
-    public function getTlsClientCertificateKeyPassphrase(): ?string
-    {
-        return $this->tlsClientCertificateKeyPassphrase;
-    }
-
-    /**
-     * The TLS ALPN is used to establish a TLS encrypted mqtt connection on port 443,
-     * which usually is reserved for TLS encrypted HTTP traffic.
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setTlsAlpn(?string $tlsAlpn): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->tlsAlpn = $tlsAlpn;
-
-        return $copy;
-    }
-
-    public function getTlsAlpn(): ?string
-    {
-        return $this->tlsAlpn;
-    }
-
-    /**
-     * The TLS crypto method flags passed to stream_socket_enable_crypto().
-     *
-     * Defaults to TLS 1.2 and TLS 1.3. Use STREAM_CRYPTO_METHOD_ANY_CLIENT to restore
-     * the previous behaviour, which also permits older TLS versions.
-     *
-     * @return ConnectionSettings A copy of the original object with the new setting applied.
-     */
-    public function setTlsCryptoMethod(int $tlsCryptoMethod): ConnectionSettings
-    {
-        $copy = clone $this;
-
-        $copy->tlsCryptoMethod = $tlsCryptoMethod;
-
-        return $copy;
-    }
-
-    public function getTlsCryptoMethod(): int
-    {
-        return $this->tlsCryptoMethod;
     }
 
     /**

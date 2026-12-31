@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Message;
 use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Mqtt3Client;
@@ -26,7 +27,7 @@ class QoS2RetransmissionTest extends TestCase
     {
         $repository = new MemoryRepository();
         $transport  = new FakeTransport();
-        $client     = new class ('localhost', 1883, 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, $repository, null, $transport, new FakeClock(1000.0)) extends Mqtt3Client {
+        $client     = new class (Endpoint::createTcp('localhost', 1883), 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, repository: $repository, transport: $transport, clock: new FakeClock(1000.0)) extends Mqtt3Client {
             protected function performConnectionHandshake(bool $useCleanSession = false): void
             {
             }

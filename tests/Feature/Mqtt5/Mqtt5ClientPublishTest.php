@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\AcknowledgementHandle;
 use PhpMqtt\Client\AcknowledgementResult;
 use PhpMqtt\Client\ConnectionSettings;
@@ -143,7 +144,7 @@ class Mqtt5ClientPublishTest extends TestCase
 
     private function createClient(string $clientId): Mqtt5Client
     {
-        return new Mqtt5Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId($clientId));
+        return new Mqtt5Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $this->uniqueClientId($clientId));
     }
 
     private function waitForAcknowledgement(Mqtt5Client $client, AcknowledgementHandle $handle, float $timeout = 3.0): void

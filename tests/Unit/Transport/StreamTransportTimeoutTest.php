@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Transport;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Runtime\SystemClock;
@@ -27,7 +28,7 @@ class StreamTransportTimeoutTest extends TestCase
 
         stream_set_blocking($pair[0], false);
 
-        $transport = new class ('localhost', 1883, new NullLogger(), new SystemClock()) extends StreamTransport {
+        $transport = new class (Endpoint::createTcp('localhost', 1883), new NullLogger(), new SystemClock()) extends StreamTransport {
             public function attach($socket, ConnectionSettings $settings): void
             {
                 $this->socket   = $socket;

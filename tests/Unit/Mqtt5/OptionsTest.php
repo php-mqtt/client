@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\AuthenticationChallenge;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\DisconnectOptions;
@@ -472,7 +473,7 @@ class OptionsTest extends TestCase
 
     public function testMqtt3ClientRejectsMqtt5ConnectionOptions(): void
     {
-        $client = new Mqtt3Client('localhost', 1883, 'test-client');
+        $client = new Mqtt3Client(Endpoint::createTcp('localhost', 1883), 'test-client');
         $settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions());
 
         $this->expectException(ConfigurationInvalidException::class);

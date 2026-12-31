@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Transport;
 
+use InvalidArgumentException;
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
+use PhpMqtt\Client\EndpointScheme;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\ProxySettings;
 use PhpMqtt\Client\Runtime\SystemClock;
+use PhpMqtt\Client\TlsSettings;
 use PhpMqtt\Client\Transport\StreamTransport;
 use PhpMqtt\Client\Transport\WebSocketTransport;
 use PHPUnit\Framework\TestCase;
@@ -338,13 +342,11 @@ class ProxyConnectionTest extends TestCase
         $requestFile = $this->temporaryFile();
         $proxyPort   = $this->startPeer('eof-after-headers', $requestFile);
 
-        $transport = $this->createTransport('broker.example.com', 8883, new NullLogger());
+        $transport = $this->createTlsTransport('broker.example.com', 8883, new NullLogger());
 
         try {
             $transport->connect(
                 (new ConnectionSettings())
-                    ->setUseTls(true)
-                    ->setTlsSelfSignedAllowed(true)
                     ->setConnectTimeout(2)
                     ->setSocketTimeout(2)
                     ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
@@ -369,15 +371,11 @@ class ProxyConnectionTest extends TestCase
         $requestFile = $this->temporaryFile();
         $proxyPort   = $this->startPeer('proxy-tls-wrong-host', $requestFile);
 
-        $transport = $this->createTransport('broker.example.com', 8883, new NullLogger());
+        $transport = $this->createTlsTransport('broker.example.com', 8883, new NullLogger());
 
         try {
             $transport->connect(
                 (new ConnectionSettings())
-                    ->setUseTls(true)
-                    ->setTlsVerifyPeer(true)
-                    ->setTlsVerifyPeerName(true)
-                    ->setTlsSelfSignedAllowed(true)
                     ->setConnectTimeout(2)
                     ->setSocketTimeout(2)
                     ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
@@ -394,15 +392,41 @@ class ProxyConnectionTest extends TestCase
         $this->assertFalse($transport->isConnected());
     }
 
+    public function testCertificateHostnameMismatchThroughProxyCanBeOverriddenWithPeerName(): void
+    {
+        if (!extension_loaded('openssl')) {
+            $this->markTestSkipped('The openssl extension is required for TLS fixture generation.');
+        }
+
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('proxy-tls-wrong-host', $requestFile);
+
+        $transport = $this->createTlsTransport(
+            'broker.example.com',
+            8883,
+            new NullLogger(),
+            new TlsSettings(allowSelfSigned: true, peerName: 'wrong.example')
+        );
+
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+        );
+
+        $this->assertTrue($transport->isConnected());
+
+        $transport->close();
+    }
+
     public function testFailedWebSocketUpgradeThroughProxyAllowsReconnect(): void
     {
         $firstProxyPort = $this->startPeer('websocket-proxy-invalid', $this->temporaryFile());
         $transport      = new WebSocketTransport(
-            host: 'broker.example.com',
-            port: 1883,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: '/mqtt',
+            Endpoint::createWebSocket('broker.example.com', 1883, '/mqtt'),
+            new NullLogger(),
+            new SystemClock(),
         );
 
         $settings = (new ConnectionSettings())
@@ -490,31 +514,11 @@ class ProxyConnectionTest extends TestCase
     /**
      * @dataProvider invalidBrokerHostProvider
      */
-    public function testRejectsInvalidBrokerHostBeforeSendingConnectRequest(string $host): void
+    public function testRejectsInvalidBrokerHostAtEndpointConstruction(string $host): void
     {
-        $requestFile = $this->temporaryFile();
-        $proxyPort   = $this->startPeer('success', $requestFile);
+        $this->expectException(InvalidArgumentException::class);
 
-        $transport = $this->createTransport($host, 1883, new NullLogger());
-
-        try {
-            $transport->connect(
-                (new ConnectionSettings())
-                    ->setConnectTimeout(2)
-                    ->setSocketTimeout(2)
-                    ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
-            );
-            $this->fail('Expected an invalid broker host to be rejected.');
-        } catch (ConnectingToBrokerFailedException $exception) {
-            $this->assertSame(
-                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR,
-                $exception->getCode()
-            );
-            $this->assertStringContainsString('broker host', $exception->getMessage());
-        }
-
-        $this->assertFalse($transport->isConnected());
-        $this->assertSame('', (string) file_get_contents($requestFile));
+        Endpoint::createTcp($host, 1883);
     }
 
     /**
@@ -539,31 +543,11 @@ class ProxyConnectionTest extends TestCase
     /**
      * @dataProvider invalidBrokerPortProvider
      */
-    public function testRejectsInvalidBrokerPortBeforeSendingConnectRequest(int $port): void
+    public function testRejectsInvalidBrokerPortAtEndpointConstruction(int $port): void
     {
-        $requestFile = $this->temporaryFile();
-        $proxyPort   = $this->startPeer('success', $requestFile);
+        $this->expectException(InvalidArgumentException::class);
 
-        $transport = $this->createTransport('broker.example.com', $port, new NullLogger());
-
-        try {
-            $transport->connect(
-                (new ConnectionSettings())
-                    ->setConnectTimeout(2)
-                    ->setSocketTimeout(2)
-                    ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
-            );
-            $this->fail('Expected an invalid broker port to be rejected.');
-        } catch (ConnectingToBrokerFailedException $exception) {
-            $this->assertSame(
-                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR,
-                $exception->getCode()
-            );
-            $this->assertStringContainsString('broker port', $exception->getMessage());
-        }
-
-        $this->assertFalse($transport->isConnected());
-        $this->assertSame('', (string) file_get_contents($requestFile));
+        Endpoint::createTcp('broker.example.com', $port);
     }
 
     /**
@@ -664,7 +648,21 @@ class ProxyConnectionTest extends TestCase
 
     private function createTransport(string $host, int $port, $logger): StreamTransport
     {
-        return new StreamTransport($host, $port, $logger, new SystemClock());
+        return new StreamTransport(Endpoint::createTcp($host, $port), $logger, new SystemClock());
+    }
+
+    private function createTlsTransport(
+        string $host,
+        int $port,
+        $logger,
+        ?TlsSettings $tls = null,
+    ): StreamTransport
+    {
+        return new StreamTransport(
+            new Endpoint(EndpointScheme::TLS, $host, $port, $tls ?? new TlsSettings(allowSelfSigned: true)),
+            $logger,
+            new SystemClock(),
+        );
     }
 
     /**

@@ -7,8 +7,10 @@ namespace PhpMqtt\Client\Transport;
 use InvalidArgumentException;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\Clock;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
+use PhpMqtt\Client\HostAddress;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -18,27 +20,14 @@ use Psr\Log\LoggerInterface;
  */
 final class WebSocketTransport extends StreamTransport
 {
-    private const RESERVED_HEADERS = [
-        'host',
-        'upgrade',
-        'connection',
-        'sec-websocket-key',
-        'sec-websocket-version',
-        'sec-websocket-protocol',
-        'sec-websocket-extensions',
-        'content-length',
-        'transfer-encoding',
-        'te',
-        'trailer',
-        'expect',
-    ];
-
     private const HANDSHAKE_MAX_BYTES = 16_384;
 
     /**
      * @var array<string, string>
      */
     private array $headers;
+
+    private string $path;
 
     private string $rawBuffer                      = '';
     private string $payloadBuffer                  = '';
@@ -52,33 +41,24 @@ final class WebSocketTransport extends StreamTransport
 
     /**
      * WebSocketTransport constructor.
-     *
-     * @param array<string, string> $headers Additional HTTP headers for the Upgrade request.
      */
     public function __construct(
-        private string $host,
-        private int $port,
+        Endpoint $endpoint,
         LoggerInterface $logger,
         Clock $clock,
-        private string $path = '/',
-        array $headers = [],
     )
     {
-        if ($this->host === '' || preg_match('/[\x00-\x20\x7f\/\\\\?#@]/', $this->host) === 1) {
-            throw new InvalidArgumentException(message: 'The WebSocket host must not be empty or contain whitespace, controls or URI delimiters.');
+        if (!$endpoint->getScheme()->isWebSocket()) {
+            throw new InvalidArgumentException('The WebSocket transport requires a ws or wss endpoint.');
         }
 
-        if (!str_starts_with($this->path, '/') || preg_match(pattern: '/[\x00-\x20\x7f#]/', subject: $this->path)) {
-            throw new InvalidArgumentException(message: 'The WebSocket path must start with / and contain no spaces, controls or fragment.');
-        }
-
-        $this->validateHeaders($headers);
-        $this->headers         = $headers;
+        $this->path            = $endpoint->getWebSocketPath();
+        $this->headers         = $endpoint->getWebSocketHeaders();
         $this->webSocketLogger = $logger;
         $this->webSocketClock  = $clock;
         $this->codec           = new WebSocketFrameCodec();
 
-        parent::__construct($this->host, $this->port, $logger, $clock);
+        parent::__construct($endpoint, $logger, $clock);
     }
 
     /**
@@ -201,7 +181,7 @@ final class WebSocketTransport extends StreamTransport
      */
     private function buildHostHeader(): string
     {
-        return $this->encodeAuthorityHost($this->host) . ':' . $this->port;
+        return HostAddress::encodeAuthorityHost($this->endpoint->getHost()) . ':' . $this->endpoint->getPort();
     }
 
     /**
@@ -630,47 +610,5 @@ final class WebSocketTransport extends StreamTransport
         $this->fragmentedPayload = '';
         $this->closeSent         = false;
         $this->pendingFailure    = null;
-    }
-
-    /**
-     * Validates the custom Upgrade request headers.
-     *
-     * @param array<mixed, mixed> $headers
-     */
-    private function validateHeaders(array $headers): void
-    {
-        $seen = [];
-
-        foreach ($headers as $name => $value) {
-            if (!is_string($name) || !is_string($value)) {
-                throw new InvalidArgumentException(message: 'WebSocket header names and values must be strings.');
-            }
-
-            if (preg_match(pattern: '/^[!#$%&\'*+\-.^_`|~0-9A-Za-z]+$/', subject: $name) !== 1) {
-                throw new InvalidArgumentException(message: sprintf('Invalid WebSocket header name "%s".', $name));
-            }
-
-            $normalized = strtolower($name);
-
-            if (in_array($normalized, self::RESERVED_HEADERS, true)) {
-                throw new InvalidArgumentException(message: sprintf(
-                    'The WebSocket header "%s" is managed by the transport and cannot be overridden.',
-                    $name
-                ));
-            }
-
-            if (isset($seen[$normalized])) {
-                throw new InvalidArgumentException(message: sprintf('Duplicate WebSocket header "%s".', $name));
-            }
-
-            if (preg_match(pattern: '/[\x00-\x08\x0a-\x1f\x7f]/', subject: $value) === 1) {
-                throw new InvalidArgumentException(message: sprintf(
-                    'The WebSocket header "%s" contains invalid control characters.',
-                    $name
-                ));
-            }
-
-            $seen[$normalized] = true;
-        }
     }
 }

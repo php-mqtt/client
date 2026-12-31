@@ -5,12 +5,11 @@ declare(strict_types=1);
 namespace Tests\Feature\Mqtt5;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\ReasonCode;
-use PhpMqtt\Client\Runtime\SystemClock;
-use PhpMqtt\Client\Transport\WebSocketTransport;
-use Psr\Log\NullLogger;
+use PhpMqtt\Client\TlsSettings;
 use Tests\TestCase;
 
 /**
@@ -72,15 +71,10 @@ class Mqtt5WebSocketTest extends TestCase
 
         $topic      = $this->uniqueTopic('mqtt5-websocket-tls');
         $payload    = 'hello mqtt5 secure websocket';
-        $subscriber = $this->createClient('subscriber-wss', $this->mqttBrokerWebSocketTlsPort);
-        $publisher  = $this->createClient('publisher-wss', $this->mqttBrokerWebSocketTlsPort);
+        $subscriber = $this->createClient('subscriber-wss', $this->mqttBrokerWebSocketTlsPort, true);
+        $publisher  = $this->createClient('publisher-wss', $this->mqttBrokerWebSocketTlsPort, true);
 
         $settings = (new ConnectionSettings())
-            ->setUseTls(true)
-            ->setTlsSelfSignedAllowed(false)
-            ->setTlsVerifyPeer(true)
-            ->setTlsVerifyPeerName(true)
-            ->setTlsCertificateAuthorityFile($this->tlsCertificateDirectory . '/ca.crt')
             ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true));
 
         $subscriber->connect($settings);
@@ -104,22 +98,22 @@ class Mqtt5WebSocketTest extends TestCase
         $subscriber->disconnect();
     }
 
-    private function createClient(string $prefix, ?int $port = null): Mqtt5Client
+    private function createClient(string $prefix, ?int $port = null, bool $secure = false): Mqtt5Client
     {
-        $port      = $port ?? $this->mqttBrokerWebSocketPort;
-        $transport = new WebSocketTransport(
-            host: $this->mqttBrokerHost,
-            port: $port,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: '/mqtt',
-        );
+        $port = $port ?? $this->mqttBrokerWebSocketPort;
+
+        $endpoint = $secure
+            ? Endpoint::createSecureWebSocket(
+                $this->mqttBrokerHost,
+                $port,
+                new TlsSettings(certificateAuthorityFile: $this->tlsCertificateDirectory . '/ca.crt'),
+                '/mqtt',
+            )
+            : Endpoint::createWebSocket($this->mqttBrokerHost, $port, '/mqtt');
 
         return new Mqtt5Client(
-            host: $this->mqttBrokerHost,
-            port: $port,
+            endpoint: $endpoint,
             clientId: $this->uniqueClientId($prefix),
-            transport: $transport,
         );
     }
 }

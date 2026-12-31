@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\AcknowledgementHandle;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
@@ -948,8 +949,7 @@ class Mqtt5SubscribeTest extends TestCase
         ?FakeClock $clock = null,
     ): Mqtt5Client {
         return new Mqtt5Client(
-            'localhost',
-            1883,
+            Endpoint::createTcp('localhost', 1883),
             'subscribe-client',
             repository: $repository ?? new MemoryRepository(),
             transport: new FakePeerTransport($peer),

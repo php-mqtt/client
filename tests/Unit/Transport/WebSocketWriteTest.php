@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Transport;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Runtime\SystemClock;
@@ -47,12 +48,10 @@ class WebSocketWriteTest extends TestCase
         $resultFile  = $this->temporaryFile();
         $peer        = $this->startPeer('capture-frame', [$requestFile, $resultFile]);
         $transport   = new WebSocketTransport(
-            host: '127.0.0.1',
-            port: $peer['port'],
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: '/mqtt',
-        );
+            Endpoint::createWebSocket('127.0.0.1', $peer['port'], '/mqtt'),
+            new NullLogger(),
+            new SystemClock(),
+            );
         $transport->connect(new ConnectionSettings());
 
         $written = $length === null ? $transport->write($data) : $transport->write($data, $length);
@@ -84,11 +83,10 @@ class WebSocketWriteTest extends TestCase
     public function testWritingWhileDisconnectedThrows(): void
     {
         $transport = new WebSocketTransport(
-            host: '127.0.0.1',
-            port: 8083,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-        );
+            Endpoint::createWebSocket('127.0.0.1', 8083),
+            new NullLogger(),
+            new SystemClock(),
+            );
 
         $this->expectException(DataTransferException::class);
         $this->expectExceptionCode(DataTransferException::EXCEPTION_TX_DATA);

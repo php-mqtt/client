@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Unit\Transport;
 
 use InvalidArgumentException;
+use PhpMqtt\Client\Endpoint;
+use PhpMqtt\Client\Logger;
 use PhpMqtt\Client\MessageProcessors\Mqtt311MessageProcessor;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt3ProtocolVersion;
@@ -30,39 +32,36 @@ class WebSocketTransportConstructionTest extends TestCase
     public function testDefaultsPathAndHeaders(): void
     {
         $transport = new WebSocketTransport(
-            host: 'localhost',
-            port: 8083,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
+            Endpoint::createWebSocket('localhost', 8083),
+            new NullLogger(),
+            new SystemClock(),
         );
 
         $this->assertSame('/', (new \ReflectionProperty($transport, 'path'))->getValue($transport));
         $this->assertSame([], (new \ReflectionProperty($transport, 'headers'))->getValue($transport));
     }
 
-    public function testNamedArgumentsUseHostAndPort(): void
+    public function testNamedArgumentsUseEndpoint(): void
     {
+        $endpoint  = Endpoint::createWebSocket('broker.example.com', 8083);
         $transport = new WebSocketTransport(
-            host: 'broker.example.com',
-            port: 8083,
+            endpoint: $endpoint,
             logger: new NullLogger(),
             clock: new SystemClock(),
         );
 
-        $this->assertSame('broker.example.com', (new \ReflectionProperty($transport, 'host'))->getValue($transport));
-        $this->assertSame(8083, (new \ReflectionProperty($transport, 'port'))->getValue($transport));
+        $this->assertSame($endpoint, (new \ReflectionProperty($transport, 'endpoint'))->getValue($transport));
+        $this->assertSame('broker.example.com', $transport->getEndpoint()->getHost());
+        $this->assertSame(8083, $transport->getEndpoint()->getPort());
     }
 
     public function testAcceptsExplicitPathAndHeaders(): void
     {
         $headers   = ['Origin' => 'https://app.example.com', 'X-Tenant' => 'acme'];
         $transport = new WebSocketTransport(
-            host: 'localhost',
-            port: 8083,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: '/custom?tenant=a',
-            headers: $headers,
+            Endpoint::createWebSocket('localhost', 8083, '/custom?tenant=a', $headers),
+            new NullLogger(),
+            new SystemClock(),
         );
 
         $this->assertSame('/custom?tenant=a', (new \ReflectionProperty($transport, 'path'))->getValue($transport));
@@ -169,34 +168,42 @@ class WebSocketTransportConstructionTest extends TestCase
             'X-Tenant' => 'acme',
         ];
         $transport = new WebSocketTransport(
-            host: 'localhost',
-            port: 8083,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            headers: $headers,
+            Endpoint::createWebSocket('localhost', 8083, '/', $headers),
+            new NullLogger(),
+            new SystemClock(),
         );
 
         $this->assertSame($headers, (new \ReflectionProperty($transport, 'headers'))->getValue($transport));
     }
 
+    public function testRejectsNonWebSocketEndpoint(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('The WebSocket transport requires a ws or wss endpoint.');
+
+        new WebSocketTransport(Endpoint::createTcp('localhost', 1883), new NullLogger(), new SystemClock()); // NOSONAR
+    }
+
+    public function testStreamTransportRejectsWebSocketEndpoint(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('The stream transport requires a tcp or tls endpoint.');
+
+        new StreamTransport(Endpoint::createWebSocket('localhost', 8083), new NullLogger(), new SystemClock()); // NOSONAR
+    }
+
     public function testCanBeInjectedIntoBothClients(): void
     {
-        $transport = new WebSocketTransport(
-            host: 'localhost',
-            port: 8083,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-        );
+        $endpoint  = Endpoint::createWebSocket('localhost', 8083);
+        $transport = new WebSocketTransport($endpoint, new NullLogger(), new SystemClock());
 
         $mqtt3 = new Mqtt3Client(
-            host: 'localhost',
-            port: 8083,
+            endpoint: $endpoint,
             clientId: 'mqtt3',
             transport: $transport,
         );
         $mqtt5 = new Mqtt5Client(
-            host: 'localhost',
-            port: 8083,
+            endpoint: $endpoint,
             clientId: 'mqtt5',
             transport: $transport,
         );
@@ -205,24 +212,23 @@ class WebSocketTransportConstructionTest extends TestCase
         $this->assertSame($transport, $this->transportOf($mqtt5));
     }
 
-    public function testMqtt3WithWebSocketFactoryConfiguresClientAndTransport(): void
+    public function testMqtt3WithWebSocketEndpointConfiguresClientAndTransport(): void
     {
-        $clock  = new FakeClock();
-        $logger = new RecordingLogger();
+        $clock    = new FakeClock();
+        $logger   = new RecordingLogger();
+        $endpoint = Endpoint::createWebSocket('broker.example.com', 8083, '/custom', ['Authorization' => 'Bearer token']);
 
-        $client = Mqtt3Client::createWithWebSockets(
-            host: 'broker.example.com',
-            port: 8083,
+        $client = new Mqtt3Client(
+            endpoint: $endpoint,
             clientId: 'mqtt3-websocket-client',
             protocol: Mqtt3ProtocolVersion::MQTT_3_1_1,
             logger: $logger,
             clock: $clock,
-            path: '/custom',
-            headers: ['Authorization' => 'Bearer token'],
         );
 
         $transport = $this->transportOf($client);
         $this->assertInstanceOf(WebSocketTransport::class, $transport);
+        $this->assertSame($endpoint, $client->getEndpoint());
         $this->assertSame('broker.example.com', $client->getHost());
         $this->assertSame(8083, $client->getPort());
         $this->assertSame('mqtt3-websocket-client', $client->getClientId());
@@ -230,59 +236,59 @@ class WebSocketTransportConstructionTest extends TestCase
             Mqtt311MessageProcessor::class,
             (new \ReflectionProperty($client, 'messageProcessor'))->getValue($client)
         );
-        $this->assertSame('broker.example.com', (new \ReflectionProperty($transport, 'host'))->getValue($transport));
-        $this->assertSame(8083, (new \ReflectionProperty($transport, 'port'))->getValue($transport));
+        $this->assertSame('broker.example.com', $transport->getEndpoint()->getHost());
+        $this->assertSame(8083, $transport->getEndpoint()->getPort());
         $this->assertSame('/custom', (new \ReflectionProperty($transport, 'path'))->getValue($transport));
         $this->assertSame(
             ['Authorization' => 'Bearer token'],
             (new \ReflectionProperty($transport, 'headers'))->getValue($transport)
         );
-        $this->assertSame($logger, (new \ReflectionProperty($transport, 'webSocketLogger'))->getValue($transport));
+        $this->assertInstanceOf(Logger::class, (new \ReflectionProperty($transport, 'webSocketLogger'))->getValue($transport));
         $this->assertSame($clock, (new \ReflectionProperty($transport, 'webSocketClock'))->getValue($transport));
     }
 
-    public function testMqtt5WithWebSocketFactoryConfiguresClientAndTransport(): void
+    public function testMqtt5WithWebSocketEndpointConfiguresClientAndTransport(): void
     {
         $clock          = new FakeClock();
         $logger         = new RecordingLogger();
         $driver         = new FakeProtocolDriver();
         $authentication = static fn (): string => 'secret';
-        $client         = Mqtt5Client::createWithWebSockets(
-            host: 'broker.example.com',
-            port: 8084,
+        $endpoint       = Endpoint::createWebSocket('broker.example.com', 8084, '/mqtt5', ['X-Tenant' => 'acme']);
+
+        $client = new Mqtt5Client(
+            endpoint: $endpoint,
             clientId: 'mqtt5-websocket-client',
             protocol: Mqtt5ProtocolVersion::MQTT_5_0,
             logger: $logger,
             clock: $clock,
             driver: $driver,
             authenticationHandler: $authentication,
-            path: '/mqtt5',
-            headers: ['X-Tenant' => 'acme'],
         );
 
         $transport = $this->transportOf($client);
         $this->assertInstanceOf(WebSocketTransport::class, $transport);
+        $this->assertSame($endpoint, $client->getEndpoint());
         $this->assertSame('broker.example.com', $client->getHost());
         $this->assertSame(8084, $client->getPort());
         $this->assertSame('mqtt5-websocket-client', $client->getClientId());
         $this->assertSame(Mqtt5ProtocolVersion::MQTT_5_0, $client->getProtocolVersion());
         $this->assertSame($driver, (new \ReflectionProperty($client, 'driver'))->getValue($client));
         $this->assertSame($authentication, $driver->authenticationHandler);
-        $this->assertSame('broker.example.com', (new \ReflectionProperty($transport, 'host'))->getValue($transport));
-        $this->assertSame(8084, (new \ReflectionProperty($transport, 'port'))->getValue($transport));
+        $this->assertSame('broker.example.com', $transport->getEndpoint()->getHost());
+        $this->assertSame(8084, $transport->getEndpoint()->getPort());
         $this->assertSame('/mqtt5', (new \ReflectionProperty($transport, 'path'))->getValue($transport));
         $this->assertSame(
             ['X-Tenant' => 'acme'],
             (new \ReflectionProperty($transport, 'headers'))->getValue($transport)
         );
-        $this->assertSame($logger, (new \ReflectionProperty($transport, 'webSocketLogger'))->getValue($transport));
+        $this->assertInstanceOf(Logger::class, (new \ReflectionProperty($transport, 'webSocketLogger'))->getValue($transport));
         $this->assertSame($clock, (new \ReflectionProperty($transport, 'webSocketClock'))->getValue($transport));
     }
 
-    public function testWebSocketFactoriesUseDefaultPathAndNoHeaders(): void
+    public function testWebSocketEndpointsUseDefaultPathAndNoHeaders(): void
     {
-        $mqtt3      = Mqtt3Client::createWithWebSockets('localhost', 8083);
-        $mqtt5      = Mqtt5Client::createWithWebSockets('localhost', 8083);
+        $mqtt3      = new Mqtt3Client(Endpoint::createWebSocket('localhost', 8083));
+        $mqtt5      = new Mqtt5Client(Endpoint::createWebSocket('localhost', 8083));
         $transport3 = $this->transportOf($mqtt3);
         $transport5 = $this->transportOf($mqtt5);
 
@@ -292,17 +298,23 @@ class WebSocketTransportConstructionTest extends TestCase
         $this->assertSame([], (new \ReflectionProperty($transport5, 'headers'))->getValue($transport5));
     }
 
-    public function testWebSocketFactoryValidatesTransportOptions(): void
+    public function testEndpointValidatesWebSocketOptions(): void
     {
         $this->expectException(InvalidArgumentException::class);
 
-        Mqtt3Client::createWithWebSockets('localhost', 8083, path: 'mqtt');
+        Endpoint::createWebSocket('localhost', 8083, 'mqtt');
+    }
+
+    public function testWebSocketFactoryWasRemoved(): void
+    {
+        $this->assertFalse(method_exists(Mqtt3Client::class, 'createWithWebSockets'));
+        $this->assertFalse(method_exists(Mqtt5Client::class, 'createWithWebSockets'));
     }
 
     public function testClientsKeepStreamTransportByDefault(): void
     {
-        $mqtt3 = new Mqtt3Client('localhost', 1883, 'client');
-        $mqtt5 = new Mqtt5Client('localhost', 1883, 'mqtt5');
+        $mqtt3 = new Mqtt3Client(Endpoint::createTcp('localhost', 1883), 'client');
+        $mqtt5 = new Mqtt5Client(Endpoint::createTcp('localhost', 1883), 'mqtt5');
 
         $this->assertInstanceOf(StreamTransport::class, $this->transportOf($mqtt3));
         $this->assertInstanceOf(StreamTransport::class, $this->transportOf($mqtt5));
@@ -311,7 +323,7 @@ class WebSocketTransportConstructionTest extends TestCase
     public function testCustomTransportInjectionStillWorks(): void
     {
         $transport = new FakeTransport();
-        $mqtt3     = new Mqtt3Client('localhost', 1883, 'client', transport: $transport);
+        $mqtt3     = new Mqtt3Client(Endpoint::createTcp('localhost', 1883), 'client', transport: $transport);
 
         $this->assertSame($transport, $this->transportOf($mqtt3));
     }
@@ -322,12 +334,9 @@ class WebSocketTransportConstructionTest extends TestCase
     private function createTransport(string $path = '/mqtt', array $headers = [], string $host = 'localhost'): WebSocketTransport
     {
         return new WebSocketTransport(
-            host: $host,
-            port: 8083,
-            logger: new NullLogger(),
-            clock: new SystemClock(),
-            path: $path,
-            headers: $headers,
+            Endpoint::createWebSocket($host, 8083, $path, $headers),
+            new NullLogger(),
+            new SystemClock(),
         );
     }
 

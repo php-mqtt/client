@@ -2,10 +2,42 @@
 
 ## Unreleased
 
+### Breaking Changes
+
+- `Mqtt3Client` and `Mqtt5Client` constructors now take a single `Endpoint` instead of `host` and `port`. The endpoint is the
+  single source of truth for scheme, host, port, TLS settings and WebSocket path/headers; `getHost()`, `getPort()` and logger
+  metadata are derived from it. Use `Endpoint::createTcp()`, `Endpoint::createTls()`, `Endpoint::createWebSocket()` or
+  `Endpoint::createSecureWebSocket()`, or construct `new Endpoint(scheme: EndpointScheme::TLS, host: ..., port: ...)` directly.
+  Positional calls with `host`/`port` and named `host:`/`port:` arguments must be migrated; the relative order of remaining constructor parameters is unchanged. See `MIGRATE_3.x_to_4.x.md`.
+- All TLS configuration moved from `ConnectionSettings` to the immutable `TlsSettings` attached to a TLS or secure WebSocket
+  `Endpoint`. `setUseTls()`, `shouldUseTls()`, `setTlsVerifyPeer()`, `setTlsVerifyPeerName()`, `setTlsSelfSignedAllowed()`,
+  `setTlsCertificateAuthorityFile()`, `setTlsCertificateAuthorityPath()`, `setTlsClientCertificateFile()`,
+  `setTlsClientCertificateKeyFile()`, `setTlsClientCertificateKeyPassphrase()`, `setTlsAlpn()`, `setTlsCryptoMethod()` and their
+  getters were removed. TLS is enabled only by `EndpointScheme::TLS` or `EndpointScheme::WSS`.
+- `StreamTransport` and `WebSocketTransport` constructors now take `(Endpoint, LoggerInterface, Clock)`. `WebSocketTransport`
+  requires a `ws`/`wss` endpoint and `StreamTransport` requires a `tcp`/`tls` endpoint.
+- The unreleased `Mqtt3Client::createWithWebSockets()` and `Mqtt5Client::createWithWebSockets()` factories were removed without a
+  deprecation cycle in favor of a `ws`/`wss` `Endpoint` and the default transport factory.
+
 ### Added
 
-- Added opt-in MQTT-over-WebSocket transport through the new `WebSocketTransport` (path defaults to `/`), injected into `Mqtt3Client` or `Mqtt5Client` via the existing `transport` constructor argument, including `ws://`, `wss://`, optional validated HTTP Upgrade headers, fragmented binary messages and WebSocket control-frame handling. `Mqtt3Client::createWithWebSockets()` and `Mqtt5Client::createWithWebSockets()` static factories simplify configuration by taking the endpoint once and constructing the transport internally. Existing client constructors and TCP/TLS behavior are unchanged.
-- Added HTTP `CONNECT` proxy tunnel support through `ConnectionSettings::setProxy()` and `ProxySettings`, including optional Basic authentication, IPv4/IPv6 broker authorities, end-to-end TLS peer verification through the tunnel, and transparent support for MQTT over TCP/TLS and WebSocket transports. Proxy protocol and authentication failures use `ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR`; socket and TLS failures retain their existing error codes.
+- Added immutable `Endpoint`, `EndpointScheme` (`tcp`, `tls`, `ws`, `wss`) and `TlsSettings` value objects for endpoint/TLS
+  configuration, with construction-time validation for scheme/TLS contradictions, WebSocket path/headers, hosts (IPv4, hostnames,
+  bracketed/bare/scoped IPv6), ports and structural certificate combinations. TLS certificate and key file existence is validated
+  when `connect()` is called. Default ports are 1883/8883 for `tcp`/`tls` and 80/443 for `ws`/`wss`; explicit port overrides are
+  supported.
+- Added optional `TlsSettings::$peerName` to override the TLS SNI and certificate hostname verification target independently of
+  the endpoint host.
+- Added the `Contracts\TransportFactory` seam and default `Transport\DefaultTransportFactory` mapping `tcp`/`tls` to
+  `StreamTransport` and `ws`/`wss` to `WebSocketTransport`. Clients accept a single `Transport|TransportFactory|null $transport`
+  constructor argument (`null` uses the default factory, a `TransportFactory` takes precedence if an object implements both
+  interfaces, and a raw `Transport` is used directly). `getEndpoint()` was added to both clients and built-in transports.
+- Added opt-in MQTT-over-WebSocket support through `EndpointScheme::WS` and `EndpointScheme::WSS`, including path (default `/`),
+  optional validated HTTP Upgrade headers, fragmented binary messages and WebSocket control-frame handling.
+- Added HTTP `CONNECT` proxy tunnel support through `ConnectionSettings::setProxy()` and `ProxySettings`, including optional Basic
+  authentication, IPv4/IPv6 broker authorities, end-to-end TLS peer verification through the tunnel, and transparent support for
+  MQTT over TCP/TLS and WebSocket transports. Proxy protocol and authentication failures use
+  `ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR`; socket and TLS failures retain their existing error codes.
 
 ### Fixed
 

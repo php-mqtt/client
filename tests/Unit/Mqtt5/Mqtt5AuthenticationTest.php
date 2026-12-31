@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mqtt5;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\AuthenticationChallenge;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
@@ -548,8 +549,7 @@ class Mqtt5AuthenticationTest extends TestCase
         }
 
         return new Mqtt5Client(
-            'localhost',
-            1883,
+            Endpoint::createTcp('localhost', 1883),
             $clientId,
             transport: new FakePeerTransport($peer),
             clock: new FakeClock(),

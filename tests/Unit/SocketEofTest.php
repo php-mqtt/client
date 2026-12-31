@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Unit;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Logger;
 use PhpMqtt\Client\Mqtt3Client;
@@ -18,7 +19,7 @@ class SocketEofTest extends TestCase
     public function testDetectedEofClearsConnectionState(): void
     {
         $logger    = new Logger('localhost', 1883, 'test');
-        $transport = new class ('localhost', 1883, $logger, new FakeClock()) extends StreamTransport {
+        $transport = new class (Endpoint::createTcp('localhost', 1883), $logger, new FakeClock()) extends StreamTransport {
             public function connect(ConnectionSettings $settings): void
             {
                 $this->settings = $settings;
@@ -26,7 +27,7 @@ class SocketEofTest extends TestCase
                 fread($this->socket, 1);
             }
         };
-        $client = new class ('localhost', 1883, 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, null, null, $transport, new FakeClock()) extends Mqtt3Client {
+        $client = new class (Endpoint::createTcp('localhost', 1883), 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, transport: $transport, clock: new FakeClock()) extends Mqtt3Client {
             protected function performConnectionHandshake(bool $useCleanSession = false): void
             {
             }

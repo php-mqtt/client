@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Transport;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Logger;
@@ -53,7 +54,7 @@ class SocketWriteTest extends TestCase
         $clock  = new FakeClock();
         $logger = new Logger('localhost', 1883, 'test');
 
-        $transport = new class ('localhost', 1883, $logger, $clock) extends StreamTransport {
+        $transport = new class (Endpoint::createTcp('localhost', 1883), $logger, $clock) extends StreamTransport {
             public function connect(ConnectionSettings $settings): void
             {
                 $this->settings = $settings;

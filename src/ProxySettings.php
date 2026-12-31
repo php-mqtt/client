@@ -8,7 +8,7 @@ namespace PhpMqtt\Client;
  * Immutable settings for an HTTP CONNECT proxy used to tunnel the broker connection.
  *
  * The proxy is contacted over plain TCP. TLS to the broker is negotiated through the
- * resulting tunnel when {@see ConnectionSettings::shouldUseTls()} is enabled.
+ * resulting tunnel when the endpoint uses TLS ({@see Endpoint::isTls()}).
  * TLS-to-proxy connections (HTTPS proxies) are intentionally unsupported, because combining them
  * with end-to-end broker TLS would require nested TLS, which PHP's stream layer does not support.
  *
@@ -26,44 +26,9 @@ final class ProxySettings
         public readonly ?string $password = null,
     )
     {
-        if ($this->host === '' || preg_match('/[\x00-\x20\x7f\/\\\\?#@]/', $this->host) === 1) {
-            throw new \InvalidArgumentException(
-                message: 'The proxy host must not be empty or contain whitespace, controls or URI delimiters.'
-            );
-        }
-
-        $hostForValidation = $this->host;
-        $wasBracketed      = false;
-        $hadZone           = false;
-        if (str_contains($hostForValidation, '[') || str_contains($hostForValidation, ']')) {
-            if (!str_starts_with($hostForValidation, '[') || !str_ends_with($hostForValidation, ']') || strlen($hostForValidation) <= 2) {
-                throw new \InvalidArgumentException(message: 'The proxy host contains malformed IPv6 brackets.');
-            }
-
-            $hostForValidation = substr($hostForValidation, 1, -1);
-            $wasBracketed      = true;
-        }
-
-        if (str_contains($hostForValidation, '%')) {
-            [$hostForValidation, $zone] = explode('%', $hostForValidation, 2);
-            if ($zone === '' || preg_match('/^[A-Za-z0-9._~-]+$/', $zone) !== 1) {
-                throw new \InvalidArgumentException(message: 'The proxy host contains an invalid IPv6 zone identifier.');
-            }
-
-            $hadZone = true;
-        }
-
-        if (str_contains($hostForValidation, ':')) {
-            $packedAddress = @inet_pton($hostForValidation);
-            if ($packedAddress === false || strlen($packedAddress) !== 16) {
-                throw new \InvalidArgumentException(message: 'The proxy host contains invalid IPv6 or port syntax.');
-            }
-        } elseif ($wasBracketed) {
-            throw new \InvalidArgumentException(message: 'The proxy host contains malformed IPv6 brackets.');
-        }
-
-        if ($hadZone && !str_contains($hostForValidation, ':')) {
-            throw new \InvalidArgumentException(message: 'The proxy host contains an IPv6 zone identifier without an IPv6 address.');
+        $hostError = HostAddress::validationError($this->host);
+        if ($hostError !== null) {
+            throw new \InvalidArgumentException(message: 'The proxy host ' . $hostError);
         }
 
         if ($this->port < 1 || $this->port > 65_535) {

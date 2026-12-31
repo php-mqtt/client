@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
 use Tests\TestCase;
 
@@ -18,7 +19,7 @@ class LoopEventHandlerTest extends TestCase
 {
     public function test_loop_event_handlers_are_called_for_each_loop_iteration(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-loop-event-handler'));
+        $client = new Mqtt3Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $this->uniqueClientId('test-loop-event-handler'));
 
         $loopCount           = 0;
         $previousElapsedTime = 0;
@@ -46,7 +47,7 @@ class LoopEventHandlerTest extends TestCase
 
     public function test_loop_event_handler_can_be_unregistered_and_will_not_be_called_anymore(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-loop-event-handler'));
+        $client = new Mqtt3Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $this->uniqueClientId('test-loop-event-handler'));
 
         $loopCount = 0;
         $handler = function (Mqtt3Client $client) use (&$loopCount) {
@@ -77,7 +78,7 @@ class LoopEventHandlerTest extends TestCase
 
     public function test_all_loop_event_handlers_can_be_unregistered_and_will_not_be_called_anymore(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-loop-event-handler'));
+        $client = new Mqtt3Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $this->uniqueClientId('test-loop-event-handler'));
 
         $loopCount1 = 0;
         $loopCount2 = 0;
@@ -115,7 +116,7 @@ class LoopEventHandlerTest extends TestCase
 
     public function test_loop_event_handlers_can_throw_exceptions_which_does_not_affect_other_handlers_or_the_application(): void
     {
-        $client = new Mqtt3Client($this->mqttBrokerHost, $this->mqttBrokerPort, $this->uniqueClientId('test-publish-event-handler'));
+        $client = new Mqtt3Client(Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort), $this->uniqueClientId('test-publish-event-handler'));
 
         $loopCount = 0;
         $handler1  = function () {
