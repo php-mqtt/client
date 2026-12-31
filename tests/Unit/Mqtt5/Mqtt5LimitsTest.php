@@ -10,6 +10,7 @@ use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\PendingIncomingPublish;
+use PhpMqtt\Client\PublishedMessage;
 use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\Repositories\MemoryRepository;
@@ -786,6 +787,182 @@ class Mqtt5LimitsTest extends TestCase
         $this->assertCount(1, $secondReplay);
         $this->assertFalse($secondReplay[0]->decoded['dup']);
         $this->assertFalse($second->isSettled());
+    }
+
+    public function testRepeatedAliasOnlyPublishesPreserveEstablishedTopicMapping(): void
+    {
+        $peer                    = new ScriptedPeer();
+        $peer->autoAckPublish    = false;
+        $peer->connackProperties = ['topicAliasMaximum' => 5];
+
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository);
+
+        $this->connectClient($client);
+
+        $alias = new PublishOptions(topicAlias: 1);
+
+        $client->publishWithOptions('events/alias', 'one', 0, false, $alias);
+        $client->publishWithOptions('', 'two', 0, false, $alias);
+        $client->publishWithOptions('', 'three', 0, false, $alias);
+
+        $handle = $client->publishWithOptions('', 'four', 1, false, $alias);
+        $this->assertNotNull($handle);
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+
+        $this->assertCount(4, $publishes);
+        $this->assertSame(
+            ['events/alias', '', '', ''],
+            array_map(static fn ($packet): string => $packet->decoded['topic'], $publishes)
+        );
+        $this->assertSame(
+            [null, 'events/alias', 'events/alias', 'events/alias'],
+            array_map(static fn ($packet): ?string => $packet->decoded['resolvedTopic'] ?? null, $publishes)
+        );
+
+        $pending = $repository->getPendingOutgoingMessage($handle->packetIdentifier);
+
+        $this->assertInstanceOf(PublishedMessage::class, $pending);
+        $this->assertSame('events/alias', $pending->getTopicName());
+    }
+
+    public function testQueuedAliasOnlyPublishPreservesTopicAfterEarlierAliasOnlySend(): void
+    {
+        $peer                    = new ScriptedPeer();
+        $peer->autoAckPublish    = false;
+        $peer->connackProperties = ['receiveMaximum' => 2, 'topicAliasMaximum' => 5];
+
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository);
+
+        $this->connectClient($client);
+
+        $alias  = new PublishOptions(topicAlias: 1);
+        $first  = $client->publishWithOptions('events/alias', 'one', 1, false, $alias);
+        $second = $client->publishWithOptions('', 'two', 1, false, $alias);
+        $third  = $client->publishWithOptions('', 'three', 2, false, $alias);
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+        $this->assertNotNull($third);
+
+        $this->assertCount(2, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+
+        $pending = $repository->getPendingOutgoingMessage($third->packetIdentifier);
+
+        $this->assertInstanceOf(PublishedMessage::class, $pending);
+        $this->assertSame('events/alias', $pending->getTopicName());
+
+        $peer->sendPubAck($first->packetIdentifier);
+        $client->loopOnce(0.0);
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+
+        $this->assertCount(3, $publishes);
+        $this->assertSame('events/alias', $publishes[2]->decoded['topic']);
+        $this->assertSame(1, $publishes[2]->decoded['properties']['topicAlias']);
+        $this->assertSame('events/alias', $peer->resolveClientTopicAlias(1));
+    }
+
+    public function testReconnectReplayReestablishesTopicAliasMappingForRepeatedAliasOnlyPublishes(): void
+    {
+        $peer                    = new ScriptedPeer();
+        $peer->autoAckPublish    = false;
+        $peer->connackProperties = ['receiveMaximum' => 5, 'topicAliasMaximum' => 2];
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
+
+        $client = $this->createClient($peer);
+
+        $client->connect((new ConnectionSettings())
+            ->setReconnectAutomatically(true)
+            ->setMaxReconnectAttempts(1)
+            ->setKeepAliveInterval(1000)
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: false, sessionExpiryInterval: 60)));
+
+        $alias = new PublishOptions(topicAlias: 1);
+
+        $first  = $client->publishWithOptions('events/alias', 'one', 1, false, $alias);
+        $second = $client->publishWithOptions('', 'two', 1, false, $alias);
+        $third  = $client->publishWithOptions('', 'three', 2, false, $alias);
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+        $this->assertNotNull($third);
+
+        $peer->dropConnection();
+        $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
+        $this->assertSame(2, $peer->connectionCount());
+
+        $replayedAliasPublishes = array_values(array_filter(
+            $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH),
+            static fn ($packet): bool => $packet->connectionIndex === 2
+                && ($packet->decoded['properties']['topicAlias'] ?? null) === 1
+        ));
+
+        $this->assertCount(3, $replayedAliasPublishes);
+        $this->assertSame(
+            ['events/alias', 'events/alias', 'events/alias'],
+            array_map(static fn ($packet): string => $packet->decoded['topic'], $replayedAliasPublishes)
+        );
+        $this->assertSame(
+            ['one', 'two', 'three'],
+            array_map(static fn ($packet): string => $packet->decoded['payload'], $replayedAliasPublishes)
+        );
+        $this->assertSame('events/alias', $peer->resolveClientTopicAlias(1));
+
+        // The replayed full-topic publish re-establishes the mapping for alias-only publishes.
+        $client->publishWithOptions('', 'four', 0, false, $alias);
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+        $last      = $publishes[count($publishes) - 1];
+
+        $this->assertSame(2, $last->connectionIndex);
+        $this->assertSame('', $last->decoded['topic']);
+        $this->assertSame('events/alias', $last->decoded['resolvedTopic'] ?? null);
+    }
+
+    public function testAliasOnlyPublishWithoutEstablishedAliasIsRejectedEvenAfterReconnect(): void
+    {
+        $peer                    = new ScriptedPeer();
+        $peer->connackProperties = ['topicAliasMaximum' => 5];
+
+        $client = $this->createClient($peer);
+
+        $client->connect((new ConnectionSettings())
+            ->setReconnectAutomatically(true)
+            ->setMaxReconnectAttempts(1)
+            ->setKeepAliveInterval(1000)
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: false, sessionExpiryInterval: 60)));
+
+        $alias = new PublishOptions(topicAlias: 1);
+
+        try {
+            $client->publishWithOptions('', 'unmapped', 0, false, $alias);
+            $this->fail('Expected a protocol violation exception for an unmapped topic alias.');
+        } catch (ProtocolViolationException $e) {
+            $this->assertStringContainsString('has not been established', $e->getMessage());
+        }
+
+        $client->publishWithOptions('events/alias', 'one', 0, false, $alias);
+        $client->publishWithOptions('', 'two', 0, false, $alias);
+
+        $peer->dropConnection();
+        $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
+        $this->assertSame(2, $peer->connectionCount());
+
+        $publishedBeforeReconnect = count($peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+
+        try {
+            $client->publishWithOptions('', 'unmapped', 0, false, $alias);
+            $this->fail('Expected a protocol violation exception for a connection-scoped topic alias.');
+        } catch (ProtocolViolationException $e) {
+            $this->assertStringContainsString('has not been established', $e->getMessage());
+        }
+
+        $this->assertCount($publishedBeforeReconnect, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
     }
 
     private function createClient(
