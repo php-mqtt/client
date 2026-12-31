@@ -10,7 +10,9 @@ use PhpMqtt\Client\ConnectionInfo;
 use PhpMqtt\Client\MessageContext;
 use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\PayloadFormatIndicator;
+use PhpMqtt\Client\PendingIncomingPublish;
 use PhpMqtt\Client\PublishProperties;
+use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\ReceivedMessage;
 use PhpMqtt\Client\RetainHandling;
@@ -331,6 +333,29 @@ class MessagesTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
 
         new AcknowledgementResult(ReasonCode::SUCCESS, "ok\0"); // NOSONAR
+    }
+
+    public function testAcknowledgementResultRejectsInvalidFilterResult(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new AcknowledgementResult(ReasonCode::SUCCESS, filterResults: ['not a filter result']); // NOSONAR
+    }
+
+    public function testPendingIncomingPublishExpiryHelpers(): void
+    {
+        $message = new ReceivedMessage('events/temp', '21.5', QualityOfService::AT_LEAST_ONCE, packetId: 7);
+        $pending = new PendingIncomingPublish(7, $message);
+
+        $this->assertNull($pending->getExpiresAt());
+        $this->assertFalse($pending->isExpiredAt(10.0));
+
+        $pending->setExpiresAt(10.5);
+
+        $this->assertSame(10.5, $pending->getExpiresAt());
+        $this->assertFalse($pending->isExpiredAt(10.4));
+        $this->assertTrue($pending->isExpiredAt(10.5));
+        $this->assertTrue($pending->isExpiredAt(10.6));
     }
 
     public function testAcknowledgementHandleInvokesCallbacksBeforeAndAfterSettlement(): void

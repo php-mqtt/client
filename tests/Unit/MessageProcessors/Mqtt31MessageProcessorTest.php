@@ -5,7 +5,11 @@ declare(strict_types=1);
 namespace Tests\Unit\MessageProcessors;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
+use PhpMqtt\Client\Exceptions\InvalidMessageException;
+use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Logger;
+use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Subscription;
 use PhpMqtt\Client\MessageProcessors\Mqtt31MessageProcessor;
 use PHPUnit\Framework\TestCase;
@@ -361,6 +365,138 @@ class Mqtt31MessageProcessorTest extends TestCase
     public function test_buildDisconnectMessage_builds_correct_message(): void
     {
         $this->assertEquals(hex2bin('e000'), $this->messageProcessor->buildDisconnectMessage());
+    }
+
+    public function test_buildPingResponseMessage_builds_correct_message(): void
+    {
+        $this->assertEquals(hex2bin('d000'), $this->messageProcessor->buildPingResponseMessage());
+    }
+
+    /**
+     * @return array<string, array{int, int}>
+     */
+    public function connectAcknowledgementErrorCodeProvider(): array
+    {
+        return [
+            'unsupported protocol version' => [0x01, ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROTOCOL_VERSION],
+            'identifier rejected' => [0x02, ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_IDENTIFIER_REJECTED],
+            'broker unavailable' => [0x03, ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE],
+            'invalid credentials' => [0x04, ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_INVALID_CREDENTIALS],
+            'unauthorized' => [0x05, ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_UNAUTHORIZED],
+            'unknown return code' => [0x06, ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED],
+        ];
+    }
+
+    /**
+     * @dataProvider connectAcknowledgementErrorCodeProvider
+     */
+    public function test_handleConnectAcknowledgement_rejectsErrorReturnCodes(int $returnCode, int $expectedExceptionCode): void
+    {
+        try {
+            $this->messageProcessor->handleConnectAcknowledgement(chr(0x20) . chr(0x02) . chr(0x00) . chr($returnCode));
+            $this->fail('Expected a connecting failure exception.');
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertSame($expectedExceptionCode, $exception->getCode());
+        }
+    }
+
+    public function test_handleConnectAcknowledgement_rejectsUnexpectedMessageType(): void
+    {
+        $this->expectException(ConnectingToBrokerFailedException::class);
+        $this->expectExceptionMessage('Expected connect acknowledgement');
+
+        $this->messageProcessor->handleConnectAcknowledgement(chr(0x30) . chr(0x02) . chr(0x00) . chr(0x00));
+    }
+
+    public function test_parseAndValidateMessage_rejectsUnexpectedConnAck(): void
+    {
+        $this->expectException(ProtocolViolationException::class);
+        $this->expectExceptionMessage('Unexpected connection acknowledgement.');
+
+        $this->messageProcessor->parseAndValidateMessage(chr(0x20) . chr(0x02) . chr(0x00) . chr(0x00));
+    }
+
+    /**
+     * @return array<string, array{int}>
+     */
+    public function malformedAcknowledgementCommandProvider(): array
+    {
+        return [
+            'PUBACK' => [0x40],
+            'PUBREC' => [0x50],
+            'PUBREL' => [0x62],
+            'PUBCOMP' => [0x70],
+            'SUBACK' => [0x90],
+            'UNSUBACK' => [0xb0],
+        ];
+    }
+
+    /**
+     * @dataProvider malformedAcknowledgementCommandProvider
+     */
+    public function test_parseAndValidateMessage_rejectsMalformedAcknowledgements(int $command): void
+    {
+        $this->expectException(InvalidMessageException::class);
+
+        $this->messageProcessor->parseAndValidateMessage(chr($command) . chr(0x01) . chr(0x00));
+    }
+
+    public function test_parseAndValidateMessage_rejectsInvalidSubscribeAcknowledgementQosValue(): void
+    {
+        $this->expectException(InvalidMessageException::class);
+        $this->expectExceptionMessage('Received subscribe acknowledgement with invalid QoS values from the broker.');
+
+        $this->messageProcessor->parseAndValidateMessage(chr(0x90) . chr(3) . chr(0x00) . chr(0x2a) . chr(0x03));
+    }
+
+    public function test_parseAndValidateMessage_rejectsUndecodableMessage(): void
+    {
+        $this->expectException(InvalidMessageException::class);
+        $this->expectExceptionMessage('The passed message could not be decoded.');
+
+        $this->messageProcessor->parseAndValidateMessage('');
+    }
+
+    /**
+     * @return array<string, array{int}>
+     */
+    public function reservedCommandProvider(): array
+    {
+        return [
+            'command 0' => [0x00],
+            'command 15' => [0xf0],
+        ];
+    }
+
+    /**
+     * @dataProvider reservedCommandProvider
+     */
+    public function test_parseAndValidateMessage_rejectsReservedCommand(int $command): void
+    {
+        $this->expectException(InvalidMessageException::class);
+        $this->expectExceptionMessage('A reserved command has been used in the message.');
+
+        $this->messageProcessor->parseAndValidateMessage(chr($command) . chr(0x00));
+    }
+
+    public function test_parseAndValidateMessage_skipsUnsupportedCommand(): void
+    {
+        $this->assertNull($this->messageProcessor->parseAndValidateMessage(chr(0xe0) . chr(0x00)));
+    }
+
+    public function test_parseAndValidateMessage_parsesPingRequest(): void
+    {
+        $message = $this->messageProcessor->parseAndValidateMessage(chr(0xc0) . chr(0x00));
+
+        $this->assertNotNull($message);
+        $this->assertSame(MessageType::PING_REQUEST, $message->getType());
+    }
+
+    public function test_parseAndValidateMessage_ignoresPublishWithQosAndMissingMessageId(): void
+    {
+        $this->assertNull(
+            $this->messageProcessor->parseAndValidateMessage(chr(0x32) . chr(3) . chr(0x00) . chr(0x01) . 'a')
+        );
     }
 
     public function testSessionPresentIsUnavailable(): void

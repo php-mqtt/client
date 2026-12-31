@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Tests\Unit\MessageProcessors;
 
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Logger;
+use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Subscription;
 use PhpMqtt\Client\MessageProcessors\Mqtt311MessageProcessor;
 use PHPUnit\Framework\TestCase;
@@ -367,5 +369,32 @@ class Mqtt311MessageProcessorTest extends TestCase
     {
         $this->assertFalse($this->messageProcessor->getSessionPresentFlag(hex2bin('20020000')));
         $this->assertTrue($this->messageProcessor->getSessionPresentFlag(hex2bin('20020100')));
+    }
+
+    public function test_parseAndValidateMessage_acceptsMqtt311SubscribeAcknowledgementQosValues(): void
+    {
+        $message = $this->messageProcessor->parseAndValidateMessage(
+            chr(0x90) . chr(6) . chr(0x00) . chr(0x2a) . chr(0x00) . chr(0x01) . chr(0x02) . chr(0x80)
+        );
+
+        $this->assertSame(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT, $message->getType());
+        $this->assertSame(42, $message->getMessageId());
+        $this->assertSame([0, 1, 2, 128], $message->getAcknowledgedQualityOfServices());
+    }
+
+    public function test_parseAndValidateMessage_rejectsTruncatedMqtt311SubscribeAcknowledgement(): void
+    {
+        $this->expectException(InvalidMessageException::class);
+        $this->expectExceptionMessage('Received invalid subscribe acknowledgement from the broker.');
+
+        $this->messageProcessor->parseAndValidateMessage(chr(0x90) . chr(2) . chr(0x00) . chr(0x2a));
+    }
+
+    public function test_parseAndValidateMessage_rejectsInvalidMqtt311SubscribeAcknowledgementQosValue(): void
+    {
+        $this->expectException(InvalidMessageException::class);
+        $this->expectExceptionMessage('Received subscribe acknowledgement with invalid QoS values from the broker.');
+
+        $this->messageProcessor->parseAndValidateMessage(chr(0x90) . chr(3) . chr(0x00) . chr(0x2a) . chr(0x03));
     }
 }

@@ -17,6 +17,7 @@ use PhpMqtt\Client\RetainHandling;
 use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;
 use PhpMqtt\Client\SubscriptionOptions;
+use PhpMqtt\Client\UnsubscribeOptions;
 use PhpMqtt\Client\UserProperty;
 use PhpMqtt\Client\WillOptions;
 use PHPUnit\Framework\TestCase;
@@ -584,5 +585,20 @@ class OptionsTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
 
         new AuthenticationChallenge('SCRAM-SHA-1', reasonCode: ReasonCode::SUCCESS); // NOSONAR
+    }
+
+    public function testUnsubscribeOptionsExposeFiltersAndCount(): void
+    {
+        $options = new UnsubscribeOptions(['events/#', 'other/+']);
+
+        $this->assertSame(['events/#', 'other/+'], $options->topicFilters);
+        $this->assertSame(2, $options->count());
+    }
+
+    public function testUnsubscribeOptionsRejectNonStringFilter(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+
+        new UnsubscribeOptions([123]); // NOSONAR
     }
 }

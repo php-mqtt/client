@@ -262,4 +262,42 @@ class ConnectionHandshakeTest extends TestCase
             authenticationData: 'too many'
         ));
     }
+
+    public function testUnsolicitedResponseInformationIsRejected(): void
+    {
+        $handshake = new ConnectionHandshake('client-id', new Mqtt5ConnectionOptions());
+
+        $this->expectException(ProtocolViolationException::class);
+        $this->expectExceptionMessage('Response Information although it was not requested');
+
+        $handshake->accept(new ConnAckPacket(
+            false,
+            ReasonCode::SUCCESS,
+            new ConnAckProperties(responseInformation: 'unexpected-response-information')
+        ));
+    }
+
+    public function testEmptyClientIdentifierRequiresAssignedClientIdentifier(): void
+    {
+        $handshake = new ConnectionHandshake('', new Mqtt5ConnectionOptions());
+
+        $this->expectException(ProtocolViolationException::class);
+        $this->expectExceptionMessage('did not assign a client identifier');
+
+        $handshake->accept(new ConnAckPacket(false, ReasonCode::SUCCESS, new ConnAckProperties()));
+    }
+
+    public function testEmptyAssignedClientIdentifierIsRejected(): void
+    {
+        $handshake = new ConnectionHandshake('', new Mqtt5ConnectionOptions());
+
+        $this->expectException(ProtocolViolationException::class);
+        $this->expectExceptionMessage('assigned an empty client identifier');
+
+        $handshake->accept(new ConnAckPacket(
+            false,
+            ReasonCode::SUCCESS,
+            new ConnAckProperties(assignedClientIdentifier: '')
+        ));
+    }
 }
