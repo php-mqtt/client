@@ -192,14 +192,14 @@ class ConnectWithInvalidConfigurationTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new TlsSettings(clientCertificateKeyFile: __DIR__ . '/../resources/invalid-test-certificate.key');
+        new TlsSettings(clientCertificateKeyFile: __DIR__ . '/../resources/invalid-test-certificate.key'); // NOSONAR
     }
 
     public function test_tls_client_certificate_key_passphrase_requires_key_file(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new TlsSettings(
+        new TlsSettings( // NOSONAR
             clientCertificateFile: __DIR__ . '/../resources/invalid-test-certificate.crt',
             clientCertificateKeyPassphrase: 'some',
         );

@@ -181,7 +181,7 @@ class WebSocketTransportConstructionTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('The WebSocket transport requires a ws or wss endpoint.');
 
-        new WebSocketTransport(Endpoint::createTcp('localhost', 1883), new NullLogger(), new SystemClock());
+        new WebSocketTransport(Endpoint::createTcp('localhost', 1883), new NullLogger(), new SystemClock()); // NOSONAR
     }
 
     public function testStreamTransportRejectsWebSocketEndpoint(): void
@@ -189,7 +189,7 @@ class WebSocketTransportConstructionTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('The stream transport requires a tcp or tls endpoint.');
 
-        new StreamTransport(Endpoint::createWebSocket('localhost', 8083), new NullLogger(), new SystemClock());
+        new StreamTransport(Endpoint::createWebSocket('localhost', 8083), new NullLogger(), new SystemClock()); // NOSONAR
     }
 
     public function testCanBeInjectedIntoBothClients(): void

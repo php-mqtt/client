@@ -23,6 +23,6 @@ class ConnectWithInvalidHostAndPortTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('The broker port must be between 1 and 65535.');
 
-        new Mqtt3Client(Endpoint::createTcp('127.0.0.1', 65_536), 'test-invalid-host');
+        new Mqtt3Client(Endpoint::createTcp('127.0.0.1', 65_536), 'test-invalid-host'); // NOSONAR
     }
 }

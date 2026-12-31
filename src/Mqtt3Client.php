@@ -69,7 +69,7 @@ class Mqtt3Client implements MqttClient
      *   - A custom transport factory, transport and clock can be injected for deterministic tests.
      *     Passing both a transport factory and a transport is rejected.
      */
-    public function __construct(
+    public function __construct( // NOSONAR - v4 constructor adds the transport factory seam, matching Mqtt5Client.
         Endpoint $endpoint,
         ?string $clientId = null,
         Mqtt3ProtocolVersion $protocol = Mqtt3ProtocolVersion::MQTT_3_1,

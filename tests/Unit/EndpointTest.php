@@ -77,7 +77,7 @@ class EndpointTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('The broker port must be between 1 and 65535.');
 
-        new Endpoint(EndpointScheme::TCP, 'broker.example.com', $port);
+        new Endpoint(EndpointScheme::TCP, 'broker.example.com', $port); // NOSONAR
     }
 
     /**
@@ -100,7 +100,7 @@ class EndpointTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('TLS settings require the tls or wss scheme.');
 
-        new Endpoint($scheme, 'broker.example.com', tls: new TlsSettings());
+        new Endpoint($scheme, 'broker.example.com', tls: new TlsSettings()); // NOSONAR
     }
 
     /**
@@ -155,7 +155,7 @@ class EndpointTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('WebSocket path/headers require the ws or wss scheme.');
 
-        new Endpoint($scheme, 'broker.example.com', webSocketPath: '/mqtt');
+        new Endpoint($scheme, 'broker.example.com', webSocketPath: '/mqtt'); // NOSONAR
     }
 
     /**
@@ -166,7 +166,7 @@ class EndpointTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('WebSocket path/headers require the ws or wss scheme.');
 
-        new Endpoint($scheme, 'broker.example.com', webSocketHeaders: ['X-Tenant' => 'acme']);
+        new Endpoint($scheme, 'broker.example.com', webSocketHeaders: ['X-Tenant' => 'acme']); // NOSONAR
     }
 
     /**
@@ -213,7 +213,7 @@ class EndpointTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('The broker host');
 
-        new Endpoint(EndpointScheme::TCP, $host);
+        new Endpoint(EndpointScheme::TCP, $host); // NOSONAR
     }
 
     /**
@@ -251,7 +251,7 @@ class EndpointTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('The WebSocket path');
 
-        new Endpoint(EndpointScheme::WS, 'broker.example.com', webSocketPath: $path);
+        new Endpoint(EndpointScheme::WS, 'broker.example.com', webSocketPath: $path); // NOSONAR
     }
 
     /**
@@ -277,7 +277,7 @@ class EndpointTest extends TestCase
     {
         $this->expectException(InvalidArgumentException::class);
 
-        new Endpoint(EndpointScheme::WS, 'broker.example.com', webSocketHeaders: $headers);
+        new Endpoint(EndpointScheme::WS, 'broker.example.com', webSocketHeaders: $headers); // NOSONAR
     }
 
     /**

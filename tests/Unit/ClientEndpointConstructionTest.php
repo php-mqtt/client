@@ -116,7 +116,7 @@ class ClientEndpointConstructionTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('Cannot pass both a transport factory and a transport.');
 
-        new Mqtt3Client(
+        new Mqtt3Client( // NOSONAR
             Endpoint::createTcp('broker.example.com'),
             transportFactory: $this->createMock(TransportFactory::class),
             transport: new FakeTransport(),
@@ -128,7 +128,7 @@ class ClientEndpointConstructionTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('Cannot pass both a transport factory and a transport.');
 
-        new Mqtt5Client(
+        new Mqtt5Client( // NOSONAR
             Endpoint::createTcp('broker.example.com'),
             transportFactory: $this->createMock(TransportFactory::class),
             transport: new FakeTransport(),

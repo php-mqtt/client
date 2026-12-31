@@ -61,7 +61,7 @@ class TlsSettingsTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('client certificate key file without a client certificate file');
 
-        new TlsSettings(clientCertificateKeyFile: __FILE__);
+        new TlsSettings(clientCertificateKeyFile: __FILE__); // NOSONAR
     }
 
     public function testRejectsPassphraseWithoutKeyFile(): void
@@ -69,7 +69,7 @@ class TlsSettingsTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('client certificate key passphrase without key file');
 
-        new TlsSettings(clientCertificateFile: __FILE__, clientCertificateKeyPassphrase: 'secret');
+        new TlsSettings(clientCertificateFile: __FILE__, clientCertificateKeyPassphrase: 'secret'); // NOSONAR
     }
 
     /**
@@ -80,7 +80,7 @@ class TlsSettingsTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('TLS ALPN');
 
-        new TlsSettings(alpn: $alpn);
+        new TlsSettings(alpn: $alpn); // NOSONAR
     }
 
     /**
@@ -103,7 +103,7 @@ class TlsSettingsTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('TLS crypto method');
 
-        new TlsSettings(cryptoMethod: $cryptoMethod);
+        new TlsSettings(cryptoMethod: $cryptoMethod); // NOSONAR
     }
 
     /**
@@ -150,7 +150,7 @@ class TlsSettingsTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('TLS peer name');
 
-        new TlsSettings(peerName: $peerName);
+        new TlsSettings(peerName: $peerName); // NOSONAR
     }
 
     /**
