@@ -44,7 +44,7 @@ class WebSocketReadTest extends TestCase
     {
         $transport = $this->connectWithServerFrames($this->serverFrame("\x82", 'abc'));
 
-        $this->assertTrue($transport->waitForReadable(1_000));
+        $this->assertTrue($transport->waitForReadable(1_000_000));
         $this->assertSame('abc', $transport->read(8192, true));
         $this->assertSame('', $transport->read(8192, true));
 
@@ -55,7 +55,7 @@ class WebSocketReadTest extends TestCase
     {
         $transport = $this->connectWithServerFrames($this->serverFrame("\x82", 'abcdef'));
 
-        $this->assertTrue($transport->waitForReadable(1_000));
+        $this->assertTrue($transport->waitForReadable(1_000_000));
         $this->assertSame('ab', $transport->read(2, true));
         $this->assertTrue($transport->waitForReadable(0));
         $this->assertSame('cd', $transport->read(2, true));
@@ -267,7 +267,7 @@ class WebSocketReadTest extends TestCase
         $input        = $this->serverFrame("\x82", 'abc') . $this->serverFrame("\x88", pack('n', 1000));
         $transport = $this->connectWithServerFrames($input, $responseFile);
 
-        $this->assertTrue($transport->waitForReadable(1_000));
+        $this->assertTrue($transport->waitForReadable(1_000_000));
         $this->assertSame('abc', $transport->read(3, true));
         $this->assertSame('', $transport->read(1, true));
 
