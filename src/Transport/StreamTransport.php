@@ -284,7 +284,7 @@ class StreamTransport implements Transport
      */
     private function performProxyTunnel($socket, ConnectionSettings $settings, ProxySettings $proxy): void
     {
-        if (!HostAddress::isValid($this->endpoint->getHost())) {
+        if (HostAddress::validationError($this->endpoint->getHost()) !== null) {
             $this->failProxyTunnel(
                 $socket,
                 'the broker host must not be empty or contain invalid IPv6/port syntax, whitespace, controls or URI delimiters.'

@@ -17,14 +17,6 @@ namespace PhpMqtt\Client;
 final class HostAddress
 {
     /**
-     * Determines whether the given host is valid in an endpoint, proxy or HTTP authority.
-     */
-    public static function isValid(string $host): bool
-    {
-        return self::validationError($host) === null;
-    }
-
-    /**
      * Returns a human-readable validation error for the given host, or null when it is valid.
      */
     public static function validationError(string $host): ?string
