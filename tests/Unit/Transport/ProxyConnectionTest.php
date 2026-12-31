@@ -148,6 +148,62 @@ class ProxyConnectionTest extends TestCase
     }
 
     /**
+     * @dataProvider reconnectFailureProvider
+     */
+    public function testFailedReconnectClosesPreviousSocketAndMarksDisconnected(string $failureMode): void
+    {
+        $transport = $this->createTransport('broker.example.com', 1883, new NullLogger());
+
+        $firstProxyPort = $this->startPeer('success', $this->temporaryFile());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $firstProxyPort))
+        );
+        $this->assertTrue($transport->isConnected());
+
+        $failingProxyPort = $this->startPeer($failureMode, $this->temporaryFile());
+
+        try {
+            $transport->connect(
+                (new ConnectionSettings())
+                    ->setConnectTimeout(1)
+                    ->setSocketTimeout(1)
+                    ->setProxy(new ProxySettings('127.0.0.1', $failingProxyPort))
+            );
+            $this->fail('Expected the reconnect attempt to fail.');
+        } catch (ConnectingToBrokerFailedException) {
+            // The previous socket must be closed after any failed reconnect.
+        }
+
+        $this->assertFalse($transport->isConnected());
+
+        $secondProxyPort = $this->startPeer('success', $this->temporaryFile());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $secondProxyPort))
+        );
+
+        $this->assertTrue($transport->isConnected());
+        $transport->close();
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function reconnectFailureProvider(): array
+    {
+        return [
+            'proxy status failure' => ['status-403'],
+            'malformed proxy response' => ['malformed-status'],
+            'proxy eof before headers' => ['eof'],
+        ];
+    }
+
+    /**
      * @dataProvider invalidBrokerHostProvider
      */
     public function testRejectsInvalidBrokerHostBeforeSendingConnectRequest(string $host): void
@@ -262,9 +318,12 @@ class ProxyConnectionTest extends TestCase
             'authentication required' => ['status-407', 'proxy authentication failed (HTTP 407)'],
             'non-success status' => ['status-403', 'HTTP status [403]'],
             'malformed status line' => ['malformed-status', 'malformed HTTP status line'],
+            'control character in status line' => ['control-status-line', 'malformed HTTP status line'],
             'malformed header' => ['malformed-header', 'malformed HTTP header'],
             'empty header name' => ['empty-header-name', 'malformed HTTP header'],
             'invalid header name' => ['invalid-header-name', 'malformed HTTP header'],
+            'whitespace before header colon' => ['whitespace-header-name', 'malformed HTTP header'],
+            'null byte in header value' => ['null-header-value', 'malformed HTTP header'],
             'control character in header value' => ['header-control-value', 'malformed HTTP header'],
             'oversized headers' => ['oversized-headers', 'exceed the maximum size'],
             'eof before headers' => ['eof', 'closed the connection before completing'],

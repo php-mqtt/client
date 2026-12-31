@@ -32,6 +32,7 @@ final class ProxySettings
 
         $hostForValidation = $this->host;
         $wasBracketed      = false;
+        $hadZone           = false;
         if (str_starts_with($hostForValidation, '[') || str_ends_with($hostForValidation, ']')) {
             if (!str_starts_with($hostForValidation, '[') || !str_ends_with($hostForValidation, ']') || strlen($hostForValidation) <= 2) {
                 throw new \InvalidArgumentException(message: 'The proxy host contains malformed IPv6 brackets.');
@@ -43,9 +44,11 @@ final class ProxySettings
 
         if (str_contains($hostForValidation, '%')) {
             [$hostForValidation, $zone] = explode('%', $hostForValidation, 2);
-            if ($zone === '') {
-                throw new \InvalidArgumentException(message: 'The proxy host contains an empty IPv6 zone identifier.');
+            if ($zone === '' || preg_match('/^[A-Za-z0-9._~-]+$/', $zone) !== 1) {
+                throw new \InvalidArgumentException(message: 'The proxy host contains an invalid IPv6 zone identifier.');
             }
+
+            $hadZone = true;
         }
 
         if (str_contains($hostForValidation, ':')) {
@@ -55,6 +58,10 @@ final class ProxySettings
             }
         } elseif ($wasBracketed) {
             throw new \InvalidArgumentException(message: 'The proxy host contains malformed IPv6 brackets.');
+        }
+
+        if ($hadZone && !str_contains($hostForValidation, ':')) {
+            throw new \InvalidArgumentException(message: 'The proxy host contains an IPv6 zone identifier without an IPv6 address.');
         }
 
         if ($this->port < 1 || $this->port > 65_535) {

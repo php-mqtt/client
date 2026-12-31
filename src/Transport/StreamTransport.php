@@ -48,8 +48,26 @@ class StreamTransport implements Transport
      */
     public function connect(ConnectionSettings $settings): void
     {
+        $this->close();
         $this->settings = $settings;
-        $proxy          = $settings->getProxy();
+
+        try {
+            $this->establishConnection($settings);
+        } catch (\Throwable $exception) {
+            $this->close();
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * Establishes a new socket connection using the already configured settings.
+     *
+     * @throws ConnectingToBrokerFailedException
+     */
+    private function establishConnection(ConnectionSettings $settings): void
+    {
+        $proxy = $settings->getProxy();
 
         $contextOptions = [];
 
@@ -140,6 +158,8 @@ class StreamTransport implements Transport
             );
         }
 
+        $this->socket = $socket;
+
         // Apply a bounded timeout before the proxy tunnel and TLS handshake as well, so a peer that
         // accepts TCP but stalls during TLS negotiation cannot block indefinitely.
         stream_set_timeout($socket, min($settings->getSocketTimeout(), $settings->getConnectTimeout()));
@@ -200,8 +220,6 @@ class StreamTransport implements Transport
         stream_set_blocking($socket, false);
 
         $this->logger->debug('Socket opened and ready to use.');
-
-        $this->socket = $socket;
     }
 
     /**
@@ -297,14 +315,7 @@ class StreamTransport implements Transport
 
             $read     = null;
             $write    = [$socket];
-            $except   = null;
-            $selected = @stream_select(
-                $read,
-                $write,
-                $except,
-                intdiv($remaining, 1_000_000_000),
-                intdiv($remaining % 1_000_000_000, 1_000)
-            );
+            $selected = $this->selectWithDeadline($read, $write, $deadline);
 
             if ($selected === false) {
                 $this->failProxyTunnel($socket, 'waiting to send the CONNECT request failed.');
@@ -344,14 +355,7 @@ class StreamTransport implements Transport
 
             $read     = [$socket];
             $write    = null;
-            $except   = null;
-            $selected = @stream_select(
-                $read,
-                $write,
-                $except,
-                intdiv($remaining, 1_000_000_000),
-                intdiv($remaining % 1_000_000_000, 1_000)
-            );
+            $selected = $this->selectWithDeadline($read, $write, $deadline);
 
             if ($selected === false) {
                 $this->failProxyTunnel($socket, 'waiting for the CONNECT response failed.');
@@ -384,6 +388,43 @@ class StreamTransport implements Transport
     }
 
     /**
+     * Waits for socket readiness until the absolute deadline, retrying interrupted selects.
+     *
+     * @param array<int, resource>|null $read
+     * @param array<int, resource>|null $write
+     */
+    private function selectWithDeadline(?array &$read, ?array &$write, int $deadline): int|false
+    {
+        while (true) {
+            $remaining = $deadline - $this->clock->monotonicNanoseconds();
+            if ($remaining <= 0) {
+                return 0;
+            }
+
+            $except = null;
+            error_clear_last();
+            $selected = @stream_select(
+                $read,
+                $write,
+                $except,
+                intdiv($remaining, 1_000_000_000),
+                intdiv($remaining % 1_000_000_000, 1_000)
+            );
+
+            if ($selected !== false) {
+                return $selected;
+            }
+
+            $error = error_get_last();
+            if ($error !== null && str_contains($error['message'], 'Interrupted system call')) {
+                continue;
+            }
+
+            return false;
+        }
+    }
+
+    /**
      * Validates the proxy CONNECT response status line and headers.
      *
      * @param resource $socket
@@ -395,7 +436,10 @@ class StreamTransport implements Transport
         $lines      = explode("\r\n", $headerText);
         $statusLine = array_shift($lines);
 
-        if (!is_string($statusLine) || preg_match('/^HTTP\/1\.[01] (\d{3})(?: .*)?$/', $statusLine, $matches) !== 1) {
+        if (!is_string($statusLine)
+            || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $statusLine) === 1
+            || preg_match('/^HTTP\/1\.[01] (\d{3})(?:[ \t]+[^\x00-\x1F\x7F]*)?$/', $statusLine, $matches) !== 1
+        ) {
             $this->failProxyTunnel($socket, 'malformed HTTP status line in the CONNECT response.');
         }
 
@@ -415,10 +459,11 @@ class StreamTransport implements Transport
                 $this->failProxyTunnel($socket, 'malformed HTTP header in the CONNECT response.');
             }
 
-            $name = trim(substr($line, 0, $separator));
+            $name  = substr($line, 0, $separator);
+            $value = substr($line, $separator + 1);
             if ($name === ''
                 || preg_match('/^[!#$%&\'*+\-.^_`|~0-9A-Za-z]+$/', $name) !== 1
-                || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', trim(substr($line, $separator + 1))) === 1
+                || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $value) === 1
             ) {
                 $this->failProxyTunnel($socket, 'malformed HTTP header in the CONNECT response.');
             }
@@ -686,17 +731,19 @@ class StreamTransport implements Transport
      */
     public function close(): void
     {
-        if ($this->socket === null || !is_resource($this->socket)) {
+        if ($this->socket === null) {
             return;
         }
 
-        if (@fclose($this->socket)) {
-            $this->logger->debug('Successfully closed socket connection to the broker.');
-        } else {
-            $phpError = error_get_last();
-            $this->logger->notice(message: 'Closing socket connection failed: {error}', context: [
-                'error' => $phpError ? $phpError['message'] : 'undefined',
-            ]);
+        if (is_resource($this->socket)) {
+            if (@fclose($this->socket)) {
+                $this->logger->debug('Successfully closed socket connection to the broker.');
+            } else {
+                $phpError = error_get_last();
+                $this->logger->notice(message: 'Closing socket connection failed: {error}', context: [
+                    'error' => $phpError ? $phpError['message'] : 'undefined',
+                ]);
+            }
         }
 
         $this->socket = null;

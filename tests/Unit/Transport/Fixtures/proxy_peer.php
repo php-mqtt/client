@@ -92,6 +92,24 @@ if ($mode === 'invalid-header-name') {
     exit(0);
 }
 
+if ($mode === 'whitespace-header-name') {
+    fwrite($client, "HTTP/1.1 200 Connection Established\r\nBad : value\r\n\r\n");
+    fclose($client);
+    exit(0);
+}
+
+if ($mode === 'null-header-value') {
+    fwrite($client, "HTTP/1.1 200 Connection Established\r\nX-Test: bad\0value\r\n\r\n");
+    fclose($client);
+    exit(0);
+}
+
+if ($mode === 'control-status-line') {
+    fwrite($client, "HTTP/1.1 200 OK\x01\r\n\r\n");
+    fclose($client);
+    exit(0);
+}
+
 if ($mode === 'header-control-value') {
     fwrite($client, "HTTP/1.1 200 Connection Established\r\nX-Test: bad\x01value\r\n\r\n");
     fclose($client);

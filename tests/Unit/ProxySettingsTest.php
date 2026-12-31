@@ -55,6 +55,9 @@ class ProxySettingsTest extends TestCase
             'malformed brackets' => ['[::1'],
             'non-ipv6 bracketed host' => ['[127.0.0.1]'],
             'empty ipv6 zone' => ['fe80::%'],
+            'zone without ipv6 address' => ['proxy%zone'],
+            'zone containing colon' => ['fe80::1%eth0:3128'],
+            'invalid zone characters' => ['[fe80::1%eth:0]'],
             'invalid ipv6' => ['[gggg::1]'],
         ];
     }

@@ -1363,7 +1363,7 @@ Tests are split into explicit PHPUnit test suites so MQTT 5 coverage is selected
 
 | Command | Test suites | Broker requirement |
 | --- | --- | --- |
-| `composer test:unit` | `Unit` | None (no broker, no network) |
+| `composer test:unit` | `Unit` | None (no broker or external network; proxy tests bind loopback peers) |
 | `composer test:feature` | `Feature` (MQTT 3 broker tests) | Mosquitto 1.6 or 2.x |
 | `composer test:mqtt5` | `Mqtt5Feature` (MQTT 5 broker tests) | Mosquitto 2.x or EMQX 6.x |
 | `composer test:mqtt3` | `Unit` + `Feature` | Mosquitto 1.6 or 2.x |
