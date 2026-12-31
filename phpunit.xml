@@ -18,6 +18,10 @@
         <env name="MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT" value="8884"/>
         <env name="MQTT_BROKER_WEBSOCKET_PORT" value="9001"/>
         <env name="MQTT_BROKER_WEBSOCKET_TLS_PORT" value="9002"/>
+        <env name="MQTT_BROKER_PROXY_HOST" value="127.0.0.1"/>
+        <env name="MQTT_BROKER_PROXY_PORT" value="3128"/>
+        <env name="MQTT_BROKER_PROXY_USERNAME" value="ci-test-proxy-user"/>
+        <env name="MQTT_BROKER_PROXY_PASSWORD" value="proxy-test-password"/>
         <env name="MQTT_BROKER_USERNAME" value="ci-test-user"/>
         <env name="MQTT_BROKER_PASSWORD" value="KUpwf3Mcjx_fvGSI9SMSH1SFyDv0E_l2l!Nao4LLT13!TRL9"/>
         <env name="TLS_CERT_DIR" value=".ci/tls"/>

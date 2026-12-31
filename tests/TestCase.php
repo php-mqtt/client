@@ -19,8 +19,14 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
     protected int $mqttBrokerWebSocketPort;
     protected int $mqttBrokerWebSocketTlsPort;
 
+    protected string $mqttProxyHost = '';
+    protected int $mqttProxyPort = 0;
+
     protected ?string $mqttBrokerUsername = null;
     protected ?string $mqttBrokerPassword = null;
+
+    protected ?string $mqttProxyUsername = null;
+    protected ?string $mqttProxyPassword = null;
 
     protected bool $skipTlsTests;
     protected string $tlsCertificateDirectory;
@@ -42,6 +48,11 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
 
         $this->mqttBrokerUsername                     = getenv('MQTT_BROKER_USERNAME') ?: null;
         $this->mqttBrokerPassword                     = getenv('MQTT_BROKER_PASSWORD') ?: null;
+
+        $this->mqttProxyHost     = getenv('MQTT_BROKER_PROXY_HOST') ?: '';
+        $this->mqttProxyPort     = intval(getenv('MQTT_BROKER_PROXY_PORT'));
+        $this->mqttProxyUsername = getenv('MQTT_BROKER_PROXY_USERNAME') ?: null;
+        $this->mqttProxyPassword = getenv('MQTT_BROKER_PROXY_PASSWORD') ?: null;
 
         $this->tlsCertificateDirectory = rtrim(getenv('TLS_CERT_DIR') ?: '.ci/tls', '/');
         $this->skipTlsTests            = getenv('SKIP_TLS_TESTS') === 'true';

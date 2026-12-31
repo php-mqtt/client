@@ -201,13 +201,7 @@ final class WebSocketTransport extends StreamTransport
      */
     private function buildHostHeader(): string
     {
-        $host = $this->host;
-
-        if (str_contains($host, ':') && !(str_starts_with($host, '[') && str_ends_with($host, ']'))) {
-            $host = '[' . $host . ']';
-        }
-
-        return $host . ':' . $this->port;
+        return $this->encodeAuthorityHost($this->host) . ':' . $this->port;
     }
 
     /**

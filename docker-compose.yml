@@ -1,0 +1,29 @@
+services:
+  mqtt-broker:
+    image: ${MQTT_BROKER_IMAGE:-eclipse-mosquitto:2.1.2-alpine}
+    ports:
+      - "127.0.0.1:1883:1883"
+      - "127.0.0.1:1884:1884"
+      - "127.0.0.1:8883:8883"
+      - "127.0.0.1:8884:8884"
+      - "127.0.0.1:9001:9001"
+      - "127.0.0.1:9002:9002"
+    volumes:
+      - ./.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro
+      - ./.ci/tls:/mosquitto-certs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -p 1883 -t health -n -q 0"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+  tinyproxy:
+    build:
+      context: .ci
+      dockerfile: tinyproxy.Dockerfile
+    network_mode: host
+    depends_on:
+      mqtt-broker:
+        condition: service_healthy

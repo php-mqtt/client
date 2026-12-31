@@ -31,7 +31,8 @@ The package requires PHP version 8.3 or higher.
 ## WebSocket transport
 
 MQTT over WebSocket (`ws://` and `wss://`) is available as an opt-in transport for both clients. Existing
-TCP and TLS behavior remains the default; neither client constructor nor `ConnectionSettings` changes.
+TCP and TLS behavior remains the default; client constructors are unchanged and proxy support is an
+additive `ConnectionSettings` option.
 Use the `createWithWebSockets()` factory on `Mqtt3Client` or `Mqtt5Client` to configure the endpoint once and let the
 client construct the matching `WebSocketTransport`:
 
@@ -79,8 +80,51 @@ framing headers (`Content-Length`, `Transfer-Encoding`, `TE`, `Trailer`, `Expect
 Ordinary headers such as `Authorization`, `Cookie`, `User-Agent`, `Origin` and `X-*` are supported. Header
 values may contain credentials and are never logged by the transport.
 
-HTTP proxy CONNECT, WebSocket extensions such as `permessage-deflate`, subprotocol lists beyond `mqtt`, and
-automatic TCP/WebSocket fallback are not supported.
+WebSocket extensions such as `permessage-deflate`, subprotocol lists beyond `mqtt`, and automatic
+TCP/WebSocket fallback are not supported.
+
+## HTTP CONNECT proxy
+
+Plain MQTT over TCP/TLS, MQTT over WebSocket and secure WebSocket can be tunneled through an HTTP
+`CONNECT` proxy. Configure it through `ConnectionSettings`, so it works for both `Mqtt3Client` and
+`Mqtt5Client` without changing client or transport constructors:
+
+```php
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\ProxySettings;
+
+$settings = (new ConnectionSettings())
+    ->setUseTls(true)
+    ->setTlsCertificateAuthorityFile('/path/to/ca.crt')
+    ->setProxy(new ProxySettings(
+        host: 'proxy.example.com',
+        port: 3128,
+        username: 'proxy-user',
+        password: 'proxy-secret',
+    ));
+
+$mqtt = new Mqtt3Client('broker.example.com', 8883, 'proxy-client');
+$mqtt->connect($settings, true);
+```
+
+The proxy tunnel is established with `CONNECT broker.example.com:8883 HTTP/1.1` before TLS is
+negotiated. TLS therefore runs end-to-end between the client and the broker through the tunnel;
+certificate verification uses the broker hostname. Optional proxy credentials use Basic
+authentication. The proxy connection itself is plain TCP, so proxy credentials are only as private
+as the client-to-proxy network path.
+
+IPv6 zone identifiers use raw socket-host syntax (for example `fe80::1%eth0`). In HTTP `CONNECT`
+authorities and WebSocket `Host` headers, the delimiter is encoded once according to RFC 6874
+(`fe80::1%25eth0`), while TLS peer verification uses the IPv6 address without the zone. Because the
+input is raw, `fe80::1%25eth0` denotes zone `25eth0` and produces `[fe80::1%2525eth0]`.
+
+The test Tinyproxy configuration only allows `CONNECT` to the broker test ports `1883`, `8883`,
+`9001` and `9002`; extend `.ci/tinyproxy.conf` if proxy tests target other broker ports.
+
+When `ConnectionSettings::setProxy()` is configured with `ProxySettings`, the WebSocket transport also
+uses the tunnel. Supported proxy features are HTTP `CONNECT` and Basic authentication; SOCKS proxies,
+Digest/NTLM auth and TLS-to-proxy connections are not supported.
 
 ## Client classes and protocol versions
 
@@ -1077,7 +1121,11 @@ $connectionSettings = (new \PhpMqtt\Client\ConnectionSettings)
     // The TLS crypto method flags passed to stream_socket_enable_crypto().
     // Defaults to TLS 1.2 and TLS 1.3. Use STREAM_CRYPTO_METHOD_ANY_CLIENT to
     // restore the previous behavior that also permits older TLS versions.
-    ->setTlsCryptoMethod(STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT);
+    ->setTlsCryptoMethod(STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT)
+
+    // Optional HTTP CONNECT proxy used to tunnel the broker connection.
+    // Supports plain TCP proxies with optional HTTP Basic authentication.
+    ->setProxy(null);
 ```
 
 ### Hooks
@@ -1285,40 +1333,34 @@ sh create-certificates.sh
 This will create all required certificates in the `.ci/tls/` directory. The same script is used for continuous integration as well.
 Make sure the certificates are readable by the broker container (`chmod a+r .ci/tls/*`).
 
-### MQTT Broker for Testing
+### MQTT Broker and Proxy for Testing
 
-Running the broker-backed tests expects an MQTT broker to be running. The full suite, including the MQTT 5
-feature tests, requires an MQTT 5-capable broker such as Mosquitto 2.x or EMQX 6.x. The easiest way to run
-it is through Docker with Mosquitto:
+Running the broker-backed tests expects an MQTT broker and HTTP CONNECT proxy to be running. The full
+suite, including the MQTT 5 feature tests, requires an MQTT 5-capable broker such as Mosquitto 2.x or
+EMQX 6.x. The repository provides a `docker-compose.yml` that starts Mosquitto together with Tinyproxy
+for proxy feature tests:
 
 ```sh
 sh create-certificates.sh
 chmod a+r .ci/tls/*
 
-docker run --detach --rm --name mqtt-broker \
-  -p 1883:1883 \
-  -p 1884:1884 \
-  -p 8883:8883 \
-  -p 8884:8884 \
-  -p 9001:9001 \
-  -p 9002:9002 \
-  -v "$(pwd)/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
-  -v "$(pwd)/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro" \
-  -v "$(pwd)/.ci/tls:/mosquitto-certs:ro" \
-  --health-cmd="mosquitto_pub -h 127.0.0.1 -p 1883 -t health -n -q 0" \
-  --health-interval=2s --health-timeout=5s --health-retries=30 --health-start-period=5s \
-  eclipse-mosquitto:2.1.2-alpine
-
-timeout 120 bash -c 'until [ "$(docker inspect -f {{.State.Health.Status}} mqtt-broker)" = "healthy" ]; do sleep 2; done'
+docker compose up --detach --wait
 ```
 
-When run from the project directory, this will spawn a Mosquitto MQTT broker configured with the
-generated TLS certificates and a custom configuration. Ports `9001` and `9002` expose the WebSocket
-and secure WebSocket listeners used by the WebSocket feature tests. Wait for the health check before
-running tests. To remove the broker when finished, run `docker rm -f mqtt-broker`.
+When run from the project directory, this spawns a Mosquitto MQTT broker configured with the generated
+TLS certificates and a custom configuration, plus a Tinyproxy HTTP CONNECT proxy on `127.0.0.1:3128`
+with Basic auth. Ports `9001` and `9002` expose the WebSocket and secure WebSocket listeners used by
+the WebSocket feature tests. The proxy listens on the host network so its `CONNECT` target `localhost`
+reaches the broker's published ports. Wait for the health checks before running tests. To stop and
+remove both containers when finished, run `docker compose down`.
 
-For legacy MQTT 3 coverage you can run the same configuration with `eclipse-mosquitto:1.6-openssl`
-instead. Mosquitto 1.6 does not support MQTT 5, so only the MQTT 3 suites can run against it.
+For legacy MQTT 3 coverage, select the older image through the compose image override:
+
+```sh
+MQTT_BROKER_IMAGE=eclipse-mosquitto:1.6-openssl docker compose up --detach --wait
+```
+
+Mosquitto 1.6 does not support MQTT 5, so only the MQTT 3 suites can run against it.
 
 ### Test Suites
 
@@ -1326,7 +1368,7 @@ Tests are split into explicit PHPUnit test suites so MQTT 5 coverage is selected
 
 | Command | Test suites | Broker requirement |
 | --- | --- | --- |
-| `composer test:unit` | `Unit` | None (no broker, no network) |
+| `composer test:unit` | `Unit` | None (no broker or external network; proxy tests bind loopback peers) |
 | `composer test:feature` | `Feature` (MQTT 3 broker tests) | Mosquitto 1.6 or 2.x |
 | `composer test:mqtt5` | `Mqtt5Feature` (MQTT 5 broker tests) | Mosquitto 2.x or EMQX 6.x |
 | `composer test:mqtt3` | `Unit` + `Feature` | Mosquitto 1.6 or 2.x |
@@ -1399,9 +1441,10 @@ through 8.6 against Mosquitto 1.6 and 2.1, and a separate PHP 8.4 job covers MQT
 - MQTT 5 tests are not expected to pass against Mosquitto 1.6, which is why they are selected only in
   the Mosquitto 2.1 jobs and the separate EMQX job. A missing broker or an MQTT 3-only broker fails the
   MQTT 5 suite loudly; it is never silently skipped.
-- The workflow generates TLS certificates with `create-certificates.sh`, starts the Mosquitto and EMQX
-  containers configured under `.ci/`, waits for their listeners to become ready, and has a 20-minute job
-  timeout. Fail-fast is disabled for the Mosquitto matrix.
+- The workflow generates TLS certificates with `create-certificates.sh`, starts the compose-managed
+  Mosquitto broker and Tinyproxy HTTP CONNECT proxy for the Mosquitto matrix (and starts Tinyproxy
+  alongside EMQX), waits for their health checks/listeners, and has a 20-minute job timeout. Fail-fast
+  is disabled for the Mosquitto matrix.
 
 ### Optional External Broker Tests
 
@@ -1418,7 +1461,9 @@ composer test:mqtt5
 
 TLS and authenticated tests require matching endpoints and credentials; set `SKIP_TLS_TESTS=true` if the
 external broker does not expose the TLS listeners. External broker runs are opt-in and are not part of
-the default CI matrix.
+the default CI matrix. Proxy feature tests use the `MQTT_BROKER_PROXY_*` variables defined in
+`phpunit.xml`; set `MQTT_BROKER_PROXY_HOST=` and `MQTT_BROKER_PROXY_PORT=0` when testing an external
+broker without a proxy to skip them.
 
 ## License
 

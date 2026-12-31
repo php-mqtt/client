@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Transport;
 
+use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\ProxySettings;
 use PHPUnit\Framework\TestCase;
 
 function stream_socket_client($address, &$error_code = null, &$error_message = null, $timeout = null, $flags = 0, $context = null)
@@ -15,6 +17,7 @@ function stream_socket_client($address, &$error_code = null, &$error_message = n
     }
 
     StreamTransportConnectionStringTest::$connectionStrings[] = $address;
+    StreamTransportConnectionStringTest::$contexts[]          = $context;
 
     $error_code    = 111;
     $error_message = 'Connection refused';
@@ -34,10 +37,99 @@ class StreamTransportConnectionStringTest extends TestCase
     /** @var string[] */
     public static array $connectionStrings = [];
 
+    /** @var array<int, resource|null> */
+    public static array $contexts = [];
+
     protected function tearDown(): void
     {
         self::$interceptConnectionAttempts = false;
         self::$connectionStrings           = [];
+        self::$contexts                    = [];
+    }
+
+    public function testProxyConnectionUsesProxyEndpointAndBrokerHostForTlsPeerName(): void
+    {
+        self::$connectionStrings           = [];
+        self::$contexts                    = [];
+        self::$interceptConnectionAttempts = true;
+
+        $client = new Mqtt3Client('broker.example.com', 8883, 'test-client');
+
+        try {
+            $client->connect(
+                (new ConnectionSettings())
+                    ->setUseTls(true)
+                    ->setProxy(new ProxySettings('proxy.example.com', 3128))
+            );
+            $this->fail('Expected the connection attempt to fail.');
+        } catch (ConnectingToBrokerFailedException) {
+            // The intercepted stream_socket_client() call always fails.
+        } finally {
+            self::$interceptConnectionAttempts = false;
+        }
+
+        $this->assertSame(['tcp://proxy.example.com:3128'], self::$connectionStrings);
+        $this->assertCount(1, self::$contexts);
+        $this->assertIsResource(self::$contexts[0]);
+
+        $options = stream_context_get_options(self::$contexts[0]);
+        $this->assertSame('broker.example.com', $options['ssl']['peer_name']);
+        $this->assertTrue($options['ssl']['verify_peer_name']);
+    }
+
+    public function testDirectConnectionUsesBrokerHostForTlsPeerName(): void
+    {
+        self::$connectionStrings           = [];
+        self::$contexts                    = [];
+        self::$interceptConnectionAttempts = true;
+
+        $client = new Mqtt3Client('broker.example.com', 8883, 'test-client');
+
+        try {
+            $client->connect((new ConnectionSettings())->setUseTls(true));
+            $this->fail('Expected the connection attempt to fail.');
+        } catch (ConnectingToBrokerFailedException) {
+            // The intercepted stream_socket_client() call always fails.
+        } finally {
+            self::$interceptConnectionAttempts = false;
+        }
+
+        $this->assertSame(['tcp://broker.example.com:8883'], self::$connectionStrings);
+        $this->assertCount(1, self::$contexts);
+        $this->assertIsResource(self::$contexts[0]);
+
+        $options = stream_context_get_options(self::$contexts[0]);
+        $this->assertSame('broker.example.com', $options['ssl']['peer_name']);
+        $this->assertTrue($options['ssl']['verify_peer_name']);
+    }
+
+    public function testScopedIpv6BrokerUsesAddressWithoutZoneForTlsPeerName(): void
+    {
+        self::$connectionStrings           = [];
+        self::$contexts                    = [];
+        self::$interceptConnectionAttempts = true;
+
+        $client = new Mqtt3Client('[fe80::1%eth0]', 8883, 'test-client');
+
+        try {
+            $client->connect(
+                (new ConnectionSettings())
+                    ->setUseTls(true)
+                    ->setProxy(new ProxySettings('proxy.example.com', 3128))
+            );
+            $this->fail('Expected the connection attempt to fail.');
+        } catch (ConnectingToBrokerFailedException) {
+            // The intercepted stream_socket_client() call always fails.
+        } finally {
+            self::$interceptConnectionAttempts = false;
+        }
+
+        $this->assertSame(['tcp://proxy.example.com:3128'], self::$connectionStrings);
+        $this->assertCount(1, self::$contexts);
+        $this->assertIsResource(self::$contexts[0]);
+
+        $options = stream_context_get_options(self::$contexts[0]);
+        $this->assertSame('fe80::1', $options['ssl']['peer_name']);
     }
 
     /**
