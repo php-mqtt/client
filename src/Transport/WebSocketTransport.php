@@ -26,6 +26,11 @@ final class WebSocketTransport extends StreamTransport
         'sec-websocket-version',
         'sec-websocket-protocol',
         'sec-websocket-extensions',
+        'content-length',
+        'transfer-encoding',
+        'te',
+        'trailer',
+        'expect',
     ];
 
     private const HANDSHAKE_MAX_BYTES = 16_384;
@@ -257,6 +262,7 @@ final class WebSocketTransport extends StreamTransport
         if ($this->pendingFailure !== null) {
             $failure = $this->pendingFailure;
             $this->resetWebSocketState();
+            parent::close();
 
             throw $failure;
         }

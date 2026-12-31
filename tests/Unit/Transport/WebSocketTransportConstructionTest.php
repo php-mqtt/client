@@ -145,6 +145,11 @@ class WebSocketTransportConstructionTest extends TestCase
             'version override' => [['Sec-WebSocket-Version' => '8']],
             'protocol override' => [['Sec-WebSocket-Protocol' => 'mqttv3.1']],
             'extensions override' => [['Sec-WebSocket-Extensions' => 'permessage-deflate']],
+            'content length override' => [['Content-Length' => '5']],
+            'transfer encoding override' => [['Transfer-Encoding' => 'chunked']],
+            'te override' => [['TE' => 'trailers']],
+            'trailer override' => [['Trailer' => 'X-Test']],
+            'expect override' => [['Expect' => '100-continue']],
         ];
     }
 

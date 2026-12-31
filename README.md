@@ -82,9 +82,10 @@ WebSocket frame payloads and reassembled messages are limited to 16 MiB; larger 
 Custom HTTP Upgrade headers are optional and use an `array<string, string>` map. Header names must be valid
 HTTP header tokens, values must not contain CR, LF, NUL or other control characters except tab, and header
 names must be unique case-insensitively. Handshake-managed headers (`Host`, `Upgrade`, `Connection`,
-`Sec-WebSocket-Key`, `Sec-WebSocket-Version`, `Sec-WebSocket-Protocol`, `Sec-WebSocket-Extensions`) cannot
-be overridden. Ordinary headers such as `Authorization`, `Cookie`, `User-Agent`, `Origin` and `X-*` are
-supported. Header values may contain credentials and are never logged by the transport.
+`Sec-WebSocket-Key`, `Sec-WebSocket-Version`, `Sec-WebSocket-Protocol`, `Sec-WebSocket-Extensions`) and HTTP
+framing headers (`Content-Length`, `Transfer-Encoding`, `TE`, `Trailer`, `Expect`) cannot be overridden.
+Ordinary headers such as `Authorization`, `Cookie`, `User-Agent`, `Origin` and `X-*` are supported. Header
+values may contain credentials and are never logged by the transport.
 
 HTTP proxy CONNECT, WebSocket extensions such as `permessage-deflate`, subprotocol lists beyond `mqtt`, and
 automatic TCP/WebSocket fallback are not supported.

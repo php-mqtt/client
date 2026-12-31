@@ -221,6 +221,7 @@ class WebSocketFrameCodecTest extends TestCase
             'one byte status' => ["\x03", 1002],
             'reserved status 1005' => [pack('n', 1005), 1002],
             'reserved status 1004' => [pack('n', 1004), 1002],
+            'reserved status 1010' => [pack('n', 1010), 1002],
             'invalid status 999' => [pack('n', 999), 1002],
             'invalid UTF-8 reason' => [pack('n', 1000) . "\xc3\x28", 1007],
         ];

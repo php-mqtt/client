@@ -457,6 +457,24 @@ class WebSocketReadTest extends TestCase
         }
     }
 
+    public function testDeferredTimeoutClosesConnectionWithPartialFollowingFrame(): void
+    {
+        $input = $this->serverFrame("\x82", 'abc') . "\x82\x05he";
+        $transport = $this->connectWithServerFrames($input, $this->temporaryFile());
+
+        $this->assertSame('abc', $transport->read(4, false, 0.2));
+
+        try {
+            $transport->read(1);
+            $this->fail('Expected the next read to surface the deferred timeout.');
+        } catch (DataTransferException $exception) {
+            $this->assertSame(DataTransferException::EXCEPTION_RX_DATA, $exception->getCode());
+            $this->assertStringContainsString('timed out', $exception->getMessage());
+        }
+
+        $this->assertFalse($transport->isConnected());
+    }
+
     public function testCloseFrameAnswersAndThrows(): void
     {
         $responseFile = $this->temporaryFile();
