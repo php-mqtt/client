@@ -32,45 +32,37 @@ The package requires PHP version 8.3 or higher.
 
 MQTT over WebSocket (`ws://` and `wss://`) is available as an opt-in transport for both clients. Existing
 TCP and TLS behavior remains the default; neither client constructor nor `ConnectionSettings` changes.
-Construct a `WebSocketTransport` and pass it through the existing `transport` argument:
+Use the `createWithWebSockets()` factory on `Mqtt3Client` or `Mqtt5Client` to configure the endpoint once and let the
+client construct the matching `WebSocketTransport`:
 
 ```php
 use PhpMqtt\Client\ConnectionSettings;
-use PhpMqtt\Client\Logger;
 use PhpMqtt\Client\Mqtt3Client;
-use PhpMqtt\Client\Runtime\SystemClock;
-use PhpMqtt\Client\Transport\WebSocketTransport;
 
-$logger    = new Logger('broker.example.com', 8083, 'websocket-client');
-$headers   = [
-    'Origin' => 'https://app.example.com',
-    'X-Tenant' => 'acme',
-];
-$transport = new WebSocketTransport(
-    host: 'broker.example.com',
-    port: 8083,
-    logger: $logger,
-    clock: new SystemClock(),
-    path: '/mqtt',
-    headers: $headers,
-);
-$mqtt = new Mqtt3Client(
+$mqtt = Mqtt3Client::createWithWebSockets(
     host: 'broker.example.com',
     port: 8083,
     clientId: 'websocket-client',
-    logger: $logger,
-    transport: $transport,
+    path: '/mqtt',
+    headers: [
+        'Origin' => 'https://app.example.com',
+        'X-Tenant' => 'acme',
+    ],
 );
 
 $mqtt->connect((new ConnectionSettings())->setUsername('user')->setPassword('secret'));
 ```
 
-The host and port passed to `WebSocketTransport` must match the client host and port. For `wss://`, use the
-broker's secure WebSocket port and the existing TLS settings (`setUseTls(true)`, certificate authority,
-peer verification and optional client certificate). The WebSocket path defaults to `/` and must match the
-broker's configured WebSocket endpoint; `/mqtt` is a common broker configuration (for example EMQX) but is
-not standardized by MQTT. The client model is unchanged: `Mqtt3Client` and `Mqtt5Client` can both use a
-`WebSocketTransport`.
+`Mqtt5Client::createWithWebSockets()` accepts the same WebSocket options (`host`, `port`, `path`, `headers`) and
+the MQTT 5 client options such as `protocol`, `repository`, `logger`, `clock`, `driver` and
+`authenticationHandler`. For `wss://`, use the broker's secure WebSocket port and the existing TLS settings
+(`setUseTls(true)`, certificate authority, peer verification and optional client certificate). The
+WebSocket path defaults to `/` and must match the broker's configured WebSocket endpoint; `/mqtt` is a
+common broker configuration (for example EMQX) but is not standardized by MQTT.
+
+For advanced transport injection, `WebSocketTransport` can still be constructed manually and passed through
+the existing `transport` argument of either client, in which case the host and port passed to the transport
+must match the client host and port.
 
 The transport negotiates the required `mqtt` WebSocket subprotocol and sends MQTT packets in masked binary
 frames. Incoming fragmented frames, multiple MQTT packets per frame, partial MQTT packets across frames,

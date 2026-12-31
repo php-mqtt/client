@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added opt-in MQTT-over-WebSocket transport through the new `WebSocketTransport` (path defaults to `/`), injected into `Mqtt3Client` or `Mqtt5Client` via the existing `transport` constructor argument, including `ws://`, `wss://`, optional validated HTTP Upgrade headers, fragmented binary messages and WebSocket control-frame handling. Existing client constructors and TCP/TLS behavior are unchanged.
+- Added opt-in MQTT-over-WebSocket transport through the new `WebSocketTransport` (path defaults to `/`), injected into `Mqtt3Client` or `Mqtt5Client` via the existing `transport` constructor argument, including `ws://`, `wss://`, optional validated HTTP Upgrade headers, fragmented binary messages and WebSocket control-frame handling. `Mqtt3Client::createWithWebSockets()` and `Mqtt5Client::createWithWebSockets()` static factories simplify configuration by taking the endpoint once and constructing the transport internally. Existing client constructors and TCP/TLS behavior are unchanged.
 
 ## Version `v3.0.0` (MQTT 5 support)
 
