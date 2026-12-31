@@ -16,6 +16,8 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
     protected int $mqttBrokerPortWithAuthentication;
     protected int $mqttBrokerTlsPort;
     protected int $mqttBrokerTlsWithClientCertificatePort;
+    protected int $mqttBrokerWebSocketPort;
+    protected int $mqttBrokerWebSocketTlsPort;
 
     protected ?string $mqttBrokerUsername = null;
     protected ?string $mqttBrokerPassword = null;
@@ -35,6 +37,8 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
         $this->mqttBrokerPortWithAuthentication       = intval(getenv('MQTT_BROKER_PORT_WITH_AUTHENTICATION'));
         $this->mqttBrokerTlsPort                      = intval(getenv('MQTT_BROKER_TLS_PORT'));
         $this->mqttBrokerTlsWithClientCertificatePort = intval(getenv('MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT'));
+        $this->mqttBrokerWebSocketPort                = intval(getenv('MQTT_BROKER_WEBSOCKET_PORT'));
+        $this->mqttBrokerWebSocketTlsPort             = intval(getenv('MQTT_BROKER_WEBSOCKET_TLS_PORT'));
 
         $this->mqttBrokerUsername                     = getenv('MQTT_BROKER_USERNAME') ?: null;
         $this->mqttBrokerPassword                     = getenv('MQTT_BROKER_PASSWORD') ?: null;

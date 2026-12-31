@@ -28,6 +28,60 @@ composer require php-mqtt/client
 
 The package requires PHP version 8.3 or higher.
 
+## WebSocket transport
+
+MQTT over WebSocket (`ws://` and `wss://`) is available as an opt-in transport for both clients. Existing
+TCP and TLS behavior remains the default; neither client constructor nor `ConnectionSettings` changes.
+Use the `createWithWebSockets()` factory on `Mqtt3Client` or `Mqtt5Client` to configure the endpoint once and let the
+client construct the matching `WebSocketTransport`:
+
+```php
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Mqtt3Client;
+
+$mqtt = Mqtt3Client::createWithWebSockets(
+    host: 'broker.example.com',
+    port: 8083,
+    clientId: 'websocket-client',
+    path: '/mqtt',
+    headers: [
+        'Origin' => 'https://app.example.com',
+        'X-Tenant' => 'acme',
+    ],
+);
+
+$mqtt->connect((new ConnectionSettings())->setUsername('user')->setPassword('secret'));
+```
+
+`Mqtt5Client::createWithWebSockets()` accepts the same WebSocket options (`host`, `port`, `path`, `headers`) and
+the MQTT 5 client options such as `protocol`, `repository`, `logger`, `clock`, `driver` and
+`authenticationHandler`. For `wss://`, use the broker's secure WebSocket port and the existing TLS settings
+(`setUseTls(true)`, certificate authority, peer verification and optional client certificate). The
+WebSocket path defaults to `/` and must match the broker's configured WebSocket endpoint; `/mqtt` is a
+common broker configuration (for example EMQX) but is not standardized by MQTT.
+
+For advanced transport injection, `WebSocketTransport` can still be constructed manually and passed through
+the existing `transport` argument of either client, in which case the host and port passed to the transport
+must match the client host and port.
+
+The transport negotiates the required `mqtt` WebSocket subprotocol and sends MQTT packets in masked binary
+frames. Incoming fragmented frames, multiple MQTT packets per frame, partial MQTT packets across frames,
+ping/pong control frames and close frames are handled internally. MQTT packet boundaries are independent
+of WebSocket frame boundaries. Byte counters count MQTT payload bytes, excluding WebSocket framing overhead.
+WebSocket frame payloads and reassembled messages are limited to 16 MiB; larger outbound writes fail with a
+`DataTransferException`.
+
+Custom HTTP Upgrade headers are optional and use an `array<string, string>` map. Header names must be valid
+HTTP header tokens, values must not contain CR, LF, NUL or other control characters except tab, and header
+names must be unique case-insensitively. Handshake-managed headers (`Host`, `Upgrade`, `Connection`,
+`Sec-WebSocket-Key`, `Sec-WebSocket-Version`, `Sec-WebSocket-Protocol`, `Sec-WebSocket-Extensions`) and HTTP
+framing headers (`Content-Length`, `Transfer-Encoding`, `TE`, `Trailer`, `Expect`) cannot be overridden.
+Ordinary headers such as `Authorization`, `Cookie`, `User-Agent`, `Origin` and `X-*` are supported. Header
+values may contain credentials and are never logged by the transport.
+
+HTTP proxy CONNECT, WebSocket extensions such as `permessage-deflate`, subprotocol lists beyond `mqtt`, and
+automatic TCP/WebSocket fallback are not supported.
+
 ## Client classes and protocol versions
 
 | Protocol | Client class | Version enum |
@@ -102,7 +156,7 @@ aliases, message expiry, wills with will delay, enhanced authentication and re-a
 client/server DISCONNECT handling, and session recovery on reconnect.
 
 Both the MQTT 3 and MQTT 5 clients share protocol-neutral transport, runtime, hook and reconnect
-infrastructure (`Transport\StreamTransport`, `Runtime\ClientRuntime`), and both use the shared
+infrastructure (`Transport\StreamTransport`, `Transport\WebSocketTransport`, `Runtime\ClientRuntime`), and both use the shared
 `ConnectionSettings` for common settings such as timeouts, TLS and credentials.
 
 ### MQTT 5 support matrix
@@ -678,7 +732,7 @@ The MQTT 5 implementation deliberately stops at the boundary below. Do not rely 
 5. **Durable session state across process restarts.** Only `MemoryRepository` is provided. Pending
    QoS 1/2 flows, packet identifiers and subscriptions do not survive when the PHP process exits. A
    custom `Repository` implementation can persist them, but none ships with the package (the Redis
-   driver listed in [Features](#features) is not implemented).
+   driver is not implemented).
 6. **Outbound topic-alias compression.** The client validates and registers outbound aliases and always
    includes the topic name on PUBLISH packets. It does not switch to alias-only PUBLISH packets and
    does not assign aliases automatically; the application chooses an alias in `PublishOptions`.
@@ -1133,42 +1187,6 @@ $mqtt->unregisterConnectedEventHandler($callback); // Unregister specific event 
 $mqtt->unregisterConnectedEventHandler(); // Unregister all event handlers
 ```
 
-## Features
-
-- Supported MQTT Versions
-  - [x] v3 (just don't use v3.1 features like username & password)
-  - [x] v3.1 (`Mqtt3Client`, `Mqtt3ProtocolVersion::MQTT_3_1`)
-  - [x] v3.1.1 (`Mqtt3Client`, `Mqtt3ProtocolVersion::MQTT_3_1_1`)
-  - [x] v5.0 (`Mqtt5Client`, `Mqtt5ProtocolVersion::MQTT_5_0`; see [MQTT 5 support](#mqtt-5-support))
-- Transport
-  - [x] TCP (unsecured)
-  - [x] TLS (secured, verifies the peer using a certificate authority file)
-- Connect
-  - [x] Last Will (MQTT 5 will properties and will delay via `Mqtt5Client`)
-  - [x] Message Retention
-  - [x] Authentication (username & password)
-  - [x] Enhanced authentication / re-authentication (MQTT 5, application handler required)
-  - [x] TLS encrypted connections
-  - [ ] Clean Session / Clean Start with persisted state across sessions (can be set and sent, but the default in-memory repository has no persistence)
-- Publish
-  - [x] QoS Level 0
-  - [x] QoS Level 1 (limitation: no persisted state across sessions)
-  - [x] QoS Level 2 (limitation: no persisted state across sessions)
-  - [x] MQTT 5 properties, reason codes, message expiry, topic aliases and flow control (`Mqtt5Client`)
-- Subscribe
-  - [x] QoS Level 0
-  - [x] QoS Level 1
-  - [x] QoS Level 2 (limitation: no persisted state across sessions)
-  - [x] MQTT 5 subscription options, subscription identifiers and per-filter SUBACK/UNSUBACK reason codes (`Mqtt5Client`)
-- Sessions
-  - [x] MQTT 5 Session Expiry Interval, Session Present and reconnect session recovery (`Mqtt5Client`)
-  - [ ] Persistent session and QoS state storage across process restarts (in-memory repository only)
-- Supported Message Length: unlimited for MQTT 3 (no limits enforced, although the MQTT protocol supports only up to 256MB which one shouldn't use even remotely anyway); MQTT 5 enforces the negotiated Maximum Packet Size (default 268,435,455 bytes)
-- Logging possible (`Psr\Log\LoggerInterface` can be passed to the client)
-- Persistence Drivers
-  - [x] In-Memory Driver
-  - [ ] Redis Driver
-
 ## Limitations
 
 ### MQTT 3 and MQTT 5 (both clients)
@@ -1282,6 +1300,8 @@ docker run --detach --rm --name mqtt-broker \
   -p 1884:1884 \
   -p 8883:8883 \
   -p 8884:8884 \
+  -p 9001:9001 \
+  -p 9002:9002 \
   -v "$(pwd)/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
   -v "$(pwd)/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro" \
   -v "$(pwd)/.ci/tls:/mosquitto-certs:ro" \
@@ -1293,8 +1313,9 @@ timeout 120 bash -c 'until [ "$(docker inspect -f {{.State.Health.Status}} mqtt-
 ```
 
 When run from the project directory, this will spawn a Mosquitto MQTT broker configured with the
-generated TLS certificates and a custom configuration. Wait for the health check before running tests.
-To remove the broker when finished, run `docker rm -f mqtt-broker`.
+generated TLS certificates and a custom configuration. Ports `9001` and `9002` expose the WebSocket
+and secure WebSocket listeners used by the WebSocket feature tests. Wait for the health check before
+running tests. To remove the broker when finished, run `docker rm -f mqtt-broker`.
 
 For legacy MQTT 3 coverage you can run the same configuration with `eclipse-mosquitto:1.6-openssl`
 instead. Mosquitto 1.6 does not support MQTT 5, so only the MQTT 3 suites can run against it.

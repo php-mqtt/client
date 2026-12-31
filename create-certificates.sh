@@ -13,7 +13,18 @@ keytool -import -file .ci/tls/ca.crt -alias ca -keystore .ci/tls/ca.jks -storepa
 # Generate a new server certificate and key, signed by the created CA.
 openssl genrsa -out .ci/tls/server.key 2048
 openssl req -new -key .ci/tls/server.key -out .ci/tls/server.csr -sha512 -subj "/C=AT/ST=Vorarlberg/CN=localhost"
-openssl x509 -req -in .ci/tls/server.csr -CA .ci/tls/ca.crt -CAkey .ci/tls/ca.key -CAcreateserial -out .ci/tls/server.crt -days 1 -sha512
+
+# Add Subject Alternative Names so both localhost and 127.0.0.1 pass TLS hostname/IP verification.
+cat > .ci/tls/server.ext <<'EOF'
+[server_cert]
+basicConstraints=CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:localhost,IP:127.0.0.1
+EOF
+
+openssl x509 -req -in .ci/tls/server.csr -CA .ci/tls/ca.crt -CAkey .ci/tls/ca.key -CAcreateserial -out .ci/tls/server.crt -days 1 -sha512 -extfile .ci/tls/server.ext -extensions server_cert
+rm -f .ci/tls/server.ext
 
 # Generate a Java Key Store from the server certificate. This is used by HiveMQ.
 openssl pkcs12 -export -in .ci/tls/server.crt -inkey .ci/tls/server.key -out .ci/tls/server.p12 -passout pass:s3cr3t

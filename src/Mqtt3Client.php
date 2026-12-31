@@ -27,7 +27,9 @@ use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\Runtime\SystemClock;
 use PhpMqtt\Client\Transport\StreamTransport;
+use PhpMqtt\Client\Transport\WebSocketTransport;
 use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 
 /**
  * An MQTT client implementing protocol versions 3.1 and 3.1.1.
@@ -93,6 +95,49 @@ class Mqtt3Client implements MqttClient
             Mqtt3ProtocolVersion::MQTT_3_1_1 => new Mqtt311MessageProcessor($this->clientId, $this->logger),
             Mqtt3ProtocolVersion::MQTT_3_1 => new Mqtt31MessageProcessor($this->clientId, $this->logger),
         };
+    }
+
+    /**
+     * Constructs a new MQTT 3 client using a WebSocket transport for the given endpoint.
+     *
+     * The host and port are configured on both the client and its WebSocket transport
+     * exactly once, avoiding duplicated endpoint arguments at call sites.
+     *
+     * @param array<string, string> $headers Additional HTTP headers for the Upgrade request.
+     */
+    public static function createWithWebSockets(
+        string $host,
+        int $port,
+        ?string $clientId = null,
+        Mqtt3ProtocolVersion $protocol = Mqtt3ProtocolVersion::MQTT_3_1,
+        ?Repository $repository = null,
+        ?LoggerInterface $logger = null,
+        ?Clock $clock = null,
+        string $path = '/',
+        array $headers = [],
+    ): self
+    {
+        $clock ??= new SystemClock();
+
+        $transport = new WebSocketTransport(
+            host: $host,
+            port: $port,
+            logger: $logger ?? new NullLogger(),
+            clock: $clock,
+            path: $path,
+            headers: $headers,
+        );
+
+        return new self(
+            host: $host,
+            port: $port,
+            clientId: $clientId,
+            protocol: $protocol,
+            repository: $repository,
+            logger: $logger,
+            transport: $transport,
+            clock: $clock,
+        );
     }
 
     /**

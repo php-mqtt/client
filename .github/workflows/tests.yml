@@ -54,7 +54,7 @@ jobs:
         if: matrix.mqtt-broker == 'mosquitto-1.6'
         run: |
           docker run --detach --name mqtt-broker \
-            -p 1883:1883 -p 1884:1884 -p 8883:8883 -p 8884:8884 \
+            -p 1883:1883 -p 1884:1884 -p 8883:8883 -p 8884:8884 -p 9001:9001 -p 9002:9002 \
             -v ${{ github.workspace }}/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro \
             -v ${{ github.workspace }}/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro \
             -v ${{ github.workspace }}/.ci/tls:/mosquitto-certs:ro \
@@ -67,7 +67,7 @@ jobs:
         if: matrix.mqtt-broker == 'mosquitto-2.1'
         run: |
           docker run --detach --name mqtt-broker \
-            -p 1883:1883 -p 1884:1884 -p 8883:8883 -p 8884:8884 \
+            -p 1883:1883 -p 1884:1884 -p 8883:8883 -p 8884:8884 -p 9001:9001 -p 9002:9002 \
             -v ${{ github.workspace }}/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro \
             -v ${{ github.workspace }}/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro \
             -v ${{ github.workspace }}/.ci/tls:/mosquitto-certs:ro \
@@ -94,6 +94,8 @@ jobs:
           MQTT_BROKER_PORT_WITH_AUTHENTICATION: 1884
           MQTT_BROKER_TLS_PORT: 8883
           MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT: 8884
+          MQTT_BROKER_WEBSOCKET_PORT: 9001
+          MQTT_BROKER_WEBSOCKET_TLS_PORT: 9002
 
       - name: Run PHPUnit (MQTT 3 and MQTT 5 suites, Mosquitto 2.1)
         if: matrix.mqtt-broker == 'mosquitto-2.1'
@@ -107,6 +109,8 @@ jobs:
           MQTT_BROKER_PORT_WITH_AUTHENTICATION: 1884
           MQTT_BROKER_TLS_PORT: 8883
           MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT: 8884
+          MQTT_BROKER_WEBSOCKET_PORT: 9001
+          MQTT_BROKER_WEBSOCKET_TLS_PORT: 9002
 
   # EMQX is an additional MQTT 5 integration target. It runs the MQTT 3 and
   # MQTT 5 suites on a single PHP version so the existing Mosquitto matrix stays unchanged.
@@ -148,11 +152,12 @@ jobs:
           docker run --detach --name mqtt-broker \
             -p 127.0.0.1:1883:1883 -p 127.0.0.1:1884:1884 \
             -p 127.0.0.1:8883:8883 -p 127.0.0.1:8884:8884 \
+            -p 127.0.0.1:9001:9001 -p 127.0.0.1:9002:9002 \
             -v ${{ github.workspace }}/.ci/emqx.conf:/opt/emqx/etc/emqx.conf:ro \
             -v ${{ github.workspace }}/.ci/emqx-users.csv:/opt/emqx/etc/auth-bootstrap.csv:ro \
             -v ${{ github.workspace }}/.ci/tls:/opt/emqx/etc/certs:ro \
             emqx/emqx:6.3.4
-          if ! timeout 120 bash -c 'until [ "$(docker exec mqtt-broker emqx ctl listeners 2>/dev/null | grep -c "running *: true")" -ge 4 ]; do sleep 2; done'; then
+          if ! timeout 120 bash -c 'until [ "$(docker exec mqtt-broker emqx ctl listeners 2>/dev/null | grep -c "running *: true")" -ge 6 ]; do sleep 2; done'; then
             docker logs mqtt-broker
             exit 1
           fi
@@ -168,3 +173,5 @@ jobs:
           MQTT_BROKER_PORT_WITH_AUTHENTICATION: 1884
           MQTT_BROKER_TLS_PORT: 8883
           MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT: 8884
+          MQTT_BROKER_WEBSOCKET_PORT: 9001
+          MQTT_BROKER_WEBSOCKET_TLS_PORT: 9002
