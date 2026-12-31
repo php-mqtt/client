@@ -248,7 +248,7 @@ class StreamTransport implements Transport
      */
     private function buildConnectionStringFor(string $host, int $port): string
     {
-        if ($this->isIpv6Host($host)) {
+        if (HostAddress::isIpv6Host($host)) {
             $host = '[' . $host . ']';
         }
 
@@ -260,19 +260,7 @@ class StreamTransport implements Transport
      */
     private function buildAuthority(string $host, int $port): string
     {
-        return $this->encodeAuthorityHost($host) . ':' . $port;
-    }
-
-    /**
-     * Formats a host for an HTTP authority-form value or Host header.
-     *
-     * Unbracketed IPv6 literals are bracketed and scoped IPv6 zone identifiers are
-     * percent-encoded according to RFC 6874. Hosts use raw socket-host syntax, so zone
-     * identifiers are encoded exactly once here.
-     */
-    protected function encodeAuthorityHost(string $host): string
-    {
-        return HostAddress::encodeAuthorityHost($host);
+        return HostAddress::encodeAuthorityHost($host) . ':' . $port;
     }
 
     /**
@@ -287,14 +275,6 @@ class StreamTransport implements Transport
         }
 
         return $host;
-    }
-
-    /**
-     * Removes surrounding brackets from a bracketed IPv6 literal.
-     */
-    private function stripIpv6Brackets(string $host): string
-    {
-        return HostAddress::stripIpv6Brackets($host);
     }
 
     /**
@@ -523,14 +503,6 @@ class StreamTransport implements Transport
             code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR,
             error: 'Proxy error: ' . $message
         );
-    }
-
-    /**
-     * Returns whether the given host is an unbracketed IPv6 literal, optionally with a zone identifier.
-     */
-    private function isIpv6Host(string $host): bool
-    {
-        return HostAddress::isIpv6Host($host);
     }
 
     /**

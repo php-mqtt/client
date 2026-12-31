@@ -10,6 +10,7 @@ use PhpMqtt\Client\Contracts\Clock;
 use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
+use PhpMqtt\Client\HostAddress;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -180,7 +181,7 @@ final class WebSocketTransport extends StreamTransport
      */
     private function buildHostHeader(): string
     {
-        return $this->encodeAuthorityHost($this->endpoint->getHost()) . ':' . $this->endpoint->getPort();
+        return HostAddress::encodeAuthorityHost($this->endpoint->getHost()) . ':' . $this->endpoint->getPort();
     }
 
     /**
