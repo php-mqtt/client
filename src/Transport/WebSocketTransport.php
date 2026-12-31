@@ -59,6 +59,10 @@ final class WebSocketTransport extends StreamTransport
         array $headers = [],
     )
     {
+        if ($this->host === '' || preg_match('/[\x00-\x20\x7f\/\\\\?#@]/', $this->host) === 1) {
+            throw new InvalidArgumentException(message: 'The WebSocket host must not be empty or contain whitespace, controls or URI delimiters.');
+        }
+
         if (!str_starts_with($this->path, '/') || preg_match(pattern: '/[\x00-\x20\x7f#]/', subject: $this->path)) {
             throw new InvalidArgumentException(message: 'The WebSocket path must start with / and contain no spaces, controls or fragment.');
         }
@@ -253,7 +257,6 @@ final class WebSocketTransport extends StreamTransport
         if ($this->pendingFailure !== null) {
             $failure = $this->pendingFailure;
             $this->resetWebSocketState();
-            parent::close();
 
             throw $failure;
         }
@@ -337,10 +340,18 @@ final class WebSocketTransport extends StreamTransport
             if ($remaining <= 0) {
                 $this->webSocketLogger->error('Reading data from the WebSocket of the broker timed out.');
 
-                throw new DataTransferException(
+                $failure = new DataTransferException(
                     code: DataTransferException::EXCEPTION_RX_DATA,
                     error: 'Reading data from the WebSocket timed out.'
                 );
+
+                if ($result !== '') {
+                    $this->pendingFailure = $failure;
+
+                    return $result;
+                }
+
+                throw $failure;
             }
 
             $readable = parent::waitForReadable((int) intdiv($remaining, 1_000));

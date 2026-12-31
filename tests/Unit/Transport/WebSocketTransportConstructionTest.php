@@ -88,6 +88,31 @@ class WebSocketTransportConstructionTest extends TestCase
     }
 
     /**
+     * @dataProvider invalidHostProvider
+     */
+    public function testRejectsInvalidHost(string $host): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        $this->createTransport(host: $host);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function invalidHostProvider(): array
+    {
+        return [
+            'empty' => [''],
+            'whitespace' => ['bad host'],
+            'crlf injection' => ["bad\r\nHost: evil.example.com"],
+            'nul byte' => ["bad\0host"],
+            'path delimiter' => ['bad/host'],
+            'authority delimiter' => ['bad@host'],
+        ];
+    }
+
+    /**
      * @dataProvider invalidHeadersProvider
      *
      * @param array<mixed, mixed> $headers
@@ -189,10 +214,10 @@ class WebSocketTransportConstructionTest extends TestCase
     /**
      * @param array<mixed, mixed> $headers
      */
-    private function createTransport(string $path = '/mqtt', array $headers = []): WebSocketTransport
+    private function createTransport(string $path = '/mqtt', array $headers = [], string $host = 'localhost'): WebSocketTransport
     {
         return new WebSocketTransport(
-            host: 'localhost',
+            host: $host,
             port: 8083,
             logger: new NullLogger(),
             clock: new SystemClock(),
