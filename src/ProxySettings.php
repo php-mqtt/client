@@ -61,12 +61,10 @@ final class ProxySettings
             throw new \InvalidArgumentException(message: 'The proxy port must be between 1 and 65535.');
         }
 
-        if ($this->username !== null) {
-            if ($this->username === '' || str_contains($this->username, ':') || preg_match('/[\x00-\x1F\x7F]/', $this->username) === 1) {
-                throw new \InvalidArgumentException(
-                    message: 'The proxy username must not be empty, contain a colon or contain control characters.'
-                );
-            }
+        if ($this->username !== null && self::isInvalidUsername($this->username)) {
+            throw new \InvalidArgumentException(
+                message: 'The proxy username must not be empty, contain a colon or contain control characters.'
+            );
         }
 
         if ($this->password !== null && preg_match('/[\x00-\x1F\x7F]/', $this->password) === 1) {
@@ -76,5 +74,15 @@ final class ProxySettings
         if ($this->password !== null && $this->username === null) {
             throw new \InvalidArgumentException(message: 'A proxy password requires a proxy username.');
         }
+    }
+
+    /**
+     * Determines whether a proxy username contains invalid characters.
+     */
+    private static function isInvalidUsername(string $username): bool
+    {
+        return $username === ''
+            || str_contains($username, ':')
+            || preg_match('/[\x00-\x1F\x7F]/', $username) === 1;
     }
 }

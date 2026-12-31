@@ -4,6 +4,8 @@ RUN apk add --no-cache tinyproxy=1.11.2-r0
 
 COPY tinyproxy.conf /etc/tinyproxy/tinyproxy.conf
 
+USER tinyproxy
+
 EXPOSE 3128
 
 HEALTHCHECK --interval=2s --timeout=5s --retries=30 --start-period=2s \

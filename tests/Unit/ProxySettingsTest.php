@@ -36,7 +36,7 @@ class ProxySettingsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ProxySettings($host, 3128);
+        new ProxySettings($host, 3128); // NOSONAR
     }
 
     /**
@@ -89,7 +89,7 @@ class ProxySettingsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ProxySettings('proxy.example.com', $port);
+        new ProxySettings('proxy.example.com', $port); // NOSONAR
     }
 
     /**
@@ -108,35 +108,35 @@ class ProxySettingsTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ProxySettings('proxy.example.com', 3128, "user\0name");
+        new ProxySettings('proxy.example.com', 3128, "user\0name"); // NOSONAR
     }
 
     public function testRejectsEmptyUsername(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ProxySettings('proxy.example.com', 3128, '');
+        new ProxySettings('proxy.example.com', 3128, ''); // NOSONAR
     }
 
     public function testRejectsUsernameContainingColon(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ProxySettings('proxy.example.com', 3128, 'user:name');
+        new ProxySettings('proxy.example.com', 3128, 'user:name'); // NOSONAR
     }
 
     public function testRejectsControlCharacterPassword(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ProxySettings('proxy.example.com', 3128, 'user', "pass\r\nword");
+        new ProxySettings('proxy.example.com', 3128, 'user', "pass\r\nword"); // NOSONAR
     }
 
     public function testRejectsPasswordWithoutUsername(): void
     {
         $this->expectException(\InvalidArgumentException::class);
 
-        new ProxySettings('proxy.example.com', 3128, password: 'secret');
+        new ProxySettings('proxy.example.com', 3128, password: 'secret'); // NOSONAR
     }
 
     public function testConnectionSettingsProxyIsImmutableAndNullable(): void
