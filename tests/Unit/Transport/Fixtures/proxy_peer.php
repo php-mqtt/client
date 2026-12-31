@@ -6,8 +6,12 @@ declare(strict_types=1);
  * Loopback HTTP CONNECT proxy test peer.
  *
  * Usage: php proxy_peer.php <mode> <request-file>
- * Modes: success, success-trailing, status-407, status-403, malformed-status,
- *        malformed-header, empty-header-name, oversized-headers, eof, silent
+ * Modes: success, success-trailing, coalesced-response-trailing, fragmented-response,
+ *        exact-max-headers, oversized-headers-by-one, eof-after-headers, delayed-read,
+ *        proxy-tls-wrong-host, websocket-proxy-invalid, websocket-proxy-valid, status-204,
+ *        status-407, status-403, malformed-status, malformed-header, empty-header-name, invalid-header-name,
+ *        whitespace-header-name, null-header-value, control-status-line, header-control-value,
+ *        oversized-headers, eof, silent
  */
 
 $mode        = $argv[1] ?? 'success';
@@ -32,13 +36,27 @@ if ($client === false) {
 
 stream_set_timeout($client, 5);
 
+if ($mode === 'delayed-read') {
+    usleep(150_000);
+}
+
 $request = '';
 while (!str_contains($request, "\r\n\r\n") && !feof($client)) {
-    $byte = fread($client, 1);
-    if ($byte === '' && feof($client)) {
+    $chunk = fread($client, 8192);
+    if ($chunk === false) {
         break;
     }
-    $request .= $byte;
+
+    if ($chunk === '') {
+        if (feof($client)) {
+            break;
+        }
+
+        usleep(1_000);
+        continue;
+    }
+
+    $request .= $chunk;
 }
 
 if ($requestFile !== null) {
@@ -122,8 +140,133 @@ if ($mode === 'oversized-headers') {
     exit(0);
 }
 
+if ($mode === 'eof-after-headers') {
+    fwrite($client, "HTTP/1.1 200 Connection Established\r\n\r\n");
+    fclose($client);
+    exit(0);
+}
+
+if ($mode === 'oversized-headers-by-one') {
+    $base   = "HTTP/1.1 200 Connection Established\r\nX-Padding: ";
+    $suffix = "\r\n\r\n";
+    $response = $base . str_repeat('x', 16_385 - strlen($base) - strlen($suffix)) . $suffix;
+    fwrite($client, $response);
+    fclose($client);
+    exit(0);
+}
+
+if (str_starts_with($mode, 'websocket-proxy-')) {
+    fwrite($client, "HTTP/1.1 200 Connection Established\r\n\r\n");
+
+    $upgradeRequest = '';
+    while (!str_contains($upgradeRequest, "\r\n\r\n") && !feof($client)) {
+        $chunk = fread($client, 8192);
+        if ($chunk === false || $chunk === '') {
+            if (feof($client)) {
+                break;
+            }
+
+            usleep(1_000);
+            continue;
+        }
+
+        $upgradeRequest .= $chunk;
+    }
+
+    if ($mode === 'websocket-proxy-invalid') {
+        fwrite($client, "HTTP/1.1 400 Bad Request\r\n\r\n");
+        fclose($client);
+        exit(0);
+    }
+
+    if (preg_match('/^Sec-WebSocket-Key:\s*(.+)$/mi', $upgradeRequest, $matches) !== 1) {
+        fwrite($client, "HTTP/1.1 400 Bad Request\r\n\r\n");
+        fclose($client);
+        exit(0);
+    }
+
+    $accept = base64_encode(sha1(trim($matches[1]) . '258EAFA5-E914-47DA-95CA-C5AB0DC85B11', true));
+    fwrite(
+        $client,
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            . "Sec-WebSocket-Accept: {$accept}\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n"
+    );
+
+    stream_set_blocking($client, false);
+    $deadline = microtime(true) + 2.0;
+    while (microtime(true) < $deadline && !feof($client)) {
+        $chunk = fread($client, 8192);
+        if ($chunk === '' || $chunk === false) {
+            usleep(10_000);
+        }
+    }
+
+    fclose($client);
+    exit(0);
+}
+
+if ($mode === 'proxy-tls-wrong-host') {
+    $certFile = tempnam(sys_get_temp_dir(), 'proxy-cert-');
+    $keyFile  = tempnam(sys_get_temp_dir(), 'proxy-key-');
+    $privateKey = openssl_pkey_new([
+        'private_key_bits' => 2048,
+        'private_key_type' => OPENSSL_KEYTYPE_RSA,
+    ]);
+    if ($privateKey === false || $certFile === false || $keyFile === false) {
+        fwrite(STDERR, "Unable to generate proxy TLS key.\n");
+        exit(1);
+    }
+
+    $csr = openssl_csr_new(['commonName' => 'wrong.example'], $privateKey, ['digest_alg' => 'sha256']);
+    if ($csr === false) {
+        fwrite(STDERR, "Unable to generate proxy TLS CSR.\n");
+        exit(1);
+    }
+
+    $certificate = openssl_csr_sign($csr, null, $privateKey, 1, ['digest_alg' => 'sha256'], 1234);
+    if (
+        $certificate === false
+        || !openssl_x509_export($certificate, $certificatePem)
+        || !openssl_pkey_export($privateKey, $privateKeyPem)
+    ) {
+        fwrite(STDERR, "Unable to export proxy TLS certificate.\n");
+        exit(1);
+    }
+
+    file_put_contents($certFile, $certificatePem);
+    file_put_contents($keyFile, $privateKeyPem);
+
+    fwrite($client, "HTTP/1.1 200 Connection Established\r\n\r\n");
+    stream_set_blocking($client, true);
+    stream_context_set_option($client, 'ssl', 'local_cert', $certFile);
+    stream_context_set_option($client, 'ssl', 'local_pk', $keyFile);
+    stream_context_set_option($client, 'ssl', 'verify_peer', false);
+    stream_context_set_option($client, 'ssl', 'allow_self_signed', true);
+    @stream_socket_enable_crypto($client, true, STREAM_CRYPTO_METHOD_TLS_SERVER);
+
+    @fclose($client);
+    @unlink($certFile);
+    @unlink($keyFile);
+    exit(0);
+}
+
 if ($mode === 'status-204') {
     fwrite($client, "HTTP/1.1 204 No Content\r\n\r\n");
+} elseif ($mode === 'exact-max-headers') {
+    $base   = "HTTP/1.1 200 Connection Established\r\nX-Padding: ";
+    $suffix = "\r\n\r\n";
+    $response = $base . str_repeat('x', 16_384 - strlen($base) - strlen($suffix)) . $suffix;
+    fwrite($client, $response);
+} elseif ($mode === 'coalesced-response-trailing') {
+    fwrite($client, "HTTP/1.1 200 Connection Established\r\nProxy-Agent: test-proxy\r\n\r\nEXTRA");
+} elseif ($mode === 'fragmented-response') {
+    fwrite($client, "HTTP/1.1 200 ");
+    usleep(20_000);
+    fwrite($client, "Connection Established\r\nProxy-Agent: ");
+    usleep(20_000);
+    fwrite($client, "test-proxy\r\n");
+    usleep(20_000);
+    fwrite($client, "\r\n");
 } else {
     fwrite($client, "HTTP/1.1 200 Connection Established\r\nProxy-Agent: test-proxy\r\n\r\n");
 }

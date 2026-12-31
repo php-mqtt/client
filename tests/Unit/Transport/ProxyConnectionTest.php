@@ -9,6 +9,7 @@ use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\ProxySettings;
 use PhpMqtt\Client\Runtime\SystemClock;
 use PhpMqtt\Client\Transport\StreamTransport;
+use PhpMqtt\Client\Transport\WebSocketTransport;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use Tests\Fakes\RecordingLogger;
@@ -179,6 +180,254 @@ class ProxyConnectionTest extends TestCase
 
         $this->assertTrue($transport->isConnected());
 
+        $transport->close();
+    }
+
+    public function testConnectHandlesFragmentedProxyResponse(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('fragmented-response', $requestFile);
+
+        $transport = $this->createTransport('broker.example.com', 1883, new NullLogger());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+        );
+
+        $this->assertTrue($transport->isConnected());
+
+        $transport->close();
+    }
+
+    public function testConnectPreservesTrailingBytesFromCoalescedProxyResponse(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('coalesced-response-trailing', $requestFile);
+
+        $transport = $this->createTransport('broker.example.com', 1883, new NullLogger());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+        );
+
+        $this->assertSame('EXTRA', $transport->read(5, false, 1.0));
+
+        $transport->close();
+    }
+
+    public function testConnectAcceptsExactMaximumProxyHeaderSize(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('exact-max-headers', $requestFile);
+
+        $transport = $this->createTransport('broker.example.com', 1883, new NullLogger());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+        );
+
+        $this->assertTrue($transport->isConnected());
+
+        $transport->close();
+    }
+
+    public function testConnectRejectsProxyHeadersExceedingMaximumByOneByte(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('oversized-headers-by-one', $requestFile);
+
+        $transport = $this->createTransport('broker.example.com', 1883, new NullLogger());
+
+        try {
+            $transport->connect(
+                (new ConnectionSettings())
+                    ->setConnectTimeout(2)
+                    ->setSocketTimeout(2)
+                    ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+            );
+            $this->fail('Expected oversized proxy headers to be rejected.');
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertSame(
+                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR,
+                $exception->getCode()
+            );
+            $this->assertStringContainsString('exceed the maximum size', $exception->getMessage());
+        }
+
+        $this->assertFalse($transport->isConnected());
+    }
+
+    public function testConnectCompletesLargeConnectRequestThroughPartialWrites(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('delayed-read', $requestFile);
+
+        $username  = str_repeat('u', 262_144);
+        $password  = str_repeat('p', 262_144);
+        $transport = $this->createTransport('broker.example.com', 8883, new NullLogger());
+
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(5)
+                ->setSocketTimeout(5)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort, $username, $password))
+        );
+
+        $expected = "CONNECT broker.example.com:8883 HTTP/1.1\r\n"
+            . "Host: broker.example.com:8883\r\n"
+            . 'Proxy-Authorization: Basic ' . base64_encode($username . ':' . $password) . "\r\n\r\n";
+
+        $this->assertSame($expected, (string) file_get_contents($requestFile));
+        $this->assertTrue($transport->isConnected());
+
+        $transport->close();
+    }
+
+    /**
+     * @medium
+     */
+    public function testConnectRetriesInterruptedStreamSelectUntilDeadline(): void
+    {
+        if (!function_exists('pcntl_async_signals') || !function_exists('pcntl_alarm') || !defined('SIGALRM')) {
+            $this->markTestSkipped('The pcntl extension is required to interrupt stream_select().');
+        }
+
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('silent', $requestFile);
+        $transport   = $this->createTransport('broker.example.com', 1883, new NullLogger());
+
+        $previousAsyncSignals = pcntl_async_signals(true);
+        pcntl_signal(SIGALRM, static function (): void {
+        });
+        pcntl_alarm(1);
+
+        $startedAt = microtime(true);
+
+        try {
+            $transport->connect(
+                (new ConnectionSettings())
+                    ->setConnectTimeout(2)
+                    ->setSocketTimeout(2)
+                    ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+            );
+            $this->fail('Expected the silent proxy to time out.');
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertSame(
+                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR,
+                $exception->getCode()
+            );
+            $this->assertStringContainsString('timed out while waiting for the CONNECT response', $exception->getMessage());
+        } finally {
+            pcntl_alarm(0);
+            pcntl_signal(SIGALRM, SIG_DFL);
+            pcntl_async_signals($previousAsyncSignals);
+        }
+
+        $this->assertGreaterThanOrEqual(1.8, microtime(true) - $startedAt);
+        $this->assertFalse($transport->isConnected());
+    }
+
+    public function testCompleteProxyResponseFollowedByEofFailsTlsAndCleansUp(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('eof-after-headers', $requestFile);
+
+        $transport = $this->createTransport('broker.example.com', 8883, new NullLogger());
+
+        try {
+            $transport->connect(
+                (new ConnectionSettings())
+                    ->setUseTls(true)
+                    ->setTlsSelfSignedAllowed(true)
+                    ->setConnectTimeout(2)
+                    ->setSocketTimeout(2)
+                    ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+            );
+            $this->fail('Expected TLS to fail after the proxy closed the tunnel.');
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertSame(
+                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_TLS_ERROR,
+                $exception->getCode()
+            );
+        }
+
+        $this->assertFalse($transport->isConnected());
+    }
+
+    public function testCertificateHostnameMismatchThroughProxyFailsTlsAndCleansUp(): void
+    {
+        if (!extension_loaded('openssl')) {
+            $this->markTestSkipped('The openssl extension is required for TLS fixture generation.');
+        }
+
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('proxy-tls-wrong-host', $requestFile);
+
+        $transport = $this->createTransport('broker.example.com', 8883, new NullLogger());
+
+        try {
+            $transport->connect(
+                (new ConnectionSettings())
+                    ->setUseTls(true)
+                    ->setTlsVerifyPeer(true)
+                    ->setTlsVerifyPeerName(true)
+                    ->setTlsSelfSignedAllowed(true)
+                    ->setConnectTimeout(2)
+                    ->setSocketTimeout(2)
+                    ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+            );
+            $this->fail('Expected the broker certificate hostname mismatch to fail TLS verification.');
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertSame(
+                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_TLS_ERROR,
+                $exception->getCode()
+            );
+            $this->assertStringContainsString('TLS error', $exception->getMessage());
+        }
+
+        $this->assertFalse($transport->isConnected());
+    }
+
+    public function testFailedWebSocketUpgradeThroughProxyAllowsReconnect(): void
+    {
+        $firstProxyPort = $this->startPeer('websocket-proxy-invalid', $this->temporaryFile());
+        $transport      = new WebSocketTransport(
+            host: 'broker.example.com',
+            port: 1883,
+            logger: new NullLogger(),
+            clock: new SystemClock(),
+            path: '/mqtt',
+        );
+
+        $settings = (new ConnectionSettings())
+            ->setConnectTimeout(2)
+            ->setSocketTimeout(2)
+            ->setProxy(new ProxySettings('127.0.0.1', $firstProxyPort));
+
+        try {
+            $transport->connect($settings);
+            $this->fail('Expected the WebSocket upgrade to fail.');
+        } catch (ConnectingToBrokerFailedException) {
+            // The first upgrade response is invalid and must not leave the transport connected.
+        }
+
+        $this->assertFalse($transport->isConnected());
+
+        $secondProxyPort = $this->startPeer('websocket-proxy-valid', $this->temporaryFile());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $secondProxyPort))
+        );
+
+        $this->assertTrue($transport->isConnected());
         $transport->close();
     }
 

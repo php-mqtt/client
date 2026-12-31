@@ -116,7 +116,8 @@ as the client-to-proxy network path.
 
 IPv6 zone identifiers use raw socket-host syntax (for example `fe80::1%eth0`). In HTTP `CONNECT`
 authorities and WebSocket `Host` headers, the delimiter is encoded once according to RFC 6874
-(`fe80::1%25eth0`), while TLS peer verification uses the IPv6 address without the zone.
+(`fe80::1%25eth0`), while TLS peer verification uses the IPv6 address without the zone. Because the
+input is raw, `fe80::1%25eth0` denotes zone `25eth0` and produces `[fe80::1%2525eth0]`.
 
 The test Tinyproxy configuration only allows `CONNECT` to the broker test ports `1883`, `8883`,
 `9001` and `9002`; extend `.ci/tinyproxy.conf` if proxy tests target other broker ports.
