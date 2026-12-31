@@ -22,15 +22,17 @@ $mqtt = new Mqtt3Client(
 ```
 
 Named arguments other than `host` and `port` keep their names and types. `host:` and `port:` are no
-longer constructor parameters. Positional calls must also be updated: replacing `host`/`port` with
-`endpoint` removes one positional argument, and `transportFactory:` was inserted before `transport:`,
-so positional `transport`, `clock`, `driver` and `authenticationHandler` arguments now occupy different
-positions. Prefer named arguments for these parameters.
+longer constructor parameters. The `transport:` parameter accepts `Transport|TransportFactory|null`:
+`null` uses `DefaultTransportFactory`, a `TransportFactory` creates the transport, and a raw `Transport`
+is used directly. When an object implements both interfaces, `TransportFactory` takes precedence.
+Positional calls must be updated because `host` and `port` are replaced by the single `endpoint`
+argument; the relative order of all remaining parameters is unchanged. Prefer named arguments for
+clarity.
 
 | Client | 3.x positional order (after `host`, `port`) | 4.x positional order (after `endpoint`) |
 | --- | --- | --- |
-| `Mqtt3Client` | `clientId`, `protocol`, `repository`, `logger`, `transport`, `clock` | `clientId`, `protocol`, `repository`, `logger`, `transportFactory`, `transport`, `clock` |
-| `Mqtt5Client` | `clientId`, `protocol`, `repository`, `logger`, `transport`, `clock`, `driver`, `authenticationHandler` | `clientId`, `protocol`, `repository`, `logger`, `transportFactory`, `transport`, `clock`, `driver`, `authenticationHandler` |
+| `Mqtt3Client` | `clientId`, `protocol`, `repository`, `logger`, `transport`, `clock` | `clientId`, `protocol`, `repository`, `logger`, `transport`, `clock` |
+| `Mqtt5Client` | `clientId`, `protocol`, `repository`, `logger`, `transport`, `clock`, `driver`, `authenticationHandler` | `clientId`, `protocol`, `repository`, `logger`, `transport`, `clock`, `driver`, `authenticationHandler` |
 
 `getHost()` and `getPort()` still return the endpoint values (with the scheme default port resolved
 when no port was configured); `getEndpoint()` exposes the endpoint object.
@@ -122,10 +124,12 @@ TLS to the proxy itself (HTTPS proxies) remains unsupported.
 ## 4. Transports and custom transport injection
 
 `StreamTransport` and `WebSocketTransport` now take `(Endpoint, LoggerInterface, Clock)`. Prefer the
-endpoint scheme and the default transport factory; the `transport:` constructor argument still exists as an
-escape hatch for custom transports and tests. Passing both `transportFactory:` and `transport:` is rejected.
-A custom transport that needs TLS configuration must accept it in its own constructor because
-`connect(ConnectionSettings)` no longer carries TLS flags.
+endpoint scheme and the default transport factory; the `transport:` constructor argument accepts
+`Transport|TransportFactory|null` as the way to inject a custom transport or factory for tests/advanced
+use. `null` uses `DefaultTransportFactory`, a `TransportFactory` creates the transport once with the
+endpoint, wrapped logger and clock, and a raw `Transport` is used directly. If an object implements both
+interfaces, `TransportFactory` takes precedence. A custom transport that needs TLS configuration must
+accept it in its own constructor because `connect(ConnectionSettings)` no longer carries TLS flags.
 
 ```php
 // 3.x

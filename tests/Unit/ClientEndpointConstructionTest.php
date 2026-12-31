@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
-use InvalidArgumentException;
 use PhpMqtt\Client\Contracts\Clock;
 use PhpMqtt\Client\Contracts\Transport;
 use PhpMqtt\Client\Contracts\TransportFactory;
@@ -79,7 +78,7 @@ class ClientEndpointConstructionTest extends TestCase
         $client   = new Mqtt3Client(
             endpoint: $endpoint,
             clientId: 'factory-client',
-            transportFactory: $factory,
+            transport: $factory,
             clock: $clock,
         );
 
@@ -87,6 +86,66 @@ class ClientEndpointConstructionTest extends TestCase
         $this->assertInstanceOf(Logger::class, $factory->logger);
         $this->assertSame($clock, $factory->clock);
         $this->assertSame($factory->transport, $this->transportOf($client));
+    }
+
+    public function testMqtt5CustomTransportFactoryReceivesEndpointLoggerAndClock(): void
+    {
+        $factory  = new class () implements TransportFactory {
+            public ?Endpoint $endpoint = null;
+            public ?LoggerInterface $logger = null;
+            public ?Clock $clock = null;
+            public ?Transport $transport = null;
+
+            public function create(Endpoint $endpoint, LoggerInterface $logger, Clock $clock): Transport
+            {
+                $this->endpoint  = $endpoint;
+                $this->logger    = $logger;
+                $this->clock     = $clock;
+                $this->transport = new FakeTransport();
+
+                return $this->transport;
+            }
+        };
+        $endpoint = Endpoint::createTcp('broker.example.com', 1884);
+        $clock    = new FakeClock();
+        $client   = new Mqtt5Client(
+            endpoint: $endpoint,
+            clientId: 'mqtt5-factory-client',
+            transport: $factory,
+            clock: $clock,
+        );
+
+        $this->assertSame($endpoint, $factory->endpoint);
+        $this->assertInstanceOf(Logger::class, $factory->logger);
+        $this->assertSame($clock, $factory->clock);
+        $this->assertSame($factory->transport, $this->transportOf($client));
+    }
+
+    public function testTransportFactoryTakesPrecedenceWhenObjectImplementsBothInterfaces(): void
+    {
+        $created = new FakeTransport();
+        $both    = new class ($created) extends FakeTransport implements TransportFactory {
+            public int $factoryCalls = 0;
+
+            public function __construct(private Transport $created)
+            {
+            }
+
+            public function create(Endpoint $endpoint, LoggerInterface $logger, Clock $clock): Transport
+            {
+                $this->factoryCalls++;
+
+                return $this->created;
+            }
+        };
+        $endpoint = Endpoint::createTcp('broker.example.com');
+
+        $mqtt3 = new Mqtt3Client($endpoint, transport: $both);
+        $mqtt5 = new Mqtt5Client($endpoint, transport: $both);
+
+        $this->assertSame($created, $this->transportOf($mqtt3));
+        $this->assertSame($created, $this->transportOf($mqtt5));
+        $this->assertSame(2, $both->factoryCalls);
     }
 
     public function testInjectedTransportIsUsedWithEndpointMetadata(): void
@@ -109,30 +168,6 @@ class ClientEndpointConstructionTest extends TestCase
         $this->assertSame($transport, $this->transportOf($mqtt5));
         $this->assertSame($endpoint, $mqtt3->getEndpoint());
         $this->assertSame($endpoint, $mqtt5->getEndpoint());
-    }
-
-    public function testMqtt3RejectsBothTransportFactoryAndTransport(): void
-    {
-        $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('Cannot pass both a transport factory and a transport.');
-
-        new Mqtt3Client( // NOSONAR
-            Endpoint::createTcp('broker.example.com'),
-            transportFactory: $this->createMock(TransportFactory::class),
-            transport: new FakeTransport(),
-        );
-    }
-
-    public function testMqtt5RejectsBothTransportFactoryAndTransport(): void
-    {
-        $this->expectException(InvalidArgumentException::class);
-        $this->expectExceptionMessage('Cannot pass both a transport factory and a transport.');
-
-        new Mqtt5Client( // NOSONAR
-            Endpoint::createTcp('broker.example.com'),
-            transportFactory: $this->createMock(TransportFactory::class),
-            transport: new FakeTransport(),
-        );
     }
 
     public function testTransportOnlyInjectionWorksWithoutFactory(): void
@@ -158,7 +193,7 @@ class ClientEndpointConstructionTest extends TestCase
         );
 
         $this->assertSame(
-            ['endpoint', 'clientId', 'protocol', 'repository', 'logger', 'transportFactory', 'transport', 'clock'],
+            ['endpoint', 'clientId', 'protocol', 'repository', 'logger', 'transport', 'clock'],
             $mqtt3Params
         );
         $this->assertSame(
@@ -168,7 +203,6 @@ class ClientEndpointConstructionTest extends TestCase
                 'protocol',
                 'repository',
                 'logger',
-                'transportFactory',
                 'transport',
                 'clock',
                 'driver',

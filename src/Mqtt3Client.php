@@ -66,17 +66,19 @@ class Mqtt3Client implements MqttClient
      *   - If no repository is given, an in-memory repository is created for you. Once you terminate
      *     your script, all stored data (like resend queues) is lost.
      *   - If no logger is given, log messages are dropped. Any PSR-3 logger will work.
-     *   - A custom transport factory, transport and clock can be injected for deterministic tests.
-     *     Passing both a transport factory and a transport is rejected.
+     *   - A custom Transport or TransportFactory, and a custom clock, can be injected for deterministic tests.
+     *     When an object implements both interfaces, TransportFactory takes precedence.
+     *
+     * @param Transport|TransportFactory|null $transport Custom transport or factory. A TransportFactory
+     *        takes precedence when an object implements both interfaces; null uses the default factory.
      */
-    public function __construct( // NOSONAR - v4 constructor adds the transport factory seam, matching Mqtt5Client.
+    public function __construct(
         Endpoint $endpoint,
         ?string $clientId = null,
         Mqtt3ProtocolVersion $protocol = Mqtt3ProtocolVersion::MQTT_3_1,
         ?Repository $repository = null,
         ?LoggerInterface $logger = null,
-        ?TransportFactory $transportFactory = null,
-        ?Transport $transport = null,
+        Transport|TransportFactory|null $transport = null,
         ?Clock $clock = null,
     )
     {
@@ -85,12 +87,13 @@ class Mqtt3Client implements MqttClient
         $this->repository = $repository ?? new MemoryRepository();
         $this->logger     = new Logger($endpoint->getHost(), $endpoint->getPort(), $this->clientId, $logger);
 
-        if ($transport !== null && $transportFactory !== null) {
-            throw new \InvalidArgumentException('Cannot pass both a transport factory and a transport.');
+        $clock ??= new SystemClock();
+
+        if ($transport instanceof TransportFactory) {
+            $transport = $transport->create($endpoint, $this->logger, $clock);
         }
 
-        $clock       = $clock ?? new SystemClock();
-        $transport ??= ($transportFactory ?? new DefaultTransportFactory())->create($endpoint, $this->logger, $clock);
+        $transport ??= (new DefaultTransportFactory())->create($endpoint, $this->logger, $clock);
 
         $this->runtime = new ClientRuntime($transport, $clock, $this->logger);
         $this->runtime->setReconnectHandler(function (bool $isAutoReconnect): void {

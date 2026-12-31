@@ -8,7 +8,7 @@
   single source of truth for scheme, host, port, TLS settings and WebSocket path/headers; `getHost()`, `getPort()` and logger
   metadata are derived from it. Use `Endpoint::createTcp()`, `Endpoint::createTls()`, `Endpoint::createWebSocket()` or
   `Endpoint::createSecureWebSocket()`, or construct `new Endpoint(scheme: EndpointScheme::TLS, host: ..., port: ...)` directly.
-  Positional calls with `host`/`port`, positional calls for trailing parameters shifted by the inserted `transportFactory` parameter, and named `host:`/`port:` arguments must be migrated; see `MIGRATE_3.x_to_4.x.md`.
+  Positional calls with `host`/`port` and named `host:`/`port:` arguments must be migrated; the relative order of remaining constructor parameters is unchanged. See `MIGRATE_3.x_to_4.x.md`.
 - All TLS configuration moved from `ConnectionSettings` to the immutable `TlsSettings` attached to a TLS or secure WebSocket
   `Endpoint`. `setUseTls()`, `shouldUseTls()`, `setTlsVerifyPeer()`, `setTlsVerifyPeerName()`, `setTlsSelfSignedAllowed()`,
   `setTlsCertificateAuthorityFile()`, `setTlsCertificateAuthorityPath()`, `setTlsClientCertificateFile()`,
@@ -29,8 +29,9 @@
 - Added optional `TlsSettings::$peerName` to override the TLS SNI and certificate hostname verification target independently of
   the endpoint host.
 - Added the `Contracts\TransportFactory` seam and default `Transport\DefaultTransportFactory` mapping `tcp`/`tls` to
-  `StreamTransport` and `ws`/`wss` to `WebSocketTransport`. Clients accept `transportFactory:` and still accept a raw `transport:`
-  escape hatch; passing both is rejected. `getEndpoint()` was added to both clients and built-in transports.
+  `StreamTransport` and `ws`/`wss` to `WebSocketTransport`. Clients accept a single `Transport|TransportFactory|null $transport`
+  constructor argument (`null` uses the default factory, a `TransportFactory` takes precedence if an object implements both
+  interfaces, and a raw `Transport` is used directly). `getEndpoint()` was added to both clients and built-in transports.
 - Added opt-in MQTT-over-WebSocket support through `EndpointScheme::WS` and `EndpointScheme::WSS`, including path (default `/`),
   optional validated HTTP Upgrade headers, fragmented binary messages and WebSocket control-frame handling.
 - Added HTTP `CONNECT` proxy tunnel support through `ConnectionSettings::setProxy()` and `ProxySettings`, including optional Basic

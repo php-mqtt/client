@@ -71,10 +71,13 @@ class Mqtt5Client implements MqttClient
      *   - If no client id is given, a random one is generated.
      *   - If no repository is given, an in-memory repository is created for you.
      *   - If no logger is given, log messages are dropped. Any PSR-3 logger will work.
-     *   - A custom transport factory, transport, clock and protocol driver can be injected for deterministic tests.
-     *     Passing both a transport factory and a transport is rejected.
+     *   - A custom Transport or TransportFactory, a custom clock and a protocol driver can be injected for deterministic tests.
+     *     When an object implements both Transport and TransportFactory, TransportFactory takes precedence.
      *   - An optional enhanced authentication handler receives {@see AuthenticationChallenge} instances
      *     and returns binary authentication data for AUTH responses. Authentication data is never logged.
+     *
+     * @param Transport|TransportFactory|null $transport Custom transport or factory. A TransportFactory
+     *        takes precedence when an object implements both interfaces; null uses the default factory.
      */
     public function __construct(
         Endpoint $endpoint,
@@ -82,8 +85,7 @@ class Mqtt5Client implements MqttClient
         Mqtt5ProtocolVersion $protocol = Mqtt5ProtocolVersion::MQTT_5_0,
         ?Repository $repository = null,
         ?LoggerInterface $logger = null,
-        ?TransportFactory $transportFactory = null,
-        ?Transport $transport = null,
+        Transport|TransportFactory|null $transport = null,
         ?Clock $clock = null,
         ?ProtocolDriver $driver = null,
         ?callable $authenticationHandler = null,
@@ -100,12 +102,13 @@ class Mqtt5Client implements MqttClient
             $this->driver->setAuthenticationHandler($authenticationHandler);
         }
 
-        if ($transport !== null && $transportFactory !== null) {
-            throw new \InvalidArgumentException('Cannot pass both a transport factory and a transport.');
+        $clock ??= new SystemClock();
+
+        if ($transport instanceof TransportFactory) {
+            $transport = $transport->create($endpoint, $this->logger, $clock);
         }
 
-        $clock       = $clock ?? new SystemClock();
-        $transport ??= ($transportFactory ?? new DefaultTransportFactory())->create($endpoint, $this->logger, $clock);
+        $transport ??= (new DefaultTransportFactory())->create($endpoint, $this->logger, $clock);
 
         $this->runtime = new ClientRuntime($transport, $clock, $this->logger);
         $this->runtime->setClient($this);
