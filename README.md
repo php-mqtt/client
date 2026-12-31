@@ -739,7 +739,7 @@ The MQTT 5 implementation deliberately stops at the boundary below. Do not rely 
 5. **Durable session state across process restarts.** Only `MemoryRepository` is provided. Pending
    QoS 1/2 flows, packet identifiers and subscriptions do not survive when the PHP process exits. A
    custom `Repository` implementation can persist them, but none ships with the package (the Redis
-   driver listed in [Features](#features) is not implemented).
+   driver is not implemented).
 6. **Outbound topic-alias compression.** The client validates and registers outbound aliases and always
    includes the topic name on PUBLISH packets. It does not switch to alias-only PUBLISH packets and
    does not assign aliases automatically; the application chooses an alias in `PublishOptions`.
@@ -1194,42 +1194,6 @@ $mqtt->unregisterConnectedEventHandler($callback); // Unregister specific event 
 $mqtt->unregisterConnectedEventHandler(); // Unregister all event handlers
 ```
 
-## Features
-
-- Supported MQTT Versions
-  - [x] v3 (just don't use v3.1 features like username & password)
-  - [x] v3.1 (`Mqtt3Client`, `Mqtt3ProtocolVersion::MQTT_3_1`)
-  - [x] v3.1.1 (`Mqtt3Client`, `Mqtt3ProtocolVersion::MQTT_3_1_1`)
-  - [x] v5.0 (`Mqtt5Client`, `Mqtt5ProtocolVersion::MQTT_5_0`; see [MQTT 5 support](#mqtt-5-support))
-- Transport
-  - [x] TCP (unsecured)
-  - [x] TLS (secured, verifies the peer using a certificate authority file)
-- Connect
-  - [x] Last Will (MQTT 5 will properties and will delay via `Mqtt5Client`)
-  - [x] Message Retention
-  - [x] Authentication (username & password)
-  - [x] Enhanced authentication / re-authentication (MQTT 5, application handler required)
-  - [x] TLS encrypted connections
-  - [ ] Clean Session / Clean Start with persisted state across sessions (can be set and sent, but the default in-memory repository has no persistence)
-- Publish
-  - [x] QoS Level 0
-  - [x] QoS Level 1 (limitation: no persisted state across sessions)
-  - [x] QoS Level 2 (limitation: no persisted state across sessions)
-  - [x] MQTT 5 properties, reason codes, message expiry, topic aliases and flow control (`Mqtt5Client`)
-- Subscribe
-  - [x] QoS Level 0
-  - [x] QoS Level 1
-  - [x] QoS Level 2 (limitation: no persisted state across sessions)
-  - [x] MQTT 5 subscription options, subscription identifiers and per-filter SUBACK/UNSUBACK reason codes (`Mqtt5Client`)
-- Sessions
-  - [x] MQTT 5 Session Expiry Interval, Session Present and reconnect session recovery (`Mqtt5Client`)
-  - [ ] Persistent session and QoS state storage across process restarts (in-memory repository only)
-- Supported Message Length: unlimited for MQTT 3 (no limits enforced, although the MQTT protocol supports only up to 256MB which one shouldn't use even remotely anyway); MQTT 5 enforces the negotiated Maximum Packet Size (default 268,435,455 bytes)
-- Logging possible (`Psr\Log\LoggerInterface` can be passed to the client)
-- Persistence Drivers
-  - [x] In-Memory Driver
-  - [ ] Redis Driver
-
 ## Limitations
 
 ### MQTT 3 and MQTT 5 (both clients)
@@ -1343,6 +1307,8 @@ docker run --detach --rm --name mqtt-broker \
   -p 1884:1884 \
   -p 8883:8883 \
   -p 8884:8884 \
+  -p 9001:9001 \
+  -p 9002:9002 \
   -v "$(pwd)/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
   -v "$(pwd)/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro" \
   -v "$(pwd)/.ci/tls:/mosquitto-certs:ro" \
@@ -1354,8 +1320,9 @@ timeout 120 bash -c 'until [ "$(docker inspect -f {{.State.Health.Status}} mqtt-
 ```
 
 When run from the project directory, this will spawn a Mosquitto MQTT broker configured with the
-generated TLS certificates and a custom configuration. Wait for the health check before running tests.
-To remove the broker when finished, run `docker rm -f mqtt-broker`.
+generated TLS certificates and a custom configuration. Ports `9001` and `9002` expose the WebSocket
+and secure WebSocket listeners used by the WebSocket feature tests. Wait for the health check before
+running tests. To remove the broker when finished, run `docker rm -f mqtt-broker`.
 
 For legacy MQTT 3 coverage you can run the same configuration with `eclipse-mosquitto:1.6-openssl`
 instead. Mosquitto 1.6 does not support MQTT 5, so only the MQTT 3 suites can run against it.
