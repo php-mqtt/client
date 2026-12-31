@@ -114,6 +114,12 @@ certificate verification uses the broker hostname. Optional proxy credentials us
 authentication. The proxy connection itself is plain TCP, so proxy credentials are only as private
 as the client-to-proxy network path.
 
+TLS-to-proxy connections (HTTPS proxies) are intentionally not supported. Because broker
+connections can use TLS end-to-end through the tunnel (port `8883`) or secure WebSocket (`wss://`),
+securing the client-to-proxy hop as well would require TLS inside TLS. PHP's stream layer supports
+only one TLS layer per stream, so nested TLS is not viable for this client and a plain TCP HTTP
+`CONNECT` proxy is required.
+
 IPv6 zone identifiers use raw socket-host syntax (for example `fe80::1%eth0`). In HTTP `CONNECT`
 authorities and WebSocket `Host` headers, the delimiter is encoded once according to RFC 6874
 (`fe80::1%25eth0`), while TLS peer verification uses the IPv6 address without the zone. Because the
@@ -123,8 +129,9 @@ The test Tinyproxy configuration only allows `CONNECT` to the broker test ports 
 `9001` and `9002`; extend `.ci/tinyproxy.conf` if proxy tests target other broker ports.
 
 When `ConnectionSettings::setProxy()` is configured with `ProxySettings`, the WebSocket transport also
-uses the tunnel. Supported proxy features are HTTP `CONNECT` and Basic authentication; SOCKS proxies,
-Digest/NTLM auth and TLS-to-proxy connections are not supported.
+uses the tunnel. Supported proxy features are HTTP `CONNECT` and Basic authentication; SOCKS proxies
+and Digest/NTLM auth are not supported, and TLS-to-proxy connections are intentionally not supported
+for the nested-TLS reason described above.
 
 ## Client classes and protocol versions
 
@@ -1245,6 +1252,9 @@ $mqtt->unregisterConnectedEventHandler(); // Unregister all event handlers
 - Subscription callbacks and hooks run synchronously inside the client loop. While a callback is running, the client cannot process other messages, send keep-alive pings, resend pending messages, or handle acknowledgements. Keep callbacks short, idempotent and non-blocking; QoS 1 delivery is at-least-once.
 - Pending QoS 1/2 flows, subscriptions and packet identifiers live in the repository. With the default
   `MemoryRepository` they are lost when the PHP process exits.
+- HTTP `CONNECT` proxy connections are plain TCP only. TLS-to-proxy connections (HTTPS proxies) are
+  intentionally not supported because combining them with end-to-end broker TLS would require nested
+  TLS, which PHP's stream layer does not support.
 
 ### MQTT 3
 

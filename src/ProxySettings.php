@@ -9,6 +9,8 @@ namespace PhpMqtt\Client;
  *
  * The proxy is contacted over plain TCP. TLS to the broker is negotiated through the
  * resulting tunnel when {@see ConnectionSettings::shouldUseTls()} is enabled.
+ * TLS-to-proxy connections (HTTPS proxies) are intentionally unsupported, because combining them
+ * with end-to-end broker TLS would require nested TLS, which PHP's stream layer does not support.
  *
  * @package PhpMqtt\Client
  */
