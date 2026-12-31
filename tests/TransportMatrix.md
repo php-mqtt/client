@@ -23,7 +23,10 @@ client and transport instance before disconnecting again.
 ### Cross-cutting feature coverage
 
 - **IPv4 and IPv6 literal hosts:** `V4TransportMatrixTest` and `Mqtt5TransportMatrixTest` cover
-  `127.0.0.1`, bare `::1` and bracketed `[::1]` broker hosts directly and through the proxy.
+  `127.0.0.1`, bare `::1` and bracketed `[::1]` broker hosts directly and through the proxy. The
+  Mosquitto Compose stack publishes every broker port on both `127.0.0.1` and `[::1]`, and Mosquitto
+  CI jobs set `MQTT_BROKER_REQUIRE_IPV6=1` so missing IPv6 coverage fails instead of being skipped
+  silently. The EMQX job leaves IPv6 cases skipped because `.ci/emqx.conf` binds IPv4 only.
 - **IPv6 zone identifiers:** covered at unit level for endpoint validation
   (`Unit\EndpointTest`), stream URI formatting and TLS `peer_name` normalization
   (`Unit\Transport\StreamTransportConnectionStringTest`), proxy `CONNECT` authority encoding
@@ -32,13 +35,18 @@ client and transport instance before disconnecting again.
   loopback broker used in CI, so there is no broker-backed zone test.
 - **SNI and peer-name verification:** unit fixtures cover direct and proxied hostname mismatches and
   the `peerName` override (`Unit\Transport\DirectTlsPeerNameTest`, `Unit\Transport\ProxyConnectionTest`,
-  `Unit\Transport\StreamTransportConnectionStringTest`). The matrix tests verify against the real
-  broker that an IPv6 literal not present in the certificate SAN fails verification without an
-  override and succeeds with `peerName: 'localhost'`, both directly and through the proxy.
+  `Unit\Transport\StreamTransportConnectionStringTest`). The direct matrix TLS test verifies against
+  the real broker that an IPv6 literal not present in the certificate SAN fails verification without
+  an override and succeeds with `peerName: 'localhost'`. The proxied TLS matrix test verifies that a
+  mismatching `peerName: 'wrong.example'` fails and `peerName: 'localhost'` succeeds through the
+  proxy.
 - **Default and non-default ports:** `Unit\EndpointTest` covers scheme defaults (1883/8883/80/443)
-  and explicit overrides; the matrix tests connect to a broker listening on the default `1883` and
-  `8883` ports without configuring a port, and use non-default ports (`1884`, `8884`, `9001`,
-  `9002`) everywhere else.
+  and explicit overrides. `testConnectsUsingDefaultTcpPort` and `testConnectsUsingDefaultTlsPort`
+  connect to a broker listening on `1883`/`8883` without configuring a port when available. The
+  scheme matrix explicitly uses the configured broker ports; in CI `ws`/`wss` use the non-default
+  `9001`/`9002` ports, and existing feature tests cover authentication port `1884` and TLS
+  client-certificate port `8884`. Default `ws`/`wss` ports `80`/`443` are unit-level only because
+  the CI brokers do not listen on those ports.
 - **WebSocket path and headers:** the matrix tests connect to `/mqtt` and also connect with
   custom `X-Matrix-Test`/`Authorization` Upgrade headers directly and through the proxy;
   `Unit\EndpointTest` covers path/header validation and `Unit\Transport\WebSocketHandshakeTest`
@@ -67,12 +75,15 @@ These skips are expected and do not indicate missing coverage:
   is `0`, so external-broker runs can disable them explicitly.
 - **TLS tests** are skipped when `SKIP_TLS_TESTS=true` or the generated certificates in
   `TLS_CERT_DIR` are missing.
-- **IPv6 literal feature tests** are skipped when the broker is not reachable at `[::1]`. The
-  Mosquitto compose stack listens on IPv6 as well, while `.ci/emqx.conf` binds IPv4 only, so the
-  EMQX job skips these cases. The same applies to the IPv6-through-proxy case when the broker port
-  is not in the Tinyproxy `ConnectPort` allowlist (`1883`, `8883`, `9001`, `9002`).
-- **Default-port feature tests** are skipped when the broker is not listening on the standard
-  `1883`/`8883` ports (for example when an external broker overrides `MQTT_BROKER_PORT`).
+- **IPv6 literal feature tests** require `[::1]` to reach the broker. The Mosquitto Compose stack
+  publishes every broker port on both `127.0.0.1` and `[::1]`, and Mosquitto CI jobs set
+  `MQTT_BROKER_REQUIRE_IPV6=1`, so missing IPv6 coverage fails instead of skipping. The EMQX job
+  leaves IPv6 optional because `.ci/emqx.conf` binds `0.0.0.0` only, so those cases are skipped there.
+  The IPv6-through-proxy case also requires the broker port to be in the Tinyproxy `ConnectPort`
+  allowlist (`1883`, `8883`, `9001`, `9002`).
+- **Default-port feature tests** are split by scheme: the TCP test skips independently when the broker
+  is not listening on `1883`, and the TLS test skips independently when TLS is disabled or the broker
+  is not listening on `8883` (for example when an external broker overrides the test ports).
 
 ## Local matrix
 
@@ -84,14 +95,15 @@ Tinyproxy image manually with host networking and run the same suites:
 sh create-certificates.sh
 chmod a+r .ci/tls/*
 docker build -t mqtt-tinyproxy -f .ci/tinyproxy.Dockerfile .ci
+MQTT_BROKER_IMAGE="${MQTT_BROKER_IMAGE:-eclipse-mosquitto:2.1.2-alpine}"
 docker run -d --name mqtt-broker --network host \
   -v "$PWD/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
   -v "$PWD/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro" \
   -v "$PWD/.ci/tls:/mosquitto-certs:ro" \
-  eclipse-mosquitto:2.1.2-alpine
+  "$MQTT_BROKER_IMAGE"
 docker run -d --name mqtt-tinyproxy --network host mqtt-tinyproxy
 composer test:ci:mqtt5
 ```
 
-Set `MQTT_BROKER_IMAGE=eclipse-mosquitto:1.6-openssl` for the MQTT 3-only broker and run
-`composer test:ci:mqtt3`.
+Set `MQTT_BROKER_IMAGE=eclipse-mosquitto:1.6-openssl` before the broker command above to run the
+MQTT 3-only broker suite with `composer test:ci:mqtt3`.

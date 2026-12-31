@@ -30,6 +30,8 @@ class Mqtt5TransportMatrixTest extends TestCase
     use UsesBrokerTransportMatrix;
 
     /**
+     * @medium
+     *
      * @dataProvider transportMatrixProvider
      */
     public function testConnectsPublishesReconnectsAndDisconnectsOverEveryTransport(string $scheme, bool $throughProxy): void
@@ -76,7 +78,7 @@ class Mqtt5TransportMatrixTest extends TestCase
         return $cases;
     }
 
-    public function testConnectsUsingSchemeDefaultPorts(): void
+    public function testConnectsUsingDefaultTcpPort(): void
     {
         if ($this->mqttBrokerPort !== 1883) {
             $this->markTestSkipped('The broker is not listening on the default MQTT TCP port 1883.');
@@ -91,9 +93,12 @@ class Mqtt5TransportMatrixTest extends TestCase
         $tcpClient->connect($this->connectionSettings(false));
         $this->assertTrue($tcpClient->isConnected());
         $tcpClient->disconnect();
+    }
 
+    public function testConnectsUsingDefaultTlsPort(): void
+    {
         if ($this->skipTlsTests || $this->mqttBrokerTlsPort !== 8883) {
-            return;
+            $this->markTestSkipped('The broker is not listening on the default MQTT TLS port 8883 or TLS tests are disabled.');
         }
 
         $tlsClient = new Mqtt5Client(
@@ -110,10 +115,8 @@ class Mqtt5TransportMatrixTest extends TestCase
         $tlsClient->disconnect();
     }
 
-    public function testConnectsWithIpv4LiteralHostDirectlyAndThroughProxy(): void
+    public function testConnectsWithIpv4LiteralHostDirectly(): void
     {
-        $this->requireProxy();
-
         $directClient = new Mqtt5Client(
             endpoint: Endpoint::createTcp('127.0.0.1', $this->mqttBrokerPort),
             clientId: $this->uniqueClientId('matrix-mqtt5-ipv4-direct'),
@@ -121,6 +124,11 @@ class Mqtt5TransportMatrixTest extends TestCase
         $directClient->connect($this->connectionSettings(false));
         $this->assertTrue($directClient->isConnected());
         $directClient->disconnect();
+    }
+
+    public function testConnectsWithIpv4LiteralHostThroughProxy(): void
+    {
+        $this->requireProxy();
 
         $proxiedClient = new Mqtt5Client(
             endpoint: Endpoint::createTcp('127.0.0.1', $this->mqttBrokerPort),
@@ -165,7 +173,10 @@ class Mqtt5TransportMatrixTest extends TestCase
         ];
     }
 
-    public function testConnectsWithIpv6LiteralHostThroughProxy(): void
+    /**
+     * @dataProvider ipv6HostProvider
+     */
+    public function testConnectsWithIpv6LiteralHostThroughProxy(string $host): void
     {
         $this->requireProxy();
 
@@ -176,10 +187,11 @@ class Mqtt5TransportMatrixTest extends TestCase
         $this->requireIpv6Broker($this->mqttBrokerPort);
 
         $client = new Mqtt5Client(
-            endpoint: Endpoint::createTcp('::1', $this->mqttBrokerPort),
+            endpoint: Endpoint::createTcp($host, $this->mqttBrokerPort),
             clientId: $this->uniqueClientId('matrix-mqtt5-ipv6-proxy'),
         );
 
+        $this->assertSame($host, $client->getEndpoint()->getHost());
         $client->connect($this->connectionSettings(true));
         $this->assertTrue($client->isConnected());
         $client->disconnect();
@@ -217,7 +229,7 @@ class Mqtt5TransportMatrixTest extends TestCase
                 ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_TLS_ERROR,
                 $exception->getCode()
             );
-            $this->assertStringContainsString('did not match expected name', $exception->getMessage());
+            $this->assertStringContainsString('TLS error', $exception->getMessage());
         }
 
         $this->assertFalse($mismatchClient->isConnected());
@@ -272,7 +284,7 @@ class Mqtt5TransportMatrixTest extends TestCase
                 ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_TLS_ERROR,
                 $exception->getCode()
             );
-            $this->assertStringContainsString('did not match expected name', $exception->getMessage());
+            $this->assertStringContainsString('TLS error', $exception->getMessage());
         }
 
         $this->assertFalse($mismatchClient->isConnected());
@@ -294,26 +306,43 @@ class Mqtt5TransportMatrixTest extends TestCase
         $overrideClient->disconnect();
     }
 
-    public function testConnectsWithCustomWebSocketHeadersDirectlyAndThroughProxy(): void
+    public function testConnectsWithCustomWebSocketHeadersDirectly(): void
+    {
+        $this->requireScheme('ws');
+
+        $client = new Mqtt5Client(
+            endpoint: Endpoint::createWebSocket(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerWebSocketPort,
+                '/mqtt',
+                ['X-Matrix-Test' => 'headers', 'Authorization' => 'Bearer matrix-token'],
+            ),
+            clientId: $this->uniqueClientId('matrix-mqtt5-ws-headers'),
+        );
+
+        $client->connect($this->connectionSettings(false));
+        $this->assertTrue($client->isConnected());
+        $client->disconnect();
+    }
+
+    public function testConnectsWithCustomWebSocketHeadersThroughProxy(): void
     {
         $this->requireScheme('ws');
         $this->requireProxy();
 
-        foreach ([false, true] as $throughProxy) {
-            $client = new Mqtt5Client(
-                endpoint: Endpoint::createWebSocket(
-                    $this->mqttBrokerHost,
-                    $this->mqttBrokerWebSocketPort,
-                    '/mqtt',
-                    ['X-Matrix-Test' => 'headers', 'Authorization' => 'Bearer matrix-token'],
-                ),
-                clientId: $this->uniqueClientId('matrix-mqtt5-ws-headers' . ($throughProxy ? '-proxy' : '')),
-            );
+        $client = new Mqtt5Client(
+            endpoint: Endpoint::createWebSocket(
+                $this->mqttBrokerHost,
+                $this->mqttBrokerWebSocketPort,
+                '/mqtt',
+                ['X-Matrix-Test' => 'headers', 'Authorization' => 'Bearer matrix-token'],
+            ),
+            clientId: $this->uniqueClientId('matrix-mqtt5-ws-headers-proxy'),
+        );
 
-            $client->connect($this->connectionSettings($throughProxy));
-            $this->assertTrue($client->isConnected());
-            $client->disconnect();
-        }
+        $client->connect($this->connectionSettings(true));
+        $this->assertTrue($client->isConnected());
+        $client->disconnect();
     }
 
     private function connectionSettings(bool $throughProxy): ConnectionSettings

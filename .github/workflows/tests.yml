@@ -80,6 +80,7 @@ jobs:
           MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT: 8884
           MQTT_BROKER_WEBSOCKET_PORT: 9001
           MQTT_BROKER_WEBSOCKET_TLS_PORT: 9002
+          MQTT_BROKER_REQUIRE_IPV6: "1"
 
       - name: Run PHPUnit (MQTT 3 and MQTT 5 suites, Mosquitto 2.1)
         if: matrix.mqtt-broker == 'mosquitto-2.1'
@@ -95,6 +96,7 @@ jobs:
           MQTT_BROKER_TLS_WITH_CLIENT_CERT_PORT: 8884
           MQTT_BROKER_WEBSOCKET_PORT: 9001
           MQTT_BROKER_WEBSOCKET_TLS_PORT: 9002
+          MQTT_BROKER_REQUIRE_IPV6: "1"
 
   # EMQX is an additional MQTT 5 integration target. It runs the MQTT 3 and
   # MQTT 5 suites on a single PHP version so the existing Mosquitto matrix stays unchanged.

@@ -207,6 +207,19 @@ class V4MigrationCompatibilityTest extends TestCase
     }
 
     /**
+     * @dataProvider clientClassProvider
+     *
+     * @param class-string<Mqtt3Client|Mqtt5Client> $clientClass
+     */
+    public function testLegacyPortNamedArgumentIsRejected(string $clientClass): void
+    {
+        $this->expectException(Error::class);
+        $this->expectExceptionMessage('Unknown named parameter $port');
+
+        new $clientClass(Endpoint::createTcp('broker.example.com'), port: 1883); // NOSONAR
+    }
+
+    /**
      * @return array<string, array{class-string<Mqtt3Client|Mqtt5Client>}>
      */
     public function clientClassProvider(): array

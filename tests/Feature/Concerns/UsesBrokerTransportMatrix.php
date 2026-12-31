@@ -81,6 +81,10 @@ trait UsesBrokerTransportMatrix
         $socket = @stream_socket_client('tcp://[::1]:' . $port, $errorCode, $errorMessage, 1);
 
         if ($socket === false) {
+            if (getenv('MQTT_BROKER_REQUIRE_IPV6') === '1') {
+                $this->fail('The test broker is not reachable through IPv6 loopback [::1] although MQTT_BROKER_REQUIRE_IPV6 is enabled.');
+            }
+
             $this->markTestSkipped('The test broker is not reachable through IPv6 loopback [::1].');
         }
 
