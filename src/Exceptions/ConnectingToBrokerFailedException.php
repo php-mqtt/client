@@ -19,6 +19,7 @@ class ConnectingToBrokerFailedException extends MqttClientException
     public const EXCEPTION_CONNECTION_UNAUTHORIZED        = 0006;
     public const EXCEPTION_CONNECTION_SOCKET_ERROR        = 1000;
     public const EXCEPTION_CONNECTION_TLS_ERROR           = 2000;
+    public const EXCEPTION_CONNECTION_PROXY_ERROR         = 3000;
 
     /**
      * ConnectingToBrokerFailedException constructor.

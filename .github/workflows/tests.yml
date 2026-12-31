@@ -50,31 +50,15 @@ jobs:
           chmod u+rx,g+rx ${{ github.workspace }}/.ci/tls
           chmod a+r ${{ github.workspace }}/.ci/tls/*
 
-      - name: Start Mosquitto 1.6 message broker
-        if: matrix.mqtt-broker == 'mosquitto-1.6'
+      - name: Start Mosquitto message broker and HTTP CONNECT proxy
+        env:
+          # Matrix values are repository-controlled constants; avoid interpolating them into shell.
+          MQTT_BROKER: ${{ matrix.mqtt-broker }}
         run: |
-          docker run --detach --name mqtt-broker \
-            -p 1883:1883 -p 1884:1884 -p 8883:8883 -p 8884:8884 -p 9001:9001 -p 9002:9002 \
-            -v ${{ github.workspace }}/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro \
-            -v ${{ github.workspace }}/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro \
-            -v ${{ github.workspace }}/.ci/tls:/mosquitto-certs:ro \
-            --health-cmd="mosquitto_pub -h 127.0.0.1 -p 1883 -t health -n -q 0" \
-            --health-interval=2s --health-timeout=5s --health-retries=30 --health-start-period=5s \
-            eclipse-mosquitto:1.6-openssl
-          timeout 120 bash -c 'until [ "$(docker inspect -f {{.State.Health.Status}} mqtt-broker)" = "healthy" ]; do sleep 2; done'
-
-      - name: Start Mosquitto 2.1 message broker
-        if: matrix.mqtt-broker == 'mosquitto-2.1'
-        run: |
-          docker run --detach --name mqtt-broker \
-            -p 1883:1883 -p 1884:1884 -p 8883:8883 -p 8884:8884 -p 9001:9001 -p 9002:9002 \
-            -v ${{ github.workspace }}/.ci/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro \
-            -v ${{ github.workspace }}/.ci/mosquitto.passwd:/mosquitto/config/mosquitto.passwd:ro \
-            -v ${{ github.workspace }}/.ci/tls:/mosquitto-certs:ro \
-            --health-cmd="mosquitto_pub -h 127.0.0.1 -p 1883 -t health -n -q 0" \
-            --health-interval=2s --health-timeout=5s --health-retries=30 --health-start-period=5s \
-            eclipse-mosquitto:2.1.2-alpine
-          timeout 120 bash -c 'until [ "$(docker inspect -f {{.State.Health.Status}} mqtt-broker)" = "healthy" ]; do sleep 2; done'
+          if [ "$MQTT_BROKER" = "mosquitto-1.6" ]; then
+            export MQTT_BROKER_IMAGE=eclipse-mosquitto:1.6-openssl
+          fi
+          docker compose up --detach --wait
 
       - name: Run PHPCS
         run: composer test:cs
@@ -161,6 +145,9 @@ jobs:
             docker logs mqtt-broker
             exit 1
           fi
+
+      - name: Start HTTP CONNECT proxy
+        run: docker compose up --detach --no-deps --wait tinyproxy
 
       - name: Run PHPUnit (MQTT 3 and MQTT 5 suites, EMQX 6.3.4)
         run: composer test:ci:mqtt5

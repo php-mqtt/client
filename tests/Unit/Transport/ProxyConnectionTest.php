@@ -1,0 +1,304 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Unit\Transport;
+
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
+use PhpMqtt\Client\ProxySettings;
+use PhpMqtt\Client\Runtime\SystemClock;
+use PhpMqtt\Client\Transport\StreamTransport;
+use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
+use Tests\Fakes\RecordingLogger;
+
+/**
+ * Tests HTTP CONNECT proxy tunneling for the stream transport.
+ *
+ * @package Tests\Unit\Transport
+ */
+class ProxyConnectionTest extends TestCase
+{
+    /** @var array<int, resource> */
+    private array $processes = [];
+
+    /** @var string[] */
+    private array $temporaryFiles = [];
+
+    protected function tearDown(): void
+    {
+        foreach ($this->processes as $process) {
+            @proc_terminate($process);
+            @proc_close($process);
+        }
+
+        foreach ($this->temporaryFiles as $file) {
+            @unlink($file);
+        }
+
+        parent::tearDown();
+    }
+
+    public function testConnectSendsConnectRequestWithBasicAuthAndDoesNotLogCredentials(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('success', $requestFile);
+        $logger      = new RecordingLogger();
+
+        $transport = $this->createTransport('broker.example.com', 8883, $logger);
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort, 'proxy-user', 'proxy-secret'))
+        );
+
+        $this->assertTrue($transport->isConnected());
+
+        $request = (string) file_get_contents($requestFile);
+        $this->assertStringStartsWith("CONNECT broker.example.com:8883 HTTP/1.1\r\n", $request);
+        $this->assertStringContainsString("Host: broker.example.com:8883\r\n", $request);
+        $this->assertStringContainsString(
+            'Proxy-Authorization: Basic ' . base64_encode('proxy-user:proxy-secret') . "\r\n",
+            $request
+        );
+        $this->assertStringEndsWith("\r\n\r\n", $request);
+
+        $this->assertStringNotContainsString('proxy-secret', $logger->allText());
+        $this->assertStringNotContainsString(base64_encode('proxy-user:proxy-secret'), $logger->allText());
+
+        $transport->close();
+    }
+
+    public function testConnectWithoutCredentialsOmitsProxyAuthorization(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('success', $requestFile);
+
+        $transport = $this->createTransport('broker.example.com', 1883, new NullLogger());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+        );
+
+        $request = (string) file_get_contents($requestFile);
+        $this->assertStringNotContainsString('Proxy-Authorization:', $request);
+        $this->assertStringContainsString("Host: broker.example.com:1883\r\n", $request);
+
+        $transport->close();
+    }
+
+    public function testConnectBracketsIpv6BrokerAuthority(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('success', $requestFile);
+
+        $transport = $this->createTransport('::1', 1883, new NullLogger());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+        );
+
+        $request = (string) file_get_contents($requestFile);
+        $this->assertStringStartsWith("CONNECT [::1]:1883 HTTP/1.1\r\n", $request);
+        $this->assertStringContainsString("Host: [::1]:1883\r\n", $request);
+
+        $transport->close();
+    }
+
+    public function testConnectDoesNotConsumeBytesAfterProxyResponseHeaders(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('success-trailing', $requestFile);
+
+        $transport = $this->createTransport('broker.example.com', 1883, new NullLogger());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+        );
+
+        $this->assertSame('EXTRA', $transport->read(5, false, 1.0));
+
+        $transport->close();
+    }
+
+    public function testConnectAcceptsAny2xxTunnelStatus(): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('status-204', $requestFile);
+
+        $transport = $this->createTransport('broker.example.com', 1883, new NullLogger());
+        $transport->connect(
+            (new ConnectionSettings())
+                ->setConnectTimeout(2)
+                ->setSocketTimeout(2)
+                ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+        );
+
+        $this->assertTrue($transport->isConnected());
+
+        $transport->close();
+    }
+
+    /**
+     * @dataProvider invalidBrokerHostProvider
+     */
+    public function testRejectsInvalidBrokerHostBeforeSendingConnectRequest(string $host): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('success', $requestFile);
+
+        $transport = $this->createTransport($host, 1883, new NullLogger());
+
+        try {
+            $transport->connect(
+                (new ConnectionSettings())
+                    ->setConnectTimeout(2)
+                    ->setSocketTimeout(2)
+                    ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+            );
+            $this->fail('Expected an invalid broker host to be rejected.');
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertSame(
+                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR,
+                $exception->getCode()
+            );
+            $this->assertStringContainsString('broker host', $exception->getMessage());
+        }
+
+        $this->assertFalse($transport->isConnected());
+        $this->assertSame('', (string) file_get_contents($requestFile));
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function invalidBrokerHostProvider(): array
+    {
+        return [
+            'empty' => [''],
+            'whitespace' => ['broker host'],
+            'crlf injection' => ["broker\r\nX-Injected: yes"],
+            'path delimiter' => ['broker/host'],
+            'authority delimiter' => ['broker@host'],
+        ];
+    }
+
+    public function testConnectToUnreachableProxyThrowsSocketError(): void
+    {
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errorCode, $errorMessage);
+        $this->assertIsResource($server);
+        $address = stream_socket_get_name($server, false);
+        $this->assertIsString($address);
+        $proxyPort = (int) substr($address, strrpos($address, ':') + 1);
+        fclose($server);
+
+        $transport = $this->createTransport('broker.example.com', 1883, new NullLogger());
+
+        try {
+            $transport->connect(
+                (new ConnectionSettings())
+                    ->setConnectTimeout(1)
+                    ->setSocketTimeout(1)
+                    ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+            );
+            $this->fail('Expected a socket connection failure exception.');
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertSame(
+                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_SOCKET_ERROR,
+                $exception->getCode()
+            );
+            $this->assertStringContainsString('Proxy socket error', $exception->getMessage());
+        }
+
+        $this->assertFalse($transport->isConnected());
+    }
+
+    /**
+     * @dataProvider proxyFailureProvider
+     */
+    public function testProxyFailuresThrowProxyConnectionException(string $mode, string $expectedMessage): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer($mode, $requestFile);
+        $logger      = new RecordingLogger();
+
+        $transport = $this->createTransport('broker.example.com', 1883, $logger);
+
+        try {
+            $transport->connect(
+                (new ConnectionSettings())
+                    ->setConnectTimeout(1)
+                    ->setSocketTimeout(1)
+                    ->setProxy(new ProxySettings('127.0.0.1', $proxyPort, 'proxy-user', 'proxy-secret'))
+            );
+            $this->fail('Expected a proxy connection failure exception.');
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertSame(
+                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR,
+                $exception->getCode()
+            );
+            $this->assertStringContainsString($expectedMessage, $exception->getMessage());
+            $this->assertStringNotContainsString('proxy-secret', $exception->getMessage());
+        }
+
+        $this->assertFalse($transport->isConnected());
+        $this->assertStringNotContainsString('proxy-secret', $logger->allText());
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public function proxyFailureProvider(): array
+    {
+        return [
+            'authentication required' => ['status-407', 'proxy authentication failed (HTTP 407)'],
+            'non-success status' => ['status-403', 'HTTP status [403]'],
+            'malformed status line' => ['malformed-status', 'malformed HTTP status line'],
+            'malformed header' => ['malformed-header', 'malformed HTTP header'],
+            'empty header name' => ['empty-header-name', 'malformed HTTP header'],
+            'invalid header name' => ['invalid-header-name', 'malformed HTTP header'],
+            'control character in header value' => ['header-control-value', 'malformed HTTP header'],
+            'oversized headers' => ['oversized-headers', 'exceed the maximum size'],
+            'eof before headers' => ['eof', 'closed the connection before completing'],
+            'silent proxy timeout' => ['silent', 'timed out while waiting for the CONNECT response'],
+        ];
+    }
+
+    private function createTransport(string $host, int $port, $logger): StreamTransport
+    {
+        return new StreamTransport($host, $port, $logger, new SystemClock());
+    }
+
+    /**
+     * @return int
+     */
+    private function startPeer(string $mode, string $requestFile): int
+    {
+        $command = [PHP_BINARY, __DIR__ . '/Fixtures/proxy_peer.php', $mode, $requestFile];
+        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($process);
+        $this->processes[] = $process;
+
+        $portLine = fgets($pipes[1]);
+        $this->assertIsString($portLine);
+
+        return (int) trim($portLine);
+    }
+
+    private function temporaryFile(): string
+    {
+        $file = tempnam(sys_get_temp_dir(), 'php-mqtt-proxy-');
+        $this->assertIsString($file);
+        $this->temporaryFiles[] = $file;
+
+        return $file;
+    }
+}

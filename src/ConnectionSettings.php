@@ -39,6 +39,7 @@ class ConnectionSettings
     private ?string $tlsClientCertificateKeyPassphrase = null;
     private ?string $tlsAlpn                           = null;
     private int $tlsCryptoMethod                       = STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
+    private ?ProxySettings $proxy                      = null;
     private ?Mqtt5ConnectionOptions $mqtt5Options      = null;
 
     /**
@@ -575,6 +576,31 @@ class ConnectionSettings
     public function getTlsCryptoMethod(): int
     {
         return $this->tlsCryptoMethod;
+    }
+
+    /**
+     * Configures an HTTP CONNECT proxy used to tunnel the connection to the broker.
+     *
+     * When configured, both plain TCP/TLS MQTT connections and WebSocket transports
+     * establish their broker connection through the proxy tunnel.
+     *
+     * @return ConnectionSettings A copy of the original object with the new setting applied.
+     */
+    public function setProxy(?ProxySettings $proxy): ConnectionSettings
+    {
+        $copy = clone $this;
+
+        $copy->proxy = $proxy;
+
+        return $copy;
+    }
+
+    /**
+     * Returns the HTTP CONNECT proxy settings, if configured.
+     */
+    public function getProxy(): ?ProxySettings
+    {
+        return $this->proxy;
     }
 
     /**
