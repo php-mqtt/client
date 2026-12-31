@@ -30,6 +30,10 @@ The package requires PHP version 8.3 or higher.
 
 ## WebSocket transport
 
+> **Release status:** WebSocket transport was merged after the `v3.0.2` tag and is currently listed under
+> `Unreleased` in [CHANGELOG.md](CHANGELOG.md). It is available from `master`, but it is not part of
+> `v3.0.2` or any earlier release.
+
 MQTT over WebSocket (`ws://` and `wss://`) is available as an opt-in transport for both clients. Existing
 TCP and TLS behavior remains the default; client constructors are unchanged and proxy support is an
 additive `ConnectionSettings` option.
@@ -84,6 +88,10 @@ WebSocket extensions such as `permessage-deflate`, subprotocol lists beyond `mqt
 TCP/WebSocket fallback are not supported.
 
 ## HTTP CONNECT proxy
+
+> **Release status:** HTTP `CONNECT` proxy support was merged after the `v3.0.2` tag and is currently
+> listed under `Unreleased` in [CHANGELOG.md](CHANGELOG.md). It is available from `master`, but it is not
+> part of `v3.0.2` or any earlier release.
 
 Plain MQTT over TCP/TLS, MQTT over WebSocket and secure WebSocket can be tunneled through an HTTP
 `CONNECT` proxy. Configure it through `ConnectionSettings`, so it works for both `Mqtt3Client` and
@@ -230,9 +238,9 @@ Legend:
 | Inbound delivery context | Supported | Subscription callbacks receive `MessageContext` as fifth argument (hooks as sixth), with `ReceivedMessage`, typed `PublishProperties`, attributed subscription identifiers, matched wildcards, raw/delivered retain flags and the matching topic filter. Overlapping filters fan out once per matching local subscription; the hook runs once per PUBLISH. |
 | Sessions and reconnect | Supported | Session Present, Session Expiry Interval, broker-negotiated session expiry override, automatic reconnect with Clean Start 0, pending publish/subscribe/unsubscribe replay only when the broker resumes the session, state discard and automatic resubscription when the broker reports `sessionPresent = false`. Default repository is in-memory only. |
 | Outbound flow control | Supported | The broker's Receive Maximum is a credit quota for concurrent unacknowledged QoS 1/2 PUBLISH packets; queued publishes drain in order as credits are released by PUBACK/PUBCOMP or negative acknowledgements; replay respects the quota. |
-| Inbound flow control | Supported | The client advertises its own `receiveMaximum` in CONNECT, tracks unacknowledged inbound QoS 1/2 exchanges, and disconnects with reason code `0x93` when a broker exceeds the limit. |
+| Inbound flow control | Supported | The client advertises its own `receiveMaximum` in CONNECT and counts pending unacknowledged inbound QoS 2 PUBLISH packets. Every inbound QoS 1/2 PUBLISH is checked against this count before delivery; when the limit is exceeded the client disconnects with reason code `0x93`. QoS 1 packets are acknowledged synchronously and do not add to the count. |
 | Maximum Packet Size | Supported | Outbound packets are checked against the broker's Maximum Packet Size on the complete encoded packet including the fixed header; inbound packets are checked against the client's configured `maximumPacketSize` as soon as the Remaining Length is decoded. |
-| Topic aliases | Supported | Outbound aliases are validated against the broker's Topic Alias Maximum and registered on the connection; alias-only publishes reuse an established alias; aliases are re-established by replaying the full topic; inbound aliases are validated and resolved before matching and storage; alias state is reset on every connect/reconnect. |
+| Topic aliases | Supported | Outbound aliases are validated against the broker's Topic Alias Maximum and registered on the connection; alias-only publishes reuse an established alias while that connection remains active; inbound aliases are validated and resolved before matching and storage; alias state is reset on every connect/reconnect, so applications must send a full topic again to re-establish an alias. |
 | Message expiry | Supported | Outbound queued and replayed publishes send reduced remaining intervals; previously sent unacknowledged publishes are preserved across session resumption; pending inbound QoS 2 messages expire before PUBREL delivery; expired never-sent queued publishes are discarded. |
 | Wills and will delay | Supported | Will properties, binary payloads, Will Delay Interval, normal-disconnect discard, `DISCONNECT_WITH_WILL_MESSAGE`, reconnect cancellation (broker side) and `WillOptions::getEffectiveWillDelayInterval()`. |
 | Enhanced authentication (AUTH) | Supported | Application-supplied handler; bounded to 8 broker challenges in the handshake and client-initiated re-authentication; binary authentication data; `EnhancedAuthenticationException` on failure; `Mqtt5Client::reauthenticate()`. |
@@ -241,7 +249,7 @@ Legend:
 | Shared subscriptions | Supported | `$share/<group>/<topic>` filters are subscribed like any other topic filter, with Shared Subscription Available capability validation. The client-side behavior is covered by unit and wire tests; distribution among group members is broker-side. No Local cannot be combined with a shared subscription. |
 | Username/password, TLS, keep alive | Supported | Common `ConnectionSettings`, shared transport and keep-alive runtime; a server keep alive assigned in CONNACK overrides the ping interval (0 disables ping requests). |
 | Server-assigned client identifier and response information | Supported | Exposed through `ConnectionInfo::$assignedClientIdentifier`; an assigned identifier is adopted as the effective client id for subsequent reconnects and `getClientId()`. Response information is exposed through `ConnectionInfo::$responseInformation`. |
-| Payload Format Indicator validation | Partial | The property is carried on publish and will packets and exposed on received messages; payload UTF-8 validation is not performed by the client. |
+| Payload Format Indicator validation | Supported | The property is carried on PUBLISH and will packets and exposed on received messages. When it is `PayloadFormatIndicator::UTF8`, outbound and inbound PUBLISH and will payloads are validated against well-formed UTF-8 (RFC 3629) rules and invalid payloads raise `InvalidMessageException`; payloads without the property (or with `PayloadFormatIndicator::UNSPECIFIED`) remain binary. |
 | Durable session storage across process restarts | Partial | The `Repository` contract can be implemented by an application, but only the in-memory `MemoryRepository` ships with the package; QoS 1/2 pending state and subscriptions are lost when the process ends. |
 | Request/response helpers | Not supported | Response Topic and Correlation Data are passed through as properties only; the client provides no correlation routing or request/response helper API. |
 
@@ -398,7 +406,7 @@ The options and their MQTT 5 defaults:
 | --- | --- | --- |
 | `cleanStart` | `false` | Resume an existing broker session when available; `true` asks the broker to discard any existing session and start a new one. |
 | `sessionExpiryInterval` | `0` | Seconds the broker keeps the session after the connection ends; the maximum is 4,294,967,295. |
-| `receiveMaximum` | `65535` | Maximum number of unacknowledged inbound QoS 1/2 PUBLISH packets the client accepts (advertised to the broker). The default is the MQTT 5 specification maximum; the receive buffer uses a cursor so large bursts are processed in linear time without lowering this limit. |
+| `receiveMaximum` | `65535` | Maximum number of pending unacknowledged inbound QoS 2 PUBLISH packets the client tracks (advertised to the broker). Every inbound QoS 1/2 PUBLISH is checked against this count and excess packets trigger a `0x93` disconnect; QoS 1 packets are acknowledged synchronously and do not add to the count. The default is the MQTT 5 specification maximum; the receive buffer uses a cursor so large bursts are processed in linear time without lowering this limit. |
 | `maximumPacketSize` | `268_435_455` | Maximum inbound packet size the client accepts; outbound packets are limited by the broker's CONNACK value instead. |
 | `topicAliasMaximum` | `0` | Highest topic alias the client accepts from the broker (aliases 1..N). |
 | `requestResponseInformation` | `false` | Request Response Information in CONNACK (exposed as `ConnectionInfo::$responseInformation`). |
@@ -492,8 +500,10 @@ $mqtt->loop(true, true); // process the PUBACK and settle the handle
 - MQTT 5 pending publishes are not retransmitted by active-connection timers. On an automatic reconnect
   they are replayed from logical repository state as duplicate PUBLISH (or PUBREL if PUBREC was
   already received), respecting Receive Maximum and message expiry.
-- `PayloadFormatIndicator` is carried as a property; the client does not validate the payload against
-  it (see [Unsupported and deferred MQTT 5 features](#unsupported-and-deferred-mqtt-5-features)).
+- `PayloadFormatIndicator` is carried as a property. When it is `PayloadFormatIndicator::UTF8`, the
+  outbound PUBLISH payload is validated as well-formed UTF-8 (RFC 3629) before sending and an
+  invalid payload raises `InvalidMessageException`; inbound PUBLISH payloads with the indicator are
+  validated on decoding.
 
 ### Subscribing with options, identifiers and message context
 
@@ -569,7 +579,7 @@ use PhpMqtt\Client\PublishOptions;
 
 $mqtt = new Mqtt5Client('broker.example.com', 1883, 'mqtt5-limits');
 $mqtt->connect((new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
-    receiveMaximum: 50,        // broker may keep at most 50 unacknowledged QoS 1/2 PUBLISH packets in flight to us
+    receiveMaximum: 50,        // track up to 50 pending inbound QoS 2 PUBLISH packets; excess QoS 1/2 deliveries disconnect with 0x93
     maximumPacketSize: 65536,  // reject inbound packets larger than 64 KiB
     topicAliasMaximum: 8,      // accept inbound topic aliases 1..8
 )));
@@ -597,20 +607,26 @@ $mqtt->loop(true, true); // drain queued publishes as acknowledgements arrive
   unacknowledged QoS 1 and QoS 2 PUBLISH packets. When no credit is available, additional publishes
   are stored in the repository and sent in order as PUBACK/PUBCOMP or negative acknowledgements release
   credit. Non-publish packets do not consume credits. Reconnect replay respects the quota.
-- **Receive Maximum (inbound)**: the client advertises its own `receiveMaximum` in CONNECT, but does not
-  enforce that limit on inbound deliveries itself. The broker is responsible for obeying it.
+- **Receive Maximum (inbound)**: the client advertises its own `receiveMaximum` in CONNECT and
+  disconnects with reason code `0x93` (Receive Maximum exceeded) when the broker exceeds it. The
+  tracked count is the number of pending unacknowledged inbound QoS 2 PUBLISH packets; every inbound
+  QoS 1/2 PUBLISH is checked against that count before delivery. QoS 1 packets are delivered and
+  acknowledged synchronously and do not add to the count.
 - **Maximum Packet Size**: outbound packets are checked against the broker's CONNACK value on the
   complete encoded packet including the fixed header; a violation raises `ProtocolViolationException`
   before pending state is stored or hooks run. Inbound packets are checked against the client's
   configured `maximumPacketSize` as soon as the Remaining Length is decoded, before the packet body is
   buffered.
 - **Topic aliases**: an outbound `PublishOptions::$topicAlias` must be between 1 and the broker's
-  CONNACK `topicAliasMaximum`; the client registers the alias on the connection but still sends the
-  topic name with every PUBLISH, so it does not use alias-only PUBLISH packets. Inbound aliases are
-  validated against the client's `topicAliasMaximum` and resolved before topic matching, callbacks and
-  QoS 2 pending storage. Alias 0, an unknown alias or an alias over the negotiated maximum is a
-  protocol violation. Alias state resets on every connect/reconnect. If the broker negotiates a smaller
-  maximum on reconnect, replayed publishes omit the no-longer-valid alias.
+  CONNACK `topicAliasMaximum`; sending a full topic registers the alias on the connection. While the
+  connection remains active and the alias is established, an application can publish with an empty
+  topic (`''`) and the same alias to send an alias-only PUBLISH packet. The client never assigns
+  aliases automatically. Inbound aliases are validated against the client's `topicAliasMaximum` and
+  resolved before topic matching, callbacks
+  and QoS 2 pending storage. Alias 0, an unknown alias or an alias over the negotiated maximum is a
+  protocol violation. Alias state resets on every connect/reconnect, so applications must send the
+  full topic again to re-establish an alias; if the broker negotiates a smaller maximum on reconnect,
+  replayed publishes omit the no-longer-valid alias.
 - **Message expiry**: `PublishOptions::$messageExpiryInterval` starts an absolute deadline when the
   message is first published. Queued publishes that expire are dropped and settled with an error;
   replayed or queued publishes that are still valid send the reduced remaining interval. Pending
@@ -717,7 +733,10 @@ $mqtt->disconnectWithOptions(new DisconnectOptions(
 
 `WillOptions` maps to the MQTT 5 Will Properties section of CONNECT, including Will Delay Interval,
 Payload Format Indicator, Message Expiry Interval, Content Type, Response Topic, Correlation Data and
-user properties. The will payload is binary and is not UTF-8 validated.
+user properties. The will payload is binary; when Payload Format Indicator is set to
+`PayloadFormatIndicator::UTF8`, it is validated as well-formed UTF-8 (RFC 3629) and an invalid payload
+raises `InvalidMessageException`. Payloads with no indicator or `PayloadFormatIndicator::UNSPECIFIED`
+are not UTF-8 validated.
 
 ```php
 use PhpMqtt\Client\ConnectionSettings;
@@ -774,22 +793,17 @@ The MQTT 5 implementation deliberately stops at the boundary below. Do not rely 
 2. **Built-in enhanced authentication mechanisms.** The client implements the AUTH exchange, round
    bound and re-authentication flow, but ships no SCRAM, Kerberos or other mechanism. You must provide
    an authentication handler.
-3. **Payload Format Indicator payload validation.** The property is sent and received as a property,
-   but the client does not validate that payloads marked UTF-8 are valid UTF-8, and it does not reject
-   malformed payloads.
-4. **Inbound Receive Maximum enforcement.** The client advertises its `receiveMaximum` in CONNECT but
-   does not count or throttle inbound QoS 1/2 PUBLISH packets itself. The broker must comply with the
-   advertised limit.
-5. **Durable session state across process restarts.** Only `MemoryRepository` is provided. Pending
+3. **Durable session state across process restarts.** Only `MemoryRepository` is provided. Pending
    QoS 1/2 flows, packet identifiers and subscriptions do not survive when the PHP process exits. A
    custom `Repository` implementation can persist them, but none ships with the package (the Redis
    driver is not implemented).
-6. **Outbound topic-alias compression.** The client validates and registers outbound aliases and always
-   includes the topic name on PUBLISH packets. It does not switch to alias-only PUBLISH packets and
-   does not assign aliases automatically; the application chooses an alias in `PublishOptions`.
-7. **Request/response helpers.** Response Topic and Correlation Data are pass-through properties. The
+4. **Automatic topic-alias assignment and compression.** The application chooses aliases in
+   `PublishOptions`. The client validates and registers outbound aliases and supports alias-only
+   PUBLISH reuse when the application sends an empty topic with an established alias, but it does not
+   allocate aliases automatically and always sends a topic name when a non-empty topic is provided.
+5. **Request/response helpers.** Response Topic and Correlation Data are pass-through properties. The
    client does not provide request correlation, response routing or a high-level request/response API.
-8. **Other MQTT 5 features not listed in the [support matrix](#mqtt-5-support-matrix).** If a feature
+6. **Other MQTT 5 features not listed in the [support matrix](#mqtt-5-support-matrix).** If a feature
    is not explicitly listed there, treat it as unsupported.
 
 ### MQTT 5 value objects
@@ -1275,14 +1289,21 @@ boundary. In addition:
   reconnect unless you configure a non-zero `sessionExpiryInterval`. A random generated client id also
   makes session resumption impossible; pass a stable client id if you rely on sessions.
 - `receiveMaximum`, `maximumPacketSize` and `topicAliasMaximum` in `Mqtt5ConnectionOptions` describe
-  what the client accepts from the broker. They do not limit the client's outbound traffic; outbound
-  limits come from the broker's CONNACK (and message expiry from `PublishOptions`).
-- Topic aliases are validated and sent, but the client always includes the topic name in outbound
-  PUBLISH packets (no alias-only compression), and it never assigns aliases automatically.
+  what the client accepts from the broker and are enforced on inbound traffic: `maximumPacketSize`
+  rejects oversized packets, `receiveMaximum` checks every inbound QoS 1/2 PUBLISH against the count
+  of pending inbound QoS 2 packets and disconnects with `0x93` when the limit is exceeded (QoS 1
+  packets are acknowledged synchronously and do not add to the count), and `topicAliasMaximum`
+  validates inbound aliases. They do not limit the client's outbound traffic; outbound limits come
+  from the broker's CONNACK (and message expiry from `PublishOptions`).
+- Topic aliases are validated and sent. Alias-only PUBLISH reuse is used only when the application
+  sends an empty topic with an already established alias; a non-empty topic is always sent with every
+  PUBLISH, and aliases are never assigned automatically.
 - Enhanced authentication requires an application-supplied handler; no SASL mechanisms are bundled.
 - Automatic server redirection is not supported. Reconnect manually if you decide to follow a server
   reference.
-- Payload Format Indicator is passed through as a property and is not validated against the payload.
+- Payload Format Indicator is encoded/decoded on PUBLISH and will packets. When set to
+  `PayloadFormatIndicator::UTF8`, outbound and inbound payloads are validated as well-formed UTF-8
+  (RFC 3629) and invalid payloads raise `InvalidMessageException`.
 - Only `MemoryRepository` ships with the package; durable session state needs a custom `Repository`.
 
 ## Laravel wrapper and release versioning
@@ -1290,45 +1311,48 @@ boundary. In addition:
 ### Laravel wrapper impact
 
 The Laravel integration [`php-mqtt/laravel-client`](https://github.com/php-mqtt/laravel-client) is a
-separate package and is not modified by this release. The current wrapper release requires
-`php-mqtt/client: ^2.1` and is written against the 2.x `PhpMqtt\Client\MqttClient` class and
-`PhpMqtt\Client\Contracts\MqttClient` interface. The concrete client class is renamed in this release;
-the shared contract keeps the `Contracts\MqttClient` name and is now implemented by both protocol
-clients, with additional connected-handler methods and `static` return types. As a result:
+separate package. The current wrapper release, `v2.0.0`, requires `php-mqtt/client: ^3.0` and PHP 8.3
+or higher. It targets the 3.x client classes (`Mqtt3Client`, `Mqtt5Client` and the shared
+`PhpMqtt\Client\Contracts\MqttClient` interface) and can create either an `Mqtt3Client` or an
+`Mqtt5Client` connection through the connection's `protocol` option (`'3.1'`, `'3.1.1'` or `'5.0'`).
+The previous wrapper line (`v1.x`, latest `v1.8.0`) requires `php-mqtt/client: ^2.1` and remains the
+compatible choice for applications staying on `php-mqtt/client` 2.x.
 
-- Laravel applications using the wrapper should stay on `php-mqtt/client` 2.x until a wrapper release
-  compatible with this major is published. Do not force `php-mqtt/client` to this release underneath
-  the current wrapper.
-- A compatible wrapper release must update its service provider/config bindings to `Mqtt3Client` and
-  the shared `Contracts\MqttClient` contract. Adding an MQTT 5 connection driver backed by `Mqtt5Client` (with separate
-  connection configuration and repository per client, as described in
-  [Using MQTT 3 and MQTT 5 side by side](#using-mqtt-3-and-mqtt-5-side-by-side)) is a follow-up in the
-  wrapper package.
-- The MQTT 5 client is available directly from this package without the wrapper.
+- Laravel applications upgrading to `php-mqtt/client` 3.x should use `php-mqtt/laravel-client` v2.x;
+  applications staying on `php-mqtt/client` 2.x should stay on wrapper v1.x.
+- The concrete client class rename (`MqttClient` → `Mqtt3Client`) is handled by the wrapper v2 line;
+  the shared `Contracts\MqttClient` contract keeps its name and is implemented by both protocol
+  clients.
+- The MQTT 5 client is available directly from this package and through wrapper v2.0.0's `protocol`
+  configuration.
 
 ### Release and versioning guidance
 
-- **Version: next major (`v3.0.0`).** The latest 2.x release is `2.4.0` (Packagist). Renaming the public
-  `MqttClient` class to `Mqtt3Client`, updating the shared `Contracts\MqttClient` interface, replacing
-  the protocol version string constants with an enum, making `MessageType` a native enum, removing
-  `myclabs/php-enum` and raising the minimum PHP version to 8.3 are breaking changes under semantic
-  versioning. Do not release this work as a 2.x minor or patch.
-- **Release after CI is green.** Require PHPCS plus `Unit` and `Feature` on PHP 8.3–8.6 against both
-  Mosquitto 1.6 and 2.1, and `Mqtt5Feature` on Mosquitto 2.1 and EMQX 6.3.4 (see
-  [Continuous Integration](#continuous-integration)), then rename the `Unreleased` section in
-  [CHANGELOG.md](CHANGELOG.md) to `v3.0.0` with the release date, merge the `feature/mqtt-5` pull
-  request into `master`, and tag `v3.0.0`.
+- **Current releases.** The latest stable `php-mqtt/client` release is `v3.0.2` (Packagist). The v3
+  line is released (`v3.0.0`, `v3.0.1`, `v3.0.2`), and the latest 2.x release is `v2.5.1`.
+- **v3 is a major release.** Renaming the public `MqttClient` class to `Mqtt3Client`, updating the
+  shared `Contracts\MqttClient` interface, replacing the protocol version string constants with enums,
+  making `MessageType` a native enum, removing `myclabs/php-enum` and raising the minimum PHP version
+  to 8.3 were breaking changes under semantic versioning. The same rule applies to future work: ship
+  breaking changes only in a new major, not in a 3.x minor or patch.
+- **Upgrading.** 2.x users should follow [MIGRATE_2.x_to_3.x.md](MIGRATE_2.x_to_3.x.md). MQTT 3 and
+  MQTT 5 clients can be used side by side as described in
+  [Using MQTT 3 and MQTT 5 side by side](#using-mqtt-3-and-mqtt-5-side-by-side).
+- **Unreleased changes.** WebSocket transport and HTTP `CONNECT` proxy support were merged after the
+  `v3.0.2` tag. They are listed under `Unreleased` in [CHANGELOG.md](CHANGELOG.md), are available from
+  `master`, and are not part of `v3.0.2` or any earlier release. Do not assume they are available in
+  the currently released `v3.0.2` package.
 - **MQTT 5 is opt-in.** Existing MQTT 3 users only need the `MqttClient` → `Mqtt3Client` rename and
-  enum migration; they do not pay for MQTT 5 features unless they create an `Mqtt5Client`. Keep this
+  enum migration; they do not pay for MQTT 5 features unless they use `Mqtt5Client`. Keep this
   distinction clear in release announcements and point to the [MQTT 5 support matrix](#mqtt-5-support-matrix)
   and [Unsupported and deferred MQTT 5 features](#unsupported-and-deferred-mqtt-5-features) for the
   feature boundary.
-- **Wrapper coordination.** Publish a compatible `php-mqtt/laravel-client` major (or explicit
-  constraint update) before advertising this release to Laravel users; the wrapper's own dependency on
-  `php-mqtt/client` must move from `^2.1` to the new major.
-- **Pre-release if needed.** If earlier feedback is wanted, tag a `3.0.0-alpha`/`3.0.0-beta` from the
-  branch instead of publishing a 2.x version; keep the changelog heading `Unreleased` until the final
-  tag.
+- **Wrapper coordination.** `php-mqtt/laravel-client` v2.0.0 requires `php-mqtt/client: ^3.0`; keep
+  the client major and wrapper major aligned when releasing breaking changes.
+- **Release process.** Require PHPCS plus `Unit` and `Feature` on PHP 8.3–8.6 against both Mosquitto
+  1.6 and 2.1, and `Mqtt5Feature` on Mosquitto 2.1 and EMQX 6.3.4 (see
+  [Continuous Integration](#continuous-integration)), then move the `Unreleased` section in
+  [CHANGELOG.md](CHANGELOG.md) to a versioned heading with the release date and tag the release.
 
 ## Developing & Testing
 

@@ -1,18 +1,32 @@
 # Changelog
 
-## Unreleased
+## Unreleased (after `v3.0.2`)
+
+These entries were merged after the `v3.0.2` tag and are not included in any released version yet.
 
 ### Added
 
 - Added opt-in MQTT-over-WebSocket transport through the new `WebSocketTransport` (path defaults to `/`), injected into `Mqtt3Client` or `Mqtt5Client` via the existing `transport` constructor argument, including `ws://`, `wss://`, optional validated HTTP Upgrade headers, fragmented binary messages and WebSocket control-frame handling. `Mqtt3Client::createWithWebSockets()` and `Mqtt5Client::createWithWebSockets()` static factories simplify configuration by taking the endpoint once and constructing the transport internally. Existing client constructors and TCP/TLS behavior are unchanged.
 - Added HTTP `CONNECT` proxy tunnel support through `ConnectionSettings::setProxy()` and `ProxySettings`, including optional Basic authentication, IPv4/IPv6 broker authorities, end-to-end TLS peer verification through the tunnel, and transparent support for MQTT over TCP/TLS and WebSocket transports. Proxy protocol and authentication failures use `ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR`; socket and TLS failures retain their existing error codes.
 
+## Version `v3.0.2`
+
+### Fixed
+
+- Bracketed bare IPv6 literal hosts, including scoped addresses such as `fe80::%eth0`, when building the stream URI. Hosts that are already bracketed remain unchanged.
+
+## Version `v3.0.1`
+
+### Changed
+
+- Optimized default PUBLISH encoding for property-less packets and added ASCII fast paths to UTF-8 validation while preserving existing wire bytes and error semantics.
+
 ## Version `v3.0.0` (MQTT 5 support)
 
-This is the next major release after the 2.x line which was a pure MQTT 3 implementation.
+This is the first major release after the 2.x line, which was a pure MQTT 3 implementation.
 This release adds the MQTT 5.0 client, renames the MQTT 3 client, replaces the protocol version string constants with native enums,
-and removes the `myclabs/php-enum` dependency. `v3.0.0` is the recommended semantic version target;
-see [Release and versioning guidance](#release-and-versioning-guidance) and the README sections
+and removes the `myclabs/php-enum` dependency.
+See [Release and versioning guidance](#release-and-versioning-guidance) and the README sections
 [Migrating from `php-mqtt/client` 2.x to 3.x](MIGRATE_2.x_to_3.x.md),
 [MQTT 5 support matrix](README.md#mqtt-5-support-matrix) and
 [Unsupported and deferred MQTT 5 features](README.md#unsupported-and-deferred-mqtt-5-features).
@@ -121,9 +135,14 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
   used as a credit quota for concurrent unacknowledged QoS 1/2 PUBLISH packets (with queued publishes
   drained in order on PUBACK, PUBCOMP and negative acknowledgements; other packets do not consume credits),
   Maximum Packet Size is enforced on the complete control packet including fixed header outbound and as
-  soon as the Remaining Length is decoded inbound, topic aliases are validated and resolved against both
-  negotiated maxima before topic matching, callbacks and QoS 2 pending storage (and reset on every
-  disconnect/reconnect), and absolute message-expiry deadlines drop expired queued or replayed publishes
+  soon as the Remaining Length is decoded inbound, the client Receive Maximum is enforced by checking
+  every inbound QoS 1/2 PUBLISH against the count of pending inbound QoS 2 packets and disconnecting
+  with reason code `0x93` when exceeded (QoS 1 deliveries are acknowledged synchronously and do not add
+  to the count), Payload Format Indicator payloads are UTF-8
+  validated on outbound and inbound PUBLISH and will packets, topic aliases are validated and
+  resolved against both negotiated maxima before topic matching, callbacks and QoS 2 pending storage
+  (including outbound alias-only PUBLISH reuse; alias state is reset on every disconnect/reconnect), and
+  absolute message-expiry deadlines drop expired queued or replayed publishes
   and expired pending inbound QoS 2 messages while sending reduced remaining intervals.
 - Implemented MQTT 5 subscriptions and inbound message delivery: SUBSCRIBE packets with per-subscription
   No Local, Retain As Published and Retain Handling options, packet-level subscription identifiers and user
@@ -148,8 +167,9 @@ see [Release and versioning guidance](#release-and-versioning-guidance) and the 
   re-authentication use a bounded (8 rounds) `AuthenticationChallenge` handler with binary authentication
   data, explicit method/round validation and failure semantics (`EnhancedAuthenticationException`);
   re-authentication is available through `Mqtt5Client::reauthenticate()`. Will properties and will delay
-  interactions with session expiry, normal disconnect and reconnect are implemented and documented, and
-  binary will payloads are never UTF-8 validated. Automatic reconnects use Clean Start 0, preserve a
+  interactions with session expiry, normal disconnect and reconnect are implemented and documented;
+  will payloads are binary and are UTF-8 validated only when the Payload Format Indicator is UTF8.
+  Automatic reconnects use Clean Start 0, preserve a
   negotiated session expiry override, replay pending state, restore local subscriptions when the broker
   reports `sessionPresent = false`, and never follow server references: `USE_ANOTHER_SERVER`/`SERVER_MOVED`
   and CONNACK server references are exposed and logged as unsupported automatic redirection. Malformed and
@@ -167,10 +187,10 @@ All tests are run against the supported PHP versions 8.3 to 8.6.
 
 - Automatic server redirection (server references are exposed and logged, never followed).
 - Built-in enhanced authentication mechanisms (an application handler is required).
-- Payload Format Indicator payload validation (the property is pass-through only).
-- Inbound Receive Maximum enforcement (the client advertises the limit; the broker must respect it).
 - Durable session/QoS state across process restarts (only `MemoryRepository` ships; no Redis driver).
-- Outbound topic-alias compression (topic names are always sent with the alias).
+- Automatic topic-alias assignment and automatic compression of non-empty topics (aliases are chosen by
+  the application; alias-only PUBLISH reuse is supported when publishing an empty topic with an
+  established alias).
 - Request/response convenience helpers (Response Topic and Correlation Data are pass-through properties).
 
 ## Version `v2.0.0`
