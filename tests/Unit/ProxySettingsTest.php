@@ -54,6 +54,7 @@ class ProxySettingsTest extends TestCase
             'host with port' => ['127.0.0.1:3128'],
             'malformed brackets' => ['[::1'],
             'non-ipv6 bracketed host' => ['[127.0.0.1]'],
+            'stray brackets in hostname' => ['broker]evil['],
             'empty ipv6 zone' => ['fe80::%'],
             'zone without ipv6 address' => ['proxy%zone'],
             'zone containing colon' => ['fe80::1%eth0:3128'],

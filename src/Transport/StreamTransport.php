@@ -252,7 +252,8 @@ class StreamTransport implements Transport
      * Formats a host for an HTTP authority-form value or Host header.
      *
      * Unbracketed IPv6 literals are bracketed and scoped IPv6 zone identifiers are
-     * percent-encoded according to RFC 6874 without double-encoding already encoded zones.
+     * percent-encoded according to RFC 6874. Hosts use raw socket-host syntax, so zone
+     * identifiers are encoded exactly once here.
      */
     protected function encodeAuthorityHost(string $host): string
     {
@@ -266,11 +267,8 @@ class StreamTransport implements Transport
         }
 
         [$address, $zone] = explode('%', $unbracketed, 2);
-        if (str_starts_with($zone, '25') && strlen($zone) > 2) {
-            $zone = substr($zone, 2);
-        }
 
-        return '[' . $address . '%25' . rawurlencode(rawurldecode($zone)) . ']';
+        return '[' . $address . '%25' . rawurlencode($zone) . ']';
     }
 
     /**
@@ -305,6 +303,12 @@ class StreamTransport implements Transport
     private function isValidAuthorityHost(string $host): bool
     {
         if ($host === '' || preg_match('/[\x00-\x20\x7f\/\\\\?#@]/', $host) === 1) {
+            return false;
+        }
+
+        if ((str_contains($host, '[') || str_contains($host, ']'))
+            && (!str_starts_with($host, '[') || !str_ends_with($host, ']'))
+        ) {
             return false;
         }
 
@@ -343,6 +347,10 @@ class StreamTransport implements Transport
                 $socket,
                 'the broker host must not be empty or contain invalid IPv6/port syntax, whitespace, controls or URI delimiters.'
             );
+        }
+
+        if ($this->port < 1 || $this->port > 65_535) {
+            $this->failProxyTunnel($socket, 'the broker port must be between 1 and 65535.');
         }
 
         $deadline  = $this->clock->monotonicNanoseconds() + max(1, $settings->getConnectTimeout()) * 1_000_000_000;

@@ -70,7 +70,13 @@ class WebSocketHandshakeTest extends TestCase
 
     public function testHostHeaderEncodesScopedIpv6(): void
     {
-        foreach (['fe80::1%eth0', '[fe80::1%eth0]', '[fe80::1%25eth0]'] as $host) {
+        $hosts = [
+            'fe80::1%eth0' => '[fe80::1%25eth0]:1883',
+            '[fe80::1%eth0]' => '[fe80::1%25eth0]:1883',
+            'fe80::1%25eth0' => '[fe80::1%2525eth0]:1883',
+        ];
+
+        foreach ($hosts as $host => $expectedHostHeader) {
             $transport = new WebSocketTransport(
                 host: $host,
                 port: 1883,
@@ -82,7 +88,7 @@ class WebSocketHandshakeTest extends TestCase
             $method = new \ReflectionMethod($transport, 'buildHostHeader');
             $method->setAccessible(true);
 
-            $this->assertSame('[fe80::1%25eth0]:1883', $method->invoke($transport));
+            $this->assertSame($expectedHostHeader, $method->invoke($transport));
         }
     }
 

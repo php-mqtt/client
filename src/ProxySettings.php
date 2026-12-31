@@ -33,7 +33,7 @@ final class ProxySettings
         $hostForValidation = $this->host;
         $wasBracketed      = false;
         $hadZone           = false;
-        if (str_starts_with($hostForValidation, '[') || str_ends_with($hostForValidation, ']')) {
+        if (str_contains($hostForValidation, '[') || str_contains($hostForValidation, ']')) {
             if (!str_starts_with($hostForValidation, '[') || !str_ends_with($hostForValidation, ']') || strlen($hostForValidation) <= 2) {
                 throw new \InvalidArgumentException(message: 'The proxy host contains malformed IPv6 brackets.');
             }

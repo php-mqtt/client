@@ -94,7 +94,7 @@ class ProxyConnectionTest extends TestCase
     /**
      * @dataProvider scopedIpv6BrokerHostProvider
      */
-    public function testConnectEncodesScopedIpv6BrokerAuthority(string $host): void
+    public function testConnectEncodesScopedIpv6BrokerAuthority(string $host, string $expectedAuthority): void
     {
         $requestFile = $this->temporaryFile();
         $proxyPort   = $this->startPeer('success', $requestFile);
@@ -108,21 +108,21 @@ class ProxyConnectionTest extends TestCase
         );
 
         $request = (string) file_get_contents($requestFile);
-        $this->assertStringStartsWith("CONNECT [fe80::1%25eth0]:8883 HTTP/1.1\r\n", $request);
-        $this->assertStringContainsString("Host: [fe80::1%25eth0]:8883\r\n", $request);
+        $this->assertStringStartsWith("CONNECT {$expectedAuthority} HTTP/1.1\r\n", $request);
+        $this->assertStringContainsString("Host: {$expectedAuthority}\r\n", $request);
 
         $transport->close();
     }
 
     /**
-     * @return array<string, array{string}>
+     * @return array<string, array{string, string}>
      */
     public function scopedIpv6BrokerHostProvider(): array
     {
         return [
-            'unbracketed raw zone' => ['fe80::1%eth0'],
-            'bracketed raw zone' => ['[fe80::1%eth0]'],
-            'bracketed encoded zone' => ['[fe80::1%25eth0]'],
+            'unbracketed raw zone' => ['fe80::1%eth0', '[fe80::1%25eth0]:8883'],
+            'bracketed raw zone' => ['[fe80::1%eth0]', '[fe80::1%25eth0]:8883'],
+            'raw zone starting with 25' => ['fe80::1%25eth0', '[fe80::1%2525eth0]:8883'],
         ];
     }
 
@@ -282,7 +282,50 @@ class ProxyConnectionTest extends TestCase
             'host with port' => ['broker.example:123'],
             'malformed brackets' => ['[::1'],
             'non-ipv6 bracketed host' => ['[127.0.0.1]'],
+            'stray brackets in hostname' => ['broker]evil['],
             'invalid zone' => ['fe80::1%'],
+        ];
+    }
+
+    /**
+     * @dataProvider invalidBrokerPortProvider
+     */
+    public function testRejectsInvalidBrokerPortBeforeSendingConnectRequest(int $port): void
+    {
+        $requestFile = $this->temporaryFile();
+        $proxyPort   = $this->startPeer('success', $requestFile);
+
+        $transport = $this->createTransport('broker.example.com', $port, new NullLogger());
+
+        try {
+            $transport->connect(
+                (new ConnectionSettings())
+                    ->setConnectTimeout(2)
+                    ->setSocketTimeout(2)
+                    ->setProxy(new ProxySettings('127.0.0.1', $proxyPort))
+            );
+            $this->fail('Expected an invalid broker port to be rejected.');
+        } catch (ConnectingToBrokerFailedException $exception) {
+            $this->assertSame(
+                ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR,
+                $exception->getCode()
+            );
+            $this->assertStringContainsString('broker port', $exception->getMessage());
+        }
+
+        $this->assertFalse($transport->isConnected());
+        $this->assertSame('', (string) file_get_contents($requestFile));
+    }
+
+    /**
+     * @return array<string, array{int}>
+     */
+    public function invalidBrokerPortProvider(): array
+    {
+        return [
+            'zero' => [0],
+            'negative' => [-1],
+            'too large' => [65_536],
         ];
     }
 
