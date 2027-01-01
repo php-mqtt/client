@@ -390,10 +390,7 @@ class Mqtt5TopicAliasCompressionTest extends TestCase
         $client->registerPublishEventHandler(static function (
             Mqtt5Client $client,
             string $topic,
-            string $message,
-            ?int $messageId,
-            int $qualityOfService,
-            bool $retain
+            string $message
         ) use ($peer): void {
             if ($topic === 'events/a' && $message === 'outer') {
                 $peer->dropConnection();
@@ -484,12 +481,9 @@ class Mqtt5TopicAliasCompressionTest extends TestCase
         $client->registerPublishEventHandler(static function (
             Mqtt5Client $client,
             string $topic,
-            string $message,
-            ?int $messageId,
-            int $qualityOfService,
-            bool $retain
+            string $message
         ) use ($peer): void {
-            if ($message === 'outer') {
+            if ($topic === 'events/retained' && $message === 'outer') {
                 $peer->dropConnection();
                 $client->publishWithOptions('events/trigger', 'inner');
             }
