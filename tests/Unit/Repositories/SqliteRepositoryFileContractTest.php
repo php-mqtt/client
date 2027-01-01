@@ -29,6 +29,10 @@ class SqliteRepositoryFileContractTest extends RepositoryContractTestCase
     {
         parent::setUp();
 
+        if (!extension_loaded('pdo_sqlite')) {
+            $this->markTestSkipped('The pdo_sqlite extension is required for SQLite repository contract tests.');
+        }
+
         $this->directory = sys_get_temp_dir() . '/php-mqtt-sqlite-contract-' . bin2hex(random_bytes(8));
 
         if (!mkdir($this->directory, 0777, true) && !is_dir($this->directory)) {

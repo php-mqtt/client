@@ -580,6 +580,94 @@ class SqliteRepositoryPersistenceTest extends TestCase
         $this->assertSame($unsubscribe->sequence + 1, $created->sequence);
     }
 
+    public function testInvalidValuesAreRejectedBeforeTheyCanCreatePoisonRows(): void
+    {
+        $database = SqliteRepository::createForFile(':memory:', 'validation-session');
+
+        try {
+            $database->createPendingPublish('bad/qos', 'payload', 99, false);
+            $this->fail('Expected an invalid PUBLISH QoS to be rejected.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        try {
+            $database->createPendingSubscribe([new SubscriptionRecord('bad/#', 3)]);
+            $this->fail('Expected an invalid SUBSCRIBE QoS to be rejected.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        try {
+            $database->upsertSubscription(new SubscriptionRecord('bad/#', 4));
+            $this->fail('Expected an invalid active subscription QoS to be rejected.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $database->upsertSubscription(new SubscriptionRecord('valid/#', 1));
+        $pendingSubscribe = $database->createPendingSubscribe([new SubscriptionRecord('valid/#', 1)]);
+
+        try {
+            $database->completeSubscribe($pendingSubscribe->messageId, [new SubscriptionRecord('valid/#', 5)]);
+            $this->fail('Expected an invalid accepted subscription QoS to be rejected.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // The failed completion rolled back and the pending SUBSCRIBE remains readable.
+        $this->assertNotNull($database->getPendingOutgoing($pendingSubscribe->messageId));
+
+        try {
+            $database->insertPendingIncoming(new PendingIncomingPublish(
+                4,
+                new ReceivedMessage('valid/a', 'in', QualityOfService::EXACTLY_ONCE, false, false, 4),
+                new \DateTimeImmutable(),
+                [new SubscriptionRecord('valid/#', 8)]
+            ));
+            $this->fail('Expected an invalid incoming subscription snapshot QoS to be rejected.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $this->assertSame(1, $database->countPendingOutgoing());
+        $this->assertSame(0, $database->countPendingIncoming());
+        $this->assertSame(['valid/#'], array_map(static fn (SubscriptionRecord $record): string => $record->topicFilter, $database->getSubscriptions()));
+
+        $pending = $database->getPendingOutgoing($pendingSubscribe->messageId);
+        $this->assertInstanceOf(PendingSubscribe::class, $pending);
+        $this->assertCount(1, $pending->subscriptions);
+    }
+
+    public function testIncompleteOrPreexistingSchemaIsRejectedAtConstruction(): void
+    {
+        $path     = $this->sqlitePath($this->directory, 'incomplete.sqlite');
+        $database = SqliteRepository::createForFile($path, 'incomplete-session');
+        $database->createPendingPublish('a/b', 'payload', QualityOfService::AT_LEAST_ONCE, false);
+        unset($database);
+
+        $raw = $this->openRaw($path);
+        $raw->exec('ALTER TABLE pending_outgoing RENAME COLUMN last_sent_at TO last_sent_at_renamed');
+        unset($raw);
+
+        try {
+            SqliteRepository::createForFile($path, 'incomplete-session');
+            $this->fail('Expected a missing required column to be rejected at construction.');
+        } catch (RepositoryException $exception) {
+            $this->assertStringContainsString('required column', $exception->getMessage());
+        }
+
+        $memory = $this->openRaw(':memory:');
+        $memory->exec('CREATE TABLE sessions (session_id TEXT PRIMARY KEY)');
+
+        try {
+            new SqliteRepository($memory, 'preexisting-session');
+            $this->fail('Expected pre-existing tables without a schema version to be rejected.');
+        } catch (RepositoryException $exception) {
+            $this->assertStringContainsString('already contains tables', $exception->getMessage());
+        }
+    }
+
     public function testInvalidConfigurationIsRejected(): void
     {
         $connection = $this->openRaw(':memory:');

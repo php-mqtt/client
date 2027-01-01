@@ -226,6 +226,66 @@ class Mqtt3PersistentSessionSqliteTest extends TestCase
         $receiver->disconnect();
     }
 
+    public function testSessionPresentOneReplaysTransmittedAwaitingAckPubRecAndPubCompStates(): void
+    {
+        $endpoint = $this->endpoint();
+        $clientId = $this->uniqueClientId('sqlite-m3-transmitted');
+        $topic    = $this->uniqueTopic('transmitted');
+        $path     = $this->sqlitePath($this->directory, 'transmitted.sqlite');
+        $identity = $this->namespaceFor($clientId, $endpoint);
+
+        // Establish a persistent broker session for the client id.
+        $seedRepository = SqliteRepository::createForFile($path, $identity);
+        $seed           = new Mqtt3Client($endpoint, $clientId, Mqtt3ProtocolVersion::MQTT_3_1_1, repository: $seedRepository);
+        $seed->connect();
+        $seed->disconnect();
+        unset($seed, $seedRepository);
+
+        // Seed records in the transmitted states a crashed previous process would leave behind.
+        $now        = new \DateTimeImmutable('2027-01-01T00:00:00.000000+00:00');
+        $repository = SqliteRepository::createForFile($path, $identity);
+
+        $awaitingAck = $repository->createPendingPublish($topic, 'awaiting-ack', QualityOfService::AT_LEAST_ONCE, false);
+        $repository->recordOutgoingTransmission($awaitingAck->messageId, $now);
+
+        $awaitingPubRec = $repository->createPendingPublish($topic, 'awaiting-pubrec', QualityOfService::EXACTLY_ONCE, false);
+        $repository->recordOutgoingTransmission($awaitingPubRec->messageId, $now);
+
+        $awaitingPubComp = $repository->createPendingPublish($topic, 'awaiting-pubcomp', QualityOfService::EXACTLY_ONCE, false);
+        $repository->recordOutgoingTransmission($awaitingPubComp->messageId, $now);
+        $repository->markOutgoingPublishReceived($awaitingPubComp->messageId, $now);
+
+        unset($repository);
+
+        $received = [];
+        [$receiver] = $this->createReceiver($endpoint, $topic, static function (string $receivedTopic, string $message) use (&$received): void {
+            $received[] = [$receivedTopic, $message];
+        }, 2);
+
+        $clientRepository = SqliteRepository::createForFile($path, $identity);
+        $client           = new Mqtt3Client($endpoint, $clientId, Mqtt3ProtocolVersion::MQTT_3_1_1, repository: $clientRepository);
+
+        $client->connect();
+        $this->assertTrue($client->isSessionPresent());
+
+        $this->waitFor(
+            function () use ($clientRepository, &$received): bool {
+                return $clientRepository->countPendingOutgoing() === 0 && count($received) >= 2;
+            },
+            static function () use ($client, $receiver): void {
+                $client->loopOnce(0.0, true, 5000);
+                $receiver->loopOnce(0.0, true, 5000);
+            },
+            8.0
+        );
+
+        $this->assertSame([[$topic, 'awaiting-ack'], [$topic, 'awaiting-pubrec']], $received);
+        $this->assertSame(0, $clientRepository->countPendingOutgoing());
+
+        $client->disconnect();
+        $receiver->disconnect();
+    }
+
     public function testSessionPresentZeroReplaysOutgoingClearsPendingIncomingAndResubscribesActiveSubscriptions(): void
     {
         $endpoint = $this->endpoint();

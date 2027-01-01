@@ -15,6 +15,15 @@ use Tests\Contract\RepositoryContractTestCase;
  */
 class SqliteRepositoryContractTest extends RepositoryContractTestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        if (!extension_loaded('pdo_sqlite')) {
+            $this->markTestSkipped('The pdo_sqlite extension is required for SQLite repository contract tests.');
+        }
+    }
+
     /**
      * {@inheritDoc}
      */

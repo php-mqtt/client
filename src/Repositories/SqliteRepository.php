@@ -267,11 +267,121 @@ final class SqliteRepository implements Repository
         'pending_incoming_subscriptions',
     ];
 
+    /**
+     * Columns that must exist for the current schema version, keyed by table name.
+     *
+     * @var array<string, string[]>
+     */
+    private const REQUIRED_COLUMNS = [
+        'sessions' => [
+            'session_id',
+            'protocol_family',
+            'protocol_version',
+            'client_id',
+            'server_identity',
+            'packet_id_cursor',
+            'next_sequence',
+            'session_expiry_interval',
+            'session_expires_at',
+            'last_connected_at',
+            'created_at',
+            'updated_at',
+        ],
+        'pending_outgoing' => [
+            'session_id',
+            'packet_id',
+            'kind',
+            'state',
+            'sequence',
+            'send_attempts',
+            'last_sent_at',
+            'pubrec_sequence',
+            'expires_at',
+            'topic_name',
+            'payload',
+            'quality_of_service',
+            'retain',
+            'has_publish_options',
+            'payload_format_indicator',
+            'message_expiry_interval',
+            'content_type',
+            'response_topic',
+            'correlation_data',
+            'user_properties_json',
+            'topic_alias',
+            'unsubscribe_filters_json',
+        ],
+        'pending_outgoing_subscriptions' => [
+            'session_id',
+            'packet_id',
+            'position',
+            'topic_filter',
+            'quality_of_service',
+            'subscription_identifier',
+            'no_local',
+            'retain_as_published',
+            'retain_handling',
+            'user_properties_json',
+        ],
+        'subscriptions' => [
+            'session_id',
+            'topic_filter',
+            'sequence',
+            'quality_of_service',
+            'subscription_identifier',
+            'no_local',
+            'retain_as_published',
+            'retain_handling',
+            'user_properties_json',
+            'source_sequence',
+            'provisional',
+        ],
+        'pending_incoming' => [
+            'session_id',
+            'packet_id',
+            'topic',
+            'payload',
+            'quality_of_service',
+            'duplicate',
+            'retain',
+            'payload_format_indicator',
+            'message_expiry_interval',
+            'content_type',
+            'response_topic',
+            'correlation_data',
+            'user_properties_json',
+            'topic_alias',
+            'subscription_identifiers_json',
+            'expires_at',
+            'received_at',
+            'message_packet_id',
+        ],
+        'pending_incoming_subscriptions' => [
+            'session_id',
+            'packet_id',
+            'position',
+            'topic_filter',
+            'quality_of_service',
+            'subscription_identifier',
+            'no_local',
+            'retain_as_published',
+            'retain_handling',
+            'user_properties_json',
+        ],
+    ];
+
+    /** @var string[] Triggers required for the current schema version. */
+    private const REQUIRED_TRIGGERS = [
+        'trg_pending_outgoing_counters',
+    ];
+
     private PDO $connection;
 
     private string $sessionId;
 
     private bool $inTransaction = false;
+
+    private bool $inReadTransaction = false;
 
     private string $journalMode = 'memory';
 
@@ -279,6 +389,8 @@ final class SqliteRepository implements Repository
     private array $statements = [];
 
     private ?PDOStatement $beginStatement = null;
+
+    private ?PDOStatement $beginReadStatement = null;
 
     private ?PDOStatement $commitStatement = null;
 
@@ -602,6 +714,8 @@ final class SqliteRepository implements Repository
         ?DateTimeImmutable $expiresAt = null,
     ): PendingPublish
     {
+        $this->validateQualityOfService($qualityOfService, 'A pending PUBLISH');
+
         $arguments = [$topicName, $payload, $qualityOfService, $retain, $publishOptions, $expiresAt];
 
         return $this->writeTransaction(fn (): PendingPublish => $this->createPendingPublishInTransaction(...$arguments));
@@ -669,11 +783,7 @@ final class SqliteRepository implements Repository
             $records = [];
 
             foreach ($subscriptions as $subscription) {
-                if (!$subscription instanceof SubscriptionRecord) {
-                    throw new \InvalidArgumentException('A pending SUBSCRIBE may only contain SubscriptionRecord instances.');
-                }
-
-                $records[] = $subscription;
+                $records[] = $this->validateSubscriptionRecord($subscription, 'A pending SUBSCRIBE');
             }
 
             [$messageId, $sequence] = $this->insertAllocatedPendingOutgoing(OutgoingKind::SUBSCRIBE, []);
@@ -741,12 +851,14 @@ final class SqliteRepository implements Repository
             return null;
         }
 
-        $row = $this->fetchOne(
-            'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND packet_id = :packet_id',
-            ['session_id' => $this->sessionId, 'packet_id' => $messageId]
-        );
+        return $this->readTransaction(function () use ($messageId): ?PendingOutgoing {
+            $row = $this->fetchOne(
+                'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND packet_id = :packet_id',
+                ['session_id' => $this->sessionId, 'packet_id' => $messageId]
+            );
 
-        return $row === null ? null : $this->decodePendingOutgoing($row);
+            return $row === null ? null : $this->decodePendingOutgoing($row);
+        });
     }
 
     /**
@@ -754,12 +866,14 @@ final class SqliteRepository implements Repository
      */
     public function getPendingOutgoingMessages(): array
     {
-        $rows = $this->fetchAll(
-            'SELECT * FROM pending_outgoing WHERE session_id = :session_id ORDER BY sequence ASC, packet_id ASC',
-            ['session_id' => $this->sessionId]
-        );
+        return $this->readTransaction(function (): array {
+            $rows = $this->fetchAll(
+                'SELECT * FROM pending_outgoing WHERE session_id = :session_id ORDER BY sequence ASC, packet_id ASC',
+                ['session_id' => $this->sessionId]
+            );
 
-        return array_map(fn (array $row): PendingOutgoing => $this->decodePendingOutgoing($row), $rows);
+            return array_map(fn (array $row): PendingOutgoing => $this->decodePendingOutgoing($row), $rows);
+        });
     }
 
     /**
@@ -767,16 +881,20 @@ final class SqliteRepository implements Repository
      */
     public function getPendingOutgoingLastSentBefore(DateTimeImmutable $cutoff): array
     {
-        $rows = $this->fetchAll(
-            'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND last_sent_at IS NOT NULL '
-            . 'AND last_sent_at <= :cutoff ORDER BY sequence ASC, packet_id ASC',
-            [
-                'session_id' => $this->sessionId,
-                'cutoff'     => $this->toStorageMicroseconds($cutoff),
-            ]
-        );
+        $cutoffMicroseconds = $this->toStorageMicroseconds($cutoff);
 
-        return array_map(fn (array $row): PendingOutgoing => $this->decodePendingOutgoing($row), $rows);
+        return $this->readTransaction(function () use ($cutoffMicroseconds): array {
+            $rows = $this->fetchAll(
+                'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND last_sent_at IS NOT NULL '
+                . 'AND last_sent_at <= :cutoff ORDER BY sequence ASC, packet_id ASC',
+                [
+                    'session_id' => $this->sessionId,
+                    'cutoff'     => $cutoffMicroseconds,
+                ]
+            );
+
+            return array_map(fn (array $row): PendingOutgoing => $this->decodePendingOutgoing($row), $rows);
+        });
     }
 
     /**
@@ -944,12 +1062,9 @@ final class SqliteRepository implements Repository
             [, $nextSequence] = $this->loadSessionCounters();
 
             foreach ($acceptedSubscriptions as $subscription) {
-                if (!$subscription instanceof SubscriptionRecord) {
-                    throw new \InvalidArgumentException('Accepted subscriptions must be SubscriptionRecord instances.');
-                }
-
-                $filter   = $subscription->topicFilter;
-                $existing = $this->fetchOne(
+                $subscription = $this->validateSubscriptionRecord($subscription, 'Accepted subscriptions');
+                $filter       = $subscription->topicFilter;
+                $existing     = $this->fetchOne(
                     'SELECT source_sequence, provisional FROM subscriptions WHERE session_id = :session_id AND topic_filter = :topic_filter',
                     ['session_id' => $this->sessionId, 'topic_filter' => $filter]
                 );
@@ -1035,6 +1150,8 @@ final class SqliteRepository implements Repository
      */
     public function insertPendingIncoming(PendingIncomingPublish $incoming): bool
     {
+        $this->validatePendingIncoming($incoming);
+
         return $this->writeTransaction(function () use ($incoming): bool {
             $existing = $this->fetchOne(
                 'SELECT 1 AS present FROM pending_incoming WHERE session_id = :session_id AND packet_id = :packet_id',
@@ -1088,12 +1205,14 @@ final class SqliteRepository implements Repository
             return null;
         }
 
-        $row = $this->fetchOne(
-            'SELECT * FROM pending_incoming WHERE session_id = :session_id AND packet_id = :packet_id',
-            ['session_id' => $this->sessionId, 'packet_id' => $messageId]
-        );
+        return $this->readTransaction(function () use ($messageId): ?PendingIncomingPublish {
+            $row = $this->fetchOne(
+                'SELECT * FROM pending_incoming WHERE session_id = :session_id AND packet_id = :packet_id',
+                ['session_id' => $this->sessionId, 'packet_id' => $messageId]
+            );
 
-        return $row === null ? null : $this->decodePendingIncoming($row);
+            return $row === null ? null : $this->decodePendingIncoming($row);
+        });
     }
 
     /**
@@ -1162,6 +1281,8 @@ final class SqliteRepository implements Repository
      */
     public function upsertSubscription(SubscriptionRecord $subscription): void
     {
+        $this->validateSubscriptionRecord($subscription, 'An active subscription');
+
         $this->writeTransaction(function () use ($subscription): void {
             $this->ensureSessionRow();
 
@@ -1285,30 +1406,27 @@ final class SqliteRepository implements Repository
         try {
             $this->connection->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
             $this->connection->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+            $this->connection->setAttribute(PDO::ATTR_STRINGIFY_FETCHES, false);
             $this->connection->exec('PRAGMA foreign_keys = ON');
             $this->connection->exec('PRAGMA busy_timeout = ' . $busyTimeoutMs);
             $this->connection->exec('PRAGMA synchronous = ' . $synchronous);
+
+            $databases = $this->connection->query('PRAGMA database_list')->fetchAll(PDO::FETCH_ASSOC);
+
+            foreach ($databases as $database) {
+                if (($database['name'] ?? null) !== 'main') {
+                    continue;
+                }
+
+                if (($database['file'] ?? '') !== '') {
+                    $mode              = $this->connection->query('PRAGMA journal_mode = WAL')->fetchColumn();
+                    $this->journalMode = is_string($mode) ? strtolower($mode) : 'delete';
+                }
+
+                break;
+            }
         } catch (PDOException $exception) {
             throw $this->translatePdoException($exception);
-        }
-
-        $databases = $this->connection->query('PRAGMA database_list')->fetchAll(PDO::FETCH_ASSOC);
-
-        foreach ($databases as $database) {
-            if (($database['name'] ?? null) !== 'main') {
-                continue;
-            }
-
-            if (($database['file'] ?? '') !== '') {
-                $mode              = $this->connection->query('PRAGMA journal_mode = WAL')->fetchColumn();
-                $this->journalMode = is_string($mode) ? strtolower($mode) : 'delete';
-
-                // WAL is the supported mode for file databases. If the file system does not support
-                // WAL, SQLite falls back to the returned journal mode; correctness is unaffected and
-                // writers remain serialized by BEGIN IMMEDIATE + busy_timeout.
-            }
-
-            break;
         }
     }
 
@@ -1348,6 +1466,20 @@ final class SqliteRepository implements Repository
             }
 
             if ($version < self::SCHEMA_VERSION) {
+                $existingTables = $this->fetchAll(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+                    . "AND name <> 'schema_meta'"
+                );
+
+                if ($existingTables !== []) {
+                    throw new RepositoryException(sprintf(
+                        'Cannot initialize SQLite repository schema version [%d]: the database already contains '
+                        . 'tables [%s] without a supported schema version.',
+                        self::SCHEMA_VERSION,
+                        implode(', ', array_column($existingTables, 'name'))
+                    ));
+                }
+
                 $this->execute('CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
 
                 for ($target = $version + 1; $target <= self::SCHEMA_VERSION; $target++) {
@@ -1366,18 +1498,55 @@ final class SqliteRepository implements Repository
                 );
             }
 
-            $tables = array_column($this->fetchAll("SELECT name FROM sqlite_master WHERE type = 'table'"), 'name');
+            $this->assertSchemaIsCompatible();
+        });
+    }
 
-            foreach (self::REQUIRED_TABLES as $requiredTable) {
-                if (!in_array($requiredTable, $tables, true)) {
+    /**
+     * Validates that all required tables, columns and triggers exist for the current schema version.
+     *
+     * @throws RepositoryException
+     */
+    private function assertSchemaIsCompatible(): void
+    {
+        $tables = array_column($this->fetchAll("SELECT name FROM sqlite_master WHERE type = 'table'"), 'name');
+
+        foreach (self::REQUIRED_TABLES as $requiredTable) {
+            if (!in_array($requiredTable, $tables, true)) {
+                throw new RepositoryException(sprintf(
+                    'Corrupt SQLite repository schema: required table [%s] is missing for schema version [%d].',
+                    $requiredTable,
+                    self::SCHEMA_VERSION
+                ));
+            }
+        }
+
+        foreach (self::REQUIRED_COLUMNS as $table => $requiredColumns) {
+            $columns = array_column($this->fetchAll('PRAGMA table_info(' . $table . ')'), 'name');
+
+            foreach ($requiredColumns as $requiredColumn) {
+                if (!in_array($requiredColumn, $columns, true)) {
                     throw new RepositoryException(sprintf(
-                        'Corrupt SQLite repository schema: required table [%s] is missing for schema version [%d].',
-                        $requiredTable,
+                        'Corrupt SQLite repository schema: required column [%s.%s] is missing for schema version [%d].',
+                        $table,
+                        $requiredColumn,
                         self::SCHEMA_VERSION
                     ));
                 }
             }
-        });
+        }
+
+        $triggers = array_column($this->fetchAll("SELECT name FROM sqlite_master WHERE type = 'trigger'"), 'name');
+
+        foreach (self::REQUIRED_TRIGGERS as $requiredTrigger) {
+            if (!in_array($requiredTrigger, $triggers, true)) {
+                throw new RepositoryException(sprintf(
+                    'Corrupt SQLite repository schema: required trigger [%s] is missing for schema version [%d].',
+                    $requiredTrigger,
+                    self::SCHEMA_VERSION
+                ));
+            }
+        }
     }
 
     /**
@@ -1395,11 +1564,11 @@ final class SqliteRepository implements Repository
             return $callback();
         }
 
-        $this->beginStatement    ??= $this->connection->prepare('BEGIN IMMEDIATE');
-        $this->commitStatement   ??= $this->connection->prepare('COMMIT');
-        $this->rollbackStatement ??= $this->connection->prepare('ROLLBACK');
-
         try {
+            $this->beginStatement    ??= $this->connection->prepare('BEGIN IMMEDIATE');
+            $this->commitStatement   ??= $this->connection->prepare('COMMIT');
+            $this->rollbackStatement ??= $this->connection->prepare('ROLLBACK');
+
             $this->beginStatement->execute();
             $this->inTransaction = true;
         } catch (PDOException $exception) {
@@ -1436,6 +1605,59 @@ final class SqliteRepository implements Repository
     }
 
     /**
+     * Executes a callback inside a deferred read transaction so multi-row reads see one committed snapshot.
+     *
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    private function readTransaction(callable $callback): mixed
+    {
+        if ($this->inTransaction || $this->inReadTransaction) {
+            return $callback();
+        }
+
+        try {
+            $this->beginReadStatement ??= $this->connection->prepare('BEGIN DEFERRED');
+            $this->commitStatement    ??= $this->connection->prepare('COMMIT');
+            $this->rollbackStatement  ??= $this->connection->prepare('ROLLBACK');
+
+            $this->beginReadStatement->execute();
+            $this->inReadTransaction = true;
+        } catch (PDOException $exception) {
+            throw $this->translatePdoException($exception);
+        }
+
+        try {
+            $result = $callback();
+            $this->commitStatement->execute();
+            $this->inReadTransaction = false;
+
+            return $result;
+        } catch (\Throwable $exception) {
+            if ($this->inReadTransaction) {
+                try {
+                    $this->rollbackStatement->execute();
+                } catch (\Throwable) {
+                    // SQLite also rolls back the read transaction when the connection closes.
+                }
+
+                $this->inReadTransaction = false;
+            }
+
+            if ($exception instanceof RepositoryException) {
+                throw $exception;
+            }
+
+            if ($exception instanceof PDOException) {
+                throw $this->translatePdoException($exception);
+            }
+
+            throw $exception;
+        }
+    }
+
+    /**
      * Prepares and executes a statement with named parameters, translating PDO errors to repository exceptions.
      *
      * Parameters listed in `$binaryParameters` are bound as BLOBs so binary data is stored verbatim.
@@ -1445,9 +1667,9 @@ final class SqliteRepository implements Repository
      */
     private function execute(string $sql, array $parameters = [], array $binaryParameters = []): PDOStatement
     {
-        $statement = $this->statements[$sql] ??= $this->connection->prepare($sql);
-
         try {
+            $statement = $this->statements[$sql] ??= $this->connection->prepare($sql);
+
             foreach ($parameters as $name => $value) {
                 if ($value === null) {
                     $statement->bindValue(':' . $name, null, PDO::PARAM_NULL);
@@ -1846,6 +2068,86 @@ final class SqliteRepository implements Repository
                 'provisional'     => $provisional,
             ])
         );
+    }
+
+    /**
+     * Validates a quality-of-service value before it is stored.
+     *
+     * @throws \InvalidArgumentException
+     */
+    private function validateQualityOfService(int $qualityOfService, string $context): void
+    {
+        if (!in_array($qualityOfService, [0, 1, 2], true)) {
+            throw new \InvalidArgumentException(sprintf(
+                '%s quality of service must be 0, 1 or 2; got %d.',
+                $context,
+                $qualityOfService
+            ));
+        }
+    }
+
+    /**
+     * Validates a subscription record before it is stored.
+     *
+     * @throws \InvalidArgumentException
+     */
+    private function validateSubscriptionRecord(mixed $subscription, string $context): SubscriptionRecord
+    {
+        if (!$subscription instanceof SubscriptionRecord) {
+            throw new \InvalidArgumentException(sprintf('%s may only contain SubscriptionRecord instances.', $context));
+        }
+
+        $this->validateQualityOfService($subscription->qualityOfService, $context . ' subscription');
+
+        if ($subscription->subscriptionIdentifier !== null
+            && ($subscription->subscriptionIdentifier < 1 || $subscription->subscriptionIdentifier > 268_435_455)
+        ) {
+            throw new \InvalidArgumentException(sprintf(
+                '%s subscription identifier must be between 1 and 268435455; got %d.',
+                $context,
+                $subscription->subscriptionIdentifier
+            ));
+        }
+
+        foreach ($subscription->userProperties as $userProperty) {
+            if (!$userProperty instanceof UserProperty) {
+                throw new \InvalidArgumentException(sprintf('%s user properties must be UserProperty instances.', $context));
+            }
+        }
+
+        return $subscription;
+    }
+
+    /**
+     * Validates a pending incoming publish before its row and subscription snapshot are stored.
+     *
+     * @throws \InvalidArgumentException
+     */
+    private function validatePendingIncoming(PendingIncomingPublish $incoming): void
+    {
+        if ($incoming->messageId < 1 || $incoming->messageId > self::MAX_PACKET_IDENTIFIER) {
+            throw new \InvalidArgumentException(sprintf(
+                'A pending incoming packet identifier must be between 1 and %d; got %d.',
+                self::MAX_PACKET_IDENTIFIER,
+                $incoming->messageId
+            ));
+        }
+
+        $this->validateQualityOfService($incoming->message->qualityOfService, 'A pending incoming PUBLISH');
+
+        $messagePacketId = $incoming->message->packetId;
+
+        if ($messagePacketId !== null && ($messagePacketId < 1 || $messagePacketId > self::MAX_PACKET_IDENTIFIER)) {
+            throw new \InvalidArgumentException(sprintf(
+                'A pending incoming PUBLISH packet identifier must be between 1 and %d; got %d.',
+                self::MAX_PACKET_IDENTIFIER,
+                $messagePacketId
+            ));
+        }
+
+        foreach ($incoming->matchingSubscriptions as $subscription) {
+            $this->validateSubscriptionRecord($subscription, 'A pending incoming subscription snapshot');
+        }
     }
 
     /**

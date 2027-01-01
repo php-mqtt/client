@@ -66,20 +66,30 @@ class SqliteRepositoryCrashTest extends TestCase
         $this->assertIsResource($process, 'Could not start the SQLite crash worker subprocess.');
 
         fclose($pipes[0]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
 
-        $stdout   = stream_get_contents($pipes[1]);
-        $stderr   = stream_get_contents($pipes[2]);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-
+        $stdout   = '';
+        $stderr   = '';
         $status   = proc_get_status($process);
         $deadline = microtime(true) + 5.0;
 
         while (($status['running'] ?? true) === true && microtime(true) < $deadline) {
+            $stdout  .= (string) stream_get_contents($pipes[1]);
+            $stderr  .= (string) stream_get_contents($pipes[2]);
             usleep(5000);
             $status = proc_get_status($process);
         }
 
+        if (($status['running'] ?? true) === true) {
+            proc_terminate($process, 9);
+            $status = proc_get_status($process);
+        }
+
+        $stdout .= (string) stream_get_contents($pipes[1]);
+        $stderr .= (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
         proc_close($process);
 
         $this->assertSame('', $stderr, 'The crash worker must not emit PHP warnings or errors.');
