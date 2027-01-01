@@ -397,4 +397,27 @@ class Mqtt311MessageProcessorTest extends TestCase
 
         $this->messageProcessor->parseAndValidateMessage(chr(0x90) . chr(3) . chr(0x00) . chr(0x2a) . chr(0x03));
     }
+
+    public function test_buildSubscribeMessage_reservesFlagsOnRetransmission(): void
+    {
+        $subscriptions = [new SubscriptionRecord('test/foo', 1)];
+
+        $retry = $this->messageProcessor->buildSubscribeMessage(42, $subscriptions, true);
+
+        $this->assertSame(0x82, ord($retry[0]));
+    }
+
+    public function test_buildUnsubscribeMessage_reservesFlagsOnRetransmission(): void
+    {
+        $retry = $this->messageProcessor->buildUnsubscribeMessage(42, ['test/foo'], true);
+
+        $this->assertSame(0xa2, ord($retry[0]));
+    }
+
+    public function test_buildPublishReleaseMessage_reservesFlagsOnRetransmission(): void
+    {
+        $retry = $this->messageProcessor->buildPublishReleaseMessage(42, true);
+
+        $this->assertSame('6202002a', bin2hex($retry));
+    }
 }

@@ -557,7 +557,7 @@ class Mqtt5LimitsTest extends TestCase
         $this->assertSame(6, $publishes[1]->decoded['properties']['messageExpiryInterval']);
     }
 
-    public function testReconnectReplayPreservesPreviouslySentPublishesAndReducesRemainingExpiry(): void
+    public function testReconnectReplayPreservesPreviouslySentPublishesEvenAfterMessageExpiry(): void
     {
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
@@ -599,8 +599,61 @@ class Mqtt5LimitsTest extends TestCase
         $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
         $this->assertSame(2, $peer->connectionCount());
 
-        $this->assertTrue($second->isSettled());
+        // Both PUBLISH packets were already sent and are unacknowledged; they MUST be resent
+        // even though the second message's expiry deadline has passed in the meantime.
         $this->assertFalse($first->isSettled());
+        $this->assertFalse($second->isSettled());
+
+        $replayed = array_values(array_filter(
+            $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH),
+            static fn ($packet): bool => $packet->connectionIndex === 2
+        ));
+
+        $this->assertCount(2, $replayed);
+        $this->assertSame('events/first', $replayed[0]->decoded['topic']);
+        $this->assertTrue($replayed[0]->decoded['dup']);
+        $this->assertSame(6, $replayed[0]->decoded['properties']['messageExpiryInterval']);
+        $this->assertSame('events/second', $replayed[1]->decoded['topic']);
+        $this->assertTrue($replayed[1]->decoded['dup']);
+        $this->assertSame(2, $repository->countPendingOutgoing());
+    }
+
+    public function testReconnectReplayRetransmitsSentQoS2PublishAfterMessageExpiryPassed(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $peer->onConnection(2, static function (ScriptedPeer $peer): void {
+            $peer->connackSessionPresent = true;
+        });
+
+        $clock      = new FakeClock(1_700_000_000.0);
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository, $clock);
+
+        $client->connect((new ConnectionSettings())
+            ->setReconnectAutomatically(true)
+            ->setMaxReconnectAttempts(1)
+            ->setKeepAliveInterval(1000)
+            ->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: false, sessionExpiryInterval: 60)));
+
+        $handle = $client->publishWithOptions(
+            'events/qos2',
+            'payload',
+            2,
+            false,
+            new PublishOptions(messageExpiryInterval: 1)
+        );
+        $this->assertNotNull($handle);
+
+        $initial = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+        $this->assertCount(1, $initial);
+        $packetId = $initial[0]->decoded['packetId'];
+
+        $peer->dropConnection();
+        $clock->advance(5);
+
+        $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
+        $this->assertSame(2, $peer->connectionCount());
 
         $replayed = array_values(array_filter(
             $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH),
@@ -608,9 +661,13 @@ class Mqtt5LimitsTest extends TestCase
         ));
 
         $this->assertCount(1, $replayed);
-        $this->assertSame('events/first', $replayed[0]->decoded['topic']);
+        $this->assertSame('events/qos2', $replayed[0]->decoded['topic']);
+        $this->assertSame($packetId, $replayed[0]->decoded['packetId']);
         $this->assertTrue($replayed[0]->decoded['dup']);
-        $this->assertSame(6, $replayed[0]->decoded['properties']['messageExpiryInterval']);
+        $this->assertFalse($handle->isSettled());
+
+        $pending = $repository->getPendingOutgoing($packetId);
+        $this->assertNotNull($pending);
         $this->assertSame(1, $repository->countPendingOutgoing());
     }
 

@@ -86,6 +86,11 @@ class Mqtt3Client implements MqttClient
     private array $verifiedSubscriptionFilters = [];
 
     /**
+     * Whether the current connection was opened with the Clean Session flag set.
+     */
+    private bool $cleanSessionActive = false;
+
+    /**
      * Constructs a new MQTT 3 client which subsequently supports publishing and subscribing.
      *
      * Notes:
@@ -128,6 +133,11 @@ class Mqtt3Client implements MqttClient
         $this->runtime->setReconnectHandler(function (bool $isAutoReconnect): void {
             $this->connectInternal(false, $isAutoReconnect);
         });
+        $this->runtime->setConnectionClosedHandler(function (): void {
+            if ($this->cleanSessionActive) {
+                $this->resetCleanSessionState();
+            }
+        });
 
         $this->messageProcessor = match ($protocol) {
             Mqtt3ProtocolVersion::MQTT_3_1_1 => new Mqtt311MessageProcessor($this->clientId, $this->logger),
@@ -152,6 +162,10 @@ class Mqtt3Client implements MqttClient
         // The caller should make sure this does not happen.
         $this->closeSocket();
 
+        if ($this->cleanSessionActive) {
+            $this->resetCleanSessionState();
+        }
+
         $this->logger->debug('Connecting to broker.');
 
         $settings = $settings ?? new ConnectionSettings();
@@ -173,13 +187,26 @@ class Mqtt3Client implements MqttClient
 
         // When a clean session is requested, we have to reset the repository to forget about persisted states.
         if ($useCleanSession) {
-            $this->repository->reset();
-            $this->runtime->getSubscriptionRegistry()->clear();
-            $this->pendingSubscribeOperations  = [];
-            $this->verifiedSubscriptionFilters = [];
+            $this->resetCleanSessionState();
         }
 
         $this->connectInternal($useCleanSession);
+
+        // Clean Session state MUST NOT be reused in a subsequent Session (MQTT-3.1.2-6).
+        // Mark the session after a successful connect so disconnect and connection loss discard it.
+        $this->cleanSessionActive = $useCleanSession;
+    }
+
+    /**
+     * Discards all durable and runtime session state after a Clean Session connection ends.
+     */
+    private function resetCleanSessionState(): void
+    {
+        $this->cleanSessionActive = false;
+        $this->repository->reset();
+        $this->runtime->getSubscriptionRegistry()->clear();
+        $this->pendingSubscribeOperations  = [];
+        $this->verifiedSubscriptionFilters = [];
     }
 
     /**
@@ -278,7 +305,7 @@ class Mqtt3Client implements MqttClient
     {
         $generation = $this->runtime->getConnectionGeneration();
 
-        foreach ($this->repository->getPendingOutgoingMessages() as $pending) {
+        foreach ($this->orderPendingOutgoingForReplay($this->repository->getPendingOutgoingMessages()) as $pending) {
             $wasQueued = $pending->state === OutgoingState::QUEUED;
             $recorded  = $this->repository->recordOutgoingTransmission($pending->messageId, $this->runtime->currentDateTimeImmutable());
 
@@ -288,7 +315,7 @@ class Mqtt3Client implements MqttClient
 
             if ($recorded instanceof PendingPublish) {
                 if ($recorded->isAwaitingPubComp()) {
-                    $this->sendPublishRelease($recorded->messageId);
+                    $this->sendPublishRelease($recorded->messageId, !$wasQueued);
                 } else {
                     $this->publishMessage(
                         topic: $recorded->topicName,
@@ -312,6 +339,51 @@ class Mqtt3Client implements MqttClient
                 return;
             }
         }
+    }
+
+    /**
+     * Orders pending records for replay/retry.
+     *
+     * MQTT 3.1.1 requires PUBREL packets to be sent in the order their PUBREC packets were
+     * received [MQTT-4.6.0-4]. PUBLISH retransmission order remains the original PUBLISH order.
+     * The other protocol versions keep their original sequence order.
+     *
+     * @param PendingOutgoing[] $pending
+     *
+     * @return PendingOutgoing[]
+     */
+    private function orderPendingOutgoingForReplay(array $pending): array
+    {
+        if ($this->protocol !== Mqtt3ProtocolVersion::MQTT_3_1_1) {
+            return $pending;
+        }
+
+        $pubRelPositions = [];
+        $pubRelRecords   = [];
+
+        foreach ($pending as $index => $record) {
+            if ($record instanceof PendingPublish && $record->isAwaitingPubComp()) {
+                $pubRelPositions[] = $index;
+                $pubRelRecords[]   = $record;
+            }
+        }
+
+        if (count($pubRelRecords) < 2) {
+            return $pending;
+        }
+
+        usort(
+            $pubRelRecords,
+            static fn (PendingPublish $left, PendingPublish $right): int => ($left->pubRecSequence ?? PHP_INT_MAX)
+                    <=> ($right->pubRecSequence ?? PHP_INT_MAX)
+                ?: $left->messageId <=> $right->messageId
+        );
+
+        foreach ($pubRelPositions as $position => $index) {
+            $pending[$index] = $pubRelRecords[$position];
+        }
+
+        return $pending;
     }
 
     /**
@@ -1339,7 +1411,7 @@ class Mqtt3Client implements MqttClient
         $cutoff     = UtcTime::now($this->runtime->getClock())
             ->plusSeconds(-$this->runtime->getSettings()->getResendTimeout())
             ->toDateTimeImmutable();
-        $messages   = $this->repository->getPendingOutgoingLastSentBefore($cutoff);
+        $messages   = $this->orderPendingOutgoingForReplay($this->repository->getPendingOutgoingLastSentBefore($cutoff));
         $generation = $this->runtime->getConnectionGeneration();
 
         foreach ($messages as $pending) {
@@ -1352,7 +1424,7 @@ class Mqtt3Client implements MqttClient
 
             if ($recorded instanceof PendingPublish) {
                 if ($recorded->isAwaitingPubComp()) {
-                    $this->sendPublishRelease($recorded->messageId);
+                    $this->sendPublishRelease($recorded->messageId, true);
                 } else {
                     $this->logger->debug(message: 'Re-publishing pending message to the broker.', context: [
                         'messageId' => $recorded->messageId,
@@ -1427,14 +1499,14 @@ class Mqtt3Client implements MqttClient
      *
      * @throws DataTransferException
      */
-    protected function sendPublishRelease(int $messageId): void
+    protected function sendPublishRelease(int $messageId, bool $isDuplicate = false): void
     {
         $this->logger->debug(
             message: 'Sending publish release message to the broker (message id: {messageId}).',
             context: ['messageId' => $messageId]
         );
 
-        $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPublishReleaseMessage($messageId));
+        $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPublishReleaseMessage($messageId, $isDuplicate));
     }
 
     /**

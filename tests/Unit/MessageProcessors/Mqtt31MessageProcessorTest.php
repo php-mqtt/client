@@ -503,4 +503,32 @@ class Mqtt31MessageProcessorTest extends TestCase
     {
         $this->assertNull($this->messageProcessor->getSessionPresentFlag(hex2bin('20020000')));
     }
+
+    public function test_buildSubscribeMessage_marksRetransmissionWithDupFlag(): void
+    {
+        $subscriptions = [new SubscriptionRecord('test/foo', 1)];
+
+        $initial = $this->messageProcessor->buildSubscribeMessage(42, $subscriptions);
+        $retry   = $this->messageProcessor->buildSubscribeMessage(42, $subscriptions, true);
+
+        $this->assertSame(0x82, ord($initial[0]));
+        $this->assertSame(0x8a, ord($retry[0]));
+        $this->assertSame(substr($initial, 1), substr($retry, 1));
+    }
+
+    public function test_buildUnsubscribeMessage_marksRetransmissionWithDupFlag(): void
+    {
+        $initial = $this->messageProcessor->buildUnsubscribeMessage(42, ['test/foo']);
+        $retry   = $this->messageProcessor->buildUnsubscribeMessage(42, ['test/foo'], true);
+
+        $this->assertSame(0xa2, ord($initial[0]));
+        $this->assertSame(0xaa, ord($retry[0]));
+        $this->assertSame(substr($initial, 1), substr($retry, 1));
+    }
+
+    public function test_buildPublishReleaseMessage_marksRetransmissionWithDupFlag(): void
+    {
+        $this->assertSame('6202002a', bin2hex($this->messageProcessor->buildPublishReleaseMessage(42)));
+        $this->assertSame('6a02002a', bin2hex($this->messageProcessor->buildPublishReleaseMessage(42, true)));
+    }
 }

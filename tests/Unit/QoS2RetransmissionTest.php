@@ -61,4 +61,43 @@ class QoS2RetransmissionTest extends TestCase
         $client->receive((new Message(MessageType::PUBLISH_COMPLETE))->setMessageId($pending->messageId));
         $this->assertSame(0, $repository->countPendingOutgoing());
     }
+
+    public function testRetrySendsPubRelInPubRecReceiptOrder(): void
+    {
+        $repository = new MemoryRepository();
+        $transport  = new FakeTransport();
+        $clock      = new FakeClock(1000.0);
+        $clockRef   = $clock;
+        $client     = new class (Endpoint::createTcp('localhost', 1883), 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, repository: $repository, transport: $transport, clock: $clockRef) extends Mqtt3Client {
+            protected function performConnectionHandshake(bool $useCleanSession = false): void
+            {
+            }
+
+            public function retry(): void
+            {
+                $this->resendPendingMessages();
+            }
+        };
+        $client->connect();
+
+        $first  = $repository->createPendingPublish('test/first', 'one', 2, false);
+        $second = $repository->createPendingPublish('test/second', 'two', 2, false);
+        $old    = new \DateTimeImmutable('@900');
+
+        foreach ([$first, $second] as $pending) {
+            $repository->recordOutgoingTransmission($pending->messageId, $old);
+        }
+
+        // PUBREC for the second publish arrives first, then for the first.
+        $repository->markOutgoingPublishReceived($second->messageId, $old);
+        $repository->markOutgoingPublishReceived($first->messageId, $old);
+
+        $transport->written = [];
+        $client->retry();
+
+        $this->assertSame(
+            ['6202' . sprintf('%04x', $second->messageId), '6202' . sprintf('%04x', $first->messageId)],
+            array_map('bin2hex', $transport->written)
+        );
+    }
 }

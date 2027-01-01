@@ -297,8 +297,9 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             $buffer .= chr($subscription->qualityOfService);
         }
 
-        // The header consists of the message type 0x82 and the length.
-        $header = chr(0x82) . $this->encodeMessageLength(strlen($buffer));
+        // The header consists of the message type 0x82, optional DUP flag and the length.
+        $command = 0x82 | ($isDuplicate ? 1 << 3 : 0);
+        $header  = chr($command) . $this->encodeMessageLength(strlen($buffer));
 
         return $header . $buffer;
     }
@@ -385,9 +386,11 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
     /**
      * {@inheritDoc}
      */
-    public function buildPublishReleaseMessage(int $messageId): string
+    public function buildPublishReleaseMessage(int $messageId, bool $isDuplicate = false): string
     {
-        return chr(0x62) . chr(0x02) . $this->encodeMessageId($messageId);
+        $command = 0x62 | ($isDuplicate ? 1 << 3 : 0);
+
+        return chr($command) . chr(0x02) . $this->encodeMessageId($messageId);
     }
 
     /**

@@ -479,6 +479,100 @@ class Mqtt3DurableRepositoryTest extends TestCase
         $this->assertSame([['events/data', 'value']], $wildcardDelivered);
     }
 
+    public function testCleanSessionStateIsDiscardedWhenSessionEnds(): void
+    {
+        $repository = new MemoryRepository();
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(false));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect(useCleanSession: true);
+        $client->publish('events/pending', 'value', QualityOfService::AT_LEAST_ONCE);
+
+        $this->assertSame(1, $repository->countPendingOutgoing());
+        $this->assertNotNull($repository->getSessionMetadata());
+
+        $client->disconnect();
+
+        $this->assertSame(0, $repository->countPendingOutgoing());
+        $this->assertSame(0, $repository->countSubscriptions());
+        $this->assertNull($repository->getSessionMetadata());
+
+        // A subsequent default Clean Session = 0 connection must start a fresh session and
+        // must not replay state from the discarded clean session.
+        $transport2 = new FakeTransport();
+        $this->prepareConnack($transport2, $this->connack311(false));
+
+        $client2 = $this->createClient($repository, $transport2, new FakeClock(1001.0));
+        $client2->connect();
+        $transport2->written = [];
+
+        $client2->publish('events/next', 'value', QualityOfService::AT_LEAST_ONCE);
+        $this->assertSame(1, $repository->countPendingOutgoing());
+    }
+
+    public function testMqtt31ReplaySetsDuplicateFlagOnSubscribeAndPubRel(): void
+    {
+        $repository = new MemoryRepository();
+        $subscribe  = $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $publish    = $repository->createPendingPublish('events/qos2', 'value', QualityOfService::EXACTLY_ONCE, false);
+        $time       = new \DateTimeImmutable('@999');
+
+        $repository->recordOutgoingTransmission($subscribe->messageId, $time);
+        $repository->recordOutgoingTransmission($publish->messageId, $time);
+        $repository->markOutgoingPublishReceived($publish->messageId, $time);
+        $repository->recordOutgoingTransmission($publish->messageId, $time);
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack31(false));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0), Mqtt3ProtocolVersion::MQTT_3_1);
+        $client->connect();
+
+        $replayed = array_values(array_filter(
+            $transport->written,
+            static fn (string $packet): bool => ord($packet[0]) !== 0x10
+        ));
+        $this->assertCount(2, $replayed);
+        $this->assertSame(0x8a, ord($replayed[0][0]));
+        $this->assertSame(0x6a, ord($replayed[1][0]));
+    }
+
+    public function testMqtt311ReplayOrdersPubRelByPubRecReceiptOrder(): void
+    {
+        $repository = new MemoryRepository();
+        $first      = $repository->createPendingPublish('events/first', 'one', QualityOfService::EXACTLY_ONCE, false);
+        $second     = $repository->createPendingPublish('events/second', 'two', QualityOfService::EXACTLY_ONCE, false);
+        $time       = new \DateTimeImmutable('@999');
+
+        foreach ([$first, $second] as $publish) {
+            $repository->recordOutgoingTransmission($publish->messageId, $time);
+        }
+
+        // PUBREC arrives for the second publish first, then for the first.
+        $repository->markOutgoingPublishReceived($second->messageId, $time);
+        $repository->markOutgoingPublishReceived($first->messageId, $time);
+        $this->assertGreaterThan(
+            $repository->getPendingOutgoing($second->messageId)?->pubRecSequence,
+            $repository->getPendingOutgoing($first->messageId)?->pubRecSequence
+        );
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(true));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect();
+
+        $pubRels = array_values(array_filter(
+            $transport->written,
+            static fn (string $packet): bool => ord($packet[0]) === 0x62
+        ));
+        $this->assertCount(2, $pubRels);
+        $this->assertSame(substr($pubRels[0], 2), substr(pack('n', $second->messageId), 0));
+        $this->assertSame(substr($pubRels[1], 2), substr(pack('n', $first->messageId), 0));
+    }
+
     public function testSessionPresentZeroClearsPendingIncomingReplaysOutgoingAndResubscribes(): void
     {
         $repository = new MemoryRepository();

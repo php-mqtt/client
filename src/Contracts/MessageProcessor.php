@@ -101,7 +101,7 @@ interface MessageProcessor
     /**
      * Builds a publish release message for the given message identifier.
      */
-    public function buildPublishReleaseMessage(int $messageId): string;
+    public function buildPublishReleaseMessage(int $messageId, bool $isDuplicate = false): string;
 
     /**
      * Builds a publish complete message for the given message identifier.

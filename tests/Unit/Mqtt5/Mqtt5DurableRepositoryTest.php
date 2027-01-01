@@ -767,6 +767,31 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $this->assertSame($before + 1, count($peer->receivedPacketsOfType(Mqtt5Wire::SUBSCRIBE)));
     }
 
+    public function testReconstructedEmptyUnexpiredSessionAcceptsSessionPresent(): void
+    {
+        $peer                        = new ScriptedPeer();
+        $peer->connackSessionPresent = false;
+
+        $clock      = new FakeClock(1_700_000_000.0);
+        $repository = new MemoryRepository();
+
+        $client1 = $this->createClient($peer, $repository, $clock);
+        $client1->connect($this->settings());
+        $client1->disconnect();
+
+        $this->assertSame(0, $repository->countSubscriptions());
+        $this->assertSame(0, $repository->countPendingOutgoing());
+        $this->assertSame(0, $repository->countPendingIncoming());
+
+        $peer->connackSessionPresent = true;
+
+        $client2 = $this->createClient($peer, $repository, $clock);
+        $client2->connect($this->settings());
+
+        $this->assertTrue($client2->isConnected());
+        $this->assertSame(2, $peer->connectionCount());
+    }
+
     public function testLateOlderSubAckAfterRestartDoesNotClearNewerCallback(): void
     {
         $peer                        = new ScriptedPeer();

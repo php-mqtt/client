@@ -1121,7 +1121,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /**
      * Determines whether the client has stored local session state that can be resumed.
      */
-    private function hasLocalSessionState(): bool
+    private function hasLocalSessionState(ClientRuntime $runtime): bool
     {
         if ($this->hasConnectedBefore && ($this->connectOptions?->sessionExpiryInterval ?? 0) > 0) {
             return true;
@@ -1129,9 +1129,27 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $repository = $this->getRepository();
 
-        return $repository->countSubscriptions() > 0
+        if ($repository->countSubscriptions() > 0
             || $repository->countPendingOutgoing() > 0
-            || $repository->countPendingIncoming() > 0;
+            || $repository->countPendingIncoming() > 0
+        ) {
+            return true;
+        }
+
+        // An MQTT 5 session can exist with no remaining durable records (for example after all
+        // subscriptions were removed and pending operations completed). A persisted, unexpired
+        // session-expiry metadata entry still proves that the broker may return Session Present 1.
+        $metadata = $repository->getSessionMetadata();
+
+        if ($metadata === null || ($metadata->sessionExpiryInterval ?? 0) <= 0) {
+            return false;
+        }
+
+        if ($metadata->sessionExpiresAt === null) {
+            return true;
+        }
+
+        return !UtcTime::fromDateTimeImmutable($metadata->sessionExpiresAt)->isAtOrBefore(UtcTime::now($runtime->getClock()));
     }
 
     /**
@@ -1221,7 +1239,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $handshake = new ConnectionHandshake(
             clientId: $connectPacket->clientId,
             options: $options,
-            hasLocalSessionState: $this->hasLocalSessionState()
+            hasLocalSessionState: $this->hasLocalSessionState($runtime)
         );
         $startedAt = $runtime->now();
 
@@ -2288,7 +2306,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             return;
         }
 
-        if ($pending->expiresAt !== null && $this->isPendingPublishExpired($pending, $nowMicros)) {
+        if (!$pending->hasBeenSent() && $pending->expiresAt !== null && $this->isPendingPublishExpired($pending, $nowMicros)) {
             $this->discardExpiredPublish($session, $packetId);
             unset($this->expiringPublishIds[$packetId]);
 
@@ -2500,7 +2518,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 continue;
             }
 
-            if ($pending->expiresAt !== null && $this->isPendingPublishExpired($pending, $nowMicros)) {
+            if (!$pending->hasBeenSent() && $pending->expiresAt !== null && $this->isPendingPublishExpired($pending, $nowMicros)) {
                 $this->discardExpiredPublish($session, $packetId);
                 $this->pendingPublishQueue->dequeue();
 
