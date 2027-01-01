@@ -14,6 +14,7 @@ use PhpMqtt\Client\Persistence\PendingSubscribe;
 use PhpMqtt\Client\Persistence\PendingUnsubscribe;
 use PhpMqtt\Client\Persistence\ProtocolFamily;
 use PhpMqtt\Client\Persistence\SessionDescriptor;
+use PhpMqtt\Client\Persistence\SessionMetadata;
 use PhpMqtt\Client\Persistence\SubscriptionRecord;
 use PhpMqtt\Client\Persistence\UtcTime;
 use PhpMqtt\Client\PayloadFormatIndicator;
@@ -30,8 +31,8 @@ use Tests\Helpers\FailingRedis;
 use Tests\Helpers\RedisTestHelpers;
 
 /**
- * Redis repository tests covering schema versioning, restart persistence, corruption detection,
- * contention, failure injection and session namespace isolation.
+ * Redis repository tests covering schema versioning, restart persistence, per-collection layout,
+ * corruption detection, contention, failure injection and session namespace isolation.
  *
  * @package Tests\Unit\Repositories
  */
@@ -77,7 +78,7 @@ class RedisRepositoryPersistenceTest extends TestCase
     }
 
     /**
-     * Finds the physical Redis key for one logical key suffix inside this test's prefix.
+     * Finds the physical Redis keys belonging to one session inside this test's prefix.
      *
      * @return array<string, string>
      */
@@ -102,10 +103,11 @@ class RedisRepositoryPersistenceTest extends TestCase
             }
 
             foreach ($found as $key) {
-                $key = (string) $key;
+                $key    = (string) $key;
+                $suffix = substr($key, strlen($this->keyPrefix));
 
-                if (str_starts_with($key, $this->keyPrefix . '{')) {
-                    $keys['state'] = $key;
+                if (preg_match('/^\{[0-9a-f]{64}\}:(meta|state|outgoing|incoming|subscriptions|sequences)$/', $suffix, $matches) === 1) {
+                    $keys[$matches[1]] = $key;
                 }
             }
         } while (is_int($iterator) && $iterator > 0);
@@ -200,7 +202,7 @@ class RedisRepositoryPersistenceTest extends TestCase
         $this->assertStringContainsString('99', (string) $connection->get($schemaKey));
 
         $keys = $this->sessionKeys($connection);
-        $this->assertTrue($connection->hExists($keys['state'], 'out:1:1'));
+        $this->assertTrue($connection->hExists($keys['outgoing'], '1'));
 
         $connection->set($schemaKey, json_encode(['version' => 1, 'created_with' => 'php-mqtt/client RedisRepository'], JSON_THROW_ON_ERROR));
         $this->assertSame(1, $this->createRepository('schema-session')->countPendingOutgoing());
@@ -270,7 +272,7 @@ class RedisRepositoryPersistenceTest extends TestCase
         }
 
         $keys = $this->sessionKeys($connection);
-        $this->assertTrue($connection->hExists($keys['state'], 'out:1:1'));
+        $this->assertTrue($connection->hExists($keys['outgoing'], '1'));
     }
 
     public function testInvalidSchemaMetadataValuesAreRejected(): void
@@ -465,175 +467,173 @@ class RedisRepositoryPersistenceTest extends TestCase
      */
     public function corruptRowProvider(): array
     {
-        return array_merge($this->corruptPendingRecordProvider(), $this->corruptCollectionProvider());
-    }
-
-    /**
-     * @return array<string, array{0: callable(\Redis, array<string, string>): void, 1: callable(RedisRepository): mixed}>
-     */
-    private function corruptPendingRecordProvider(): array
-    {
         return [
             'invalid pending kind' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json         = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json         = json_decode((string) $redis->hGet($keys['outgoing'], '1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['kind'] = 'bogus';
-                    $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
+                    $redis->hSet($keys['outgoing'], '1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
                 static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(1),
             ],
             'invalid pending state' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json          = json_decode((string) $redis->hGet($keys['state'], 'out:1:3'), true, 512, JSON_THROW_ON_ERROR);
+                    $json          = json_decode((string) $redis->hGet($keys['outgoing'], '3'), true, 512, JSON_THROW_ON_ERROR);
                     $json['state'] = 'bogus';
-                    $redis->hSet($keys['state'], 'out:1:3', json_encode($json, JSON_THROW_ON_ERROR));
+                    $redis->hSet($keys['outgoing'], '3', json_encode($json, JSON_THROW_ON_ERROR));
                 },
                 static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(3),
             ],
             'qos 1 publish in pubcomp state' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json          = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json          = json_decode((string) $redis->hGet($keys['outgoing'], '1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['state'] = 'awaiting_pubcomp';
-                    $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
+                    $redis->hSet($keys['outgoing'], '1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
                 static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(1),
             ],
             'invalid publish payload base64' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json            = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json            = json_decode((string) $redis->hGet($keys['outgoing'], '1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['payload'] = '!!!not-base64!!!';
-                    $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
+                    $redis->hSet($keys['outgoing'], '1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
                 static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(1),
             ],
             'missing publish option field' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json                   = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json                   = json_decode((string) $redis->hGet($keys['outgoing'], '1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['publishOptions'] = ['topicAlias' => 1];
-                    $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
+                    $redis->hSet($keys['outgoing'], '1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
                 static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(1),
             ],
             'unexpected field on pending record' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json               = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json               = json_decode((string) $redis->hGet($keys['outgoing'], '1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['unexpected'] = true;
-                    $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
-                },
-                static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(1),
-            ],
-        ];
-    }
-
-    /**
-     * @return array<string, array{0: callable(\Redis, array<string, string>): void, 1: callable(RedisRepository): mixed}>
-     */
-    private function corruptCollectionProvider(): array
-    {
-        return [
-            'invalid active subscription retain handling' => [
-                static function (\Redis $redis, array $keys): void {
-                    $field                  = 'sub:1:active/#';
-                    $json                   = json_decode((string) $redis->hGet($keys['state'], $field), true, 512, JSON_THROW_ON_ERROR);
-                    $json['retainHandling'] = 99;
-                    $redis->hSet($keys['state'], $field, json_encode($json, JSON_THROW_ON_ERROR));
-                },
-                static fn (RedisRepository $repository): mixed => $repository->getSubscriptions(),
-            ],
-            'malformed active subscription JSON' => [
-                static function (\Redis $redis, array $keys): void {
-                    $redis->hSet($keys['state'], 'sub:1:active/#', '{broken');
-                },
-                static fn (RedisRepository $repository): mixed => $repository->getSubscriptions(),
-            ],
-            'invalid incoming subscription identifiers' => [
-                static function (\Redis $redis, array $keys): void {
-                    $json                                                     = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
-                    $json['message']['properties']['subscriptionIdentifiers'] = ['a' => 1];
-                    $redis->hSet($keys['state'], 'in:1:9', json_encode($json, JSON_THROW_ON_ERROR));
-                },
-                static fn (RedisRepository $repository): mixed => $repository->getPendingIncoming(9),
-            ],
-            'invalid incoming payload format indicator' => [
-                static function (\Redis $redis, array $keys): void {
-                    $json                                                    = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
-                    $json['message']['properties']['payloadFormatIndicator'] = 7;
-                    $redis->hSet($keys['state'], 'in:1:9', json_encode($json, JSON_THROW_ON_ERROR));
-                },
-                static fn (RedisRepository $repository): mixed => $repository->getPendingIncoming(9),
-            ],
-            'invalid incoming payload base64' => [
-                static function (\Redis $redis, array $keys): void {
-                    $json                       = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
-                    $json['message']['payload'] = '!!!';
-                    $redis->hSet($keys['state'], 'in:1:9', json_encode($json, JSON_THROW_ON_ERROR));
-                },
-                static fn (RedisRepository $repository): mixed => $repository->getPendingIncoming(9),
-            ],
-            'invalid incoming quality of service' => [
-                static function (\Redis $redis, array $keys): void {
-                    $json                                = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
-                    $json['message']['qualityOfService'] = 5;
-                    $redis->hSet($keys['state'], 'in:1:9', json_encode($json, JSON_THROW_ON_ERROR));
-                },
-                static fn (RedisRepository $repository): mixed => $repository->getPendingIncoming(9),
-            ],
-            'invalid session protocol family' => [
-                static function (\Redis $redis, array $keys): void {
-                    $json                   = json_decode((string) $redis->hGet($keys['state'], 'meta'), true, 512, JSON_THROW_ON_ERROR);
-                    $json['protocolFamily'] = 'bogus';
-                    $redis->hSet($keys['state'], 'meta', json_encode($json, JSON_THROW_ON_ERROR));
-                },
-                static fn (RedisRepository $repository): mixed => $repository->getSessionMetadata(),
-            ],
-            'empty session metadata field' => [
-                static function (\Redis $redis, array $keys): void {
-                    $redis->hSet($keys['state'], 'meta', '');
-                },
-                static fn (RedisRepository $repository): mixed => $repository->getSessionMetadata(),
-            ],
-            'invalid pending packet id cursor' => [
-                static function (\Redis $redis, array $keys): void {
-                    $redis->hSet($keys['state'], '@packet_id_cursor', 'not-an-integer');
-                },
-                static fn (RedisRepository $repository): mixed => $repository->upsertSubscription(new SubscriptionRecord('x/#', 1)),
-            ],
-            'non numeric pending hash field' => [
-                static function (\Redis $redis, array $keys): void {
-                    $redis->hSet($keys['state'], 'not-a-packet-id', '{}');
-                },
-                static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoingMessages(),
-            ],
-            'pending outgoing wrong key type' => [
-                static function (\Redis $redis, array $keys): void {
-                    $redis->del($keys['state']);
-                    $redis->set($keys['state'], 'not-a-hash');
+                    $redis->hSet($keys['outgoing'], '1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
                 static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(1),
             ],
             'corrupt pending outgoing sequence above safe integer' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json             = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json             = json_decode((string) $redis->hGet($keys['outgoing'], '1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['sequence'] = 9007199254740992;
-                    $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
+                    $redis->hSet($keys['outgoing'], '1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
                 static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(1),
             ],
+            'duplicate pending outgoing sequences' => [
+                static function (\Redis $redis, array $keys): void {
+                    $json             = json_decode((string) $redis->hGet($keys['outgoing'], '3'), true, 512, JSON_THROW_ON_ERROR);
+                    $json['sequence'] = 1;
+                    $redis->hSet($keys['outgoing'], '3', json_encode($json, JSON_THROW_ON_ERROR));
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoingMessages(),
+            ],
+            'non numeric pending hash field' => [
+                static function (\Redis $redis, array $keys): void {
+                    $redis->hSet($keys['outgoing'], 'not-a-packet-id', '{}');
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoingMessages(),
+            ],
+            'pending outgoing wrong key type' => [
+                static function (\Redis $redis, array $keys): void {
+                    $redis->del($keys['outgoing']);
+                    $redis->set($keys['outgoing'], 'not-a-hash');
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(1),
+            ],
+            'invalid active subscription retain handling' => [
+                static function (\Redis $redis, array $keys): void {
+                    $field                  = 'active/#';
+                    $json                   = json_decode((string) $redis->hGet($keys['subscriptions'], $field), true, 512, JSON_THROW_ON_ERROR);
+                    $json['retainHandling'] = 99;
+                    $redis->hSet($keys['subscriptions'], $field, json_encode($json, JSON_THROW_ON_ERROR));
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getSubscriptions(),
+            ],
+            'malformed active subscription JSON' => [
+                static function (\Redis $redis, array $keys): void {
+                    $redis->hSet($keys['subscriptions'], 'active/#', '{broken');
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getSubscriptions(),
+            ],
             'corrupt active subscription sequence above safe integer' => [
                 static function (\Redis $redis, array $keys): void {
-                    $field                  = 'sub:1:active/#';
-                    $json                   = json_decode((string) $redis->hGet($keys['state'], $field), true, 512, JSON_THROW_ON_ERROR);
-                    $json['sourceSequence'] = 9007199254740992;
-                    $redis->hSet($keys['state'], $field, json_encode($json, JSON_THROW_ON_ERROR));
+                    $field            = 'active/#';
+                    $json             = json_decode((string) $redis->hGet($keys['subscriptions'], $field), true, 512, JSON_THROW_ON_ERROR);
+                    $json['sequence'] = 9007199254740992;
+                    $redis->hSet($keys['subscriptions'], $field, json_encode($json, JSON_THROW_ON_ERROR));
                 },
                 static fn (RedisRepository $repository): mixed => $repository->getSubscriptions(),
             ],
             'subscriptions wrong key type' => [
                 static function (\Redis $redis, array $keys): void {
+                    $redis->del($keys['subscriptions']);
+                    $redis->set($keys['subscriptions'], 'not-a-hash');
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getSubscriptions(),
+            ],
+            'invalid incoming subscription identifiers' => [
+                static function (\Redis $redis, array $keys): void {
+                    $json                                                     = json_decode((string) $redis->hGet($keys['incoming'], '9'), true, 512, JSON_THROW_ON_ERROR);
+                    $json['message']['properties']['subscriptionIdentifiers'] = ['a' => 1];
+                    $redis->hSet($keys['incoming'], '9', json_encode($json, JSON_THROW_ON_ERROR));
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getPendingIncoming(9),
+            ],
+            'invalid incoming payload format indicator' => [
+                static function (\Redis $redis, array $keys): void {
+                    $json                                                    = json_decode((string) $redis->hGet($keys['incoming'], '9'), true, 512, JSON_THROW_ON_ERROR);
+                    $json['message']['properties']['payloadFormatIndicator'] = 7;
+                    $redis->hSet($keys['incoming'], '9', json_encode($json, JSON_THROW_ON_ERROR));
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getPendingIncoming(9),
+            ],
+            'invalid incoming payload base64' => [
+                static function (\Redis $redis, array $keys): void {
+                    $json                       = json_decode((string) $redis->hGet($keys['incoming'], '9'), true, 512, JSON_THROW_ON_ERROR);
+                    $json['message']['payload'] = '!!!';
+                    $redis->hSet($keys['incoming'], '9', json_encode($json, JSON_THROW_ON_ERROR));
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getPendingIncoming(9),
+            ],
+            'invalid incoming quality of service' => [
+                static function (\Redis $redis, array $keys): void {
+                    $json                                = json_decode((string) $redis->hGet($keys['incoming'], '9'), true, 512, JSON_THROW_ON_ERROR);
+                    $json['message']['qualityOfService'] = 5;
+                    $redis->hSet($keys['incoming'], '9', json_encode($json, JSON_THROW_ON_ERROR));
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getPendingIncoming(9),
+            ],
+            'invalid session protocol family' => [
+                static function (\Redis $redis, array $keys): void {
+                    $json                   = json_decode((string) $redis->get($keys['meta']), true, 512, JSON_THROW_ON_ERROR);
+                    $json['protocolFamily'] = 'bogus';
+                    $redis->set($keys['meta'], json_encode($json, JSON_THROW_ON_ERROR));
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getSessionMetadata(),
+            ],
+            'empty session metadata field' => [
+                static function (\Redis $redis, array $keys): void {
+                    $redis->set($keys['meta'], '');
+                },
+                static fn (RedisRepository $repository): mixed => $repository->getSessionMetadata(),
+            ],
+            'invalid pending packet id cursor' => [
+                static function (\Redis $redis, array $keys): void {
+                    $redis->hSet($keys['state'], 'packet_id_cursor', 'not-an-integer');
+                },
+                static fn (RedisRepository $repository): mixed => $repository->upsertSubscription(new SubscriptionRecord('x/#', 1)),
+            ],
+            'state wrong key type' => [
+                static function (\Redis $redis, array $keys): void {
                     $redis->del($keys['state']);
                     $redis->set($keys['state'], 'not-a-hash');
                 },
-                static fn (RedisRepository $repository): mixed => $repository->getSubscriptions(),
+                static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoingMessages(),
             ],
         ];
     }
@@ -675,21 +675,21 @@ class RedisRepositoryPersistenceTest extends TestCase
         $repository->initializeSession($this->descriptor());
         $repository->createPendingPublish('events/contention', 'payload', QualityOfService::AT_LEAST_ONCE, false);
 
-        $keys       = $this->sessionKeys($connection);
-        $pendingKey = $keys['state'] ?? null;
-        $this->assertIsString($pendingKey);
+        $keys     = $this->sessionKeys($connection);
+        $stateKey = $keys['state'] ?? null;
+        $this->assertIsString($stateKey);
 
-        $conflicting->beforeExec = static function () use ($connection, $pendingKey): void {
+        $conflicting->beforeExec = static function () use ($connection, $stateKey): void {
             $other = new \Redis();
             $other->connect($connection->getHost(), $connection->getPort(), 1.0);
-            $other->hSet($pendingKey, '@next_sequence', '5');
-            $other->hSet($pendingKey, '@max_sequence', '5');
+            $other->hSet($stateKey, 'next_sequence', '5');
         };
 
         $repository->upsertSubscription(new SubscriptionRecord('contention/#', 1));
 
         $this->assertSame(1, $repository->countSubscriptions());
         $this->assertSame('contention/#', $repository->getSubscriptions()[0]->topicFilter);
+        $this->assertSame('6', $connection->hGet($stateKey, 'next_sequence'));
     }
 
     public function testContentionExhaustionThrowsRepositoryLockedExceptionAndLeavesStateUnchanged(): void
@@ -709,15 +709,14 @@ class RedisRepositoryPersistenceTest extends TestCase
         $repository->initializeSession($this->descriptor());
         $repository->createPendingPublish('events/locked', 'payload', QualityOfService::AT_LEAST_ONCE, false);
 
-        $keys       = $this->sessionKeys($connection);
-        $pendingKey = $keys['state'] ?? null;
-        $this->assertIsString($pendingKey);
+        $keys     = $this->sessionKeys($connection);
+        $stateKey = $keys['state'] ?? null;
+        $this->assertIsString($stateKey);
 
-        $conflicting->beforeExec = static function () use ($connection, $pendingKey): void {
+        $conflicting->beforeExec = static function () use ($connection, $stateKey): void {
             $other = new \Redis();
             $other->connect($connection->getHost(), $connection->getPort(), 1.0);
-            $other->hSet($pendingKey, '@next_sequence', '2');
-            $other->hSet($pendingKey, '@max_sequence', '2');
+            $other->hSet($stateKey, 'next_sequence', '2');
         };
 
         try {
@@ -726,6 +725,7 @@ class RedisRepositoryPersistenceTest extends TestCase
         } catch (RepositoryLockedException) {
             $this->assertSame(0, $repository->countSubscriptions());
             $this->assertSame(1, $repository->countPendingOutgoing());
+            $this->assertSame('2', $connection->hGet($stateKey, 'next_sequence'));
         }
     }
 
@@ -871,17 +871,17 @@ class RedisRepositoryPersistenceTest extends TestCase
 
         $connection = $this->createRedisConnection();
         $keys       = $this->sessionKeys($connection);
-        $pendingKey = $keys['state'] ?? null;
-        $this->assertIsString($pendingKey);
+        $stateKey   = $keys['state'] ?? null;
+        $this->assertIsString($stateKey);
 
-        $originalCursor = $connection->hGet($pendingKey, '@packet_id_cursor');
-        $originalNext   = $connection->hGet($pendingKey, '@next_sequence');
+        $originalCursor = $connection->hGet($stateKey, 'packet_id_cursor');
+        $originalNext   = $connection->hGet($stateKey, 'next_sequence');
         $this->assertSame('1', $originalCursor);
         $this->assertSame('1', $originalNext);
 
         $invalidCounters = [
-            '@packet_id_cursor' => ['-1', 'not-an-integer', '65536', '9007199254740992'],
-            '@next_sequence'    => ['-1', 'not-an-integer', '9007199254740992'],
+            'packet_id_cursor' => ['-1', 'not-an-integer', '65536', '9007199254740992'],
+            'next_sequence'    => ['-1', 'not-an-integer', '9007199254740992'],
         ];
         $allocations     = [
             static fn (RedisRepository $repo): mixed => $repo->createPendingPublish('events/a', 'p', QualityOfService::AT_LEAST_ONCE, false),
@@ -891,9 +891,9 @@ class RedisRepositoryPersistenceTest extends TestCase
 
         foreach ($invalidCounters as $counterField => $invalidValues) {
             foreach ($invalidValues as $invalidValue) {
-                $connection->hSet($pendingKey, '@packet_id_cursor', $originalCursor);
-                $connection->hSet($pendingKey, '@next_sequence', $originalNext);
-                $connection->hSet($pendingKey, $counterField, $invalidValue);
+                $connection->hSet($stateKey, 'packet_id_cursor', $originalCursor);
+                $connection->hSet($stateKey, 'next_sequence', $originalNext);
+                $connection->hSet($stateKey, $counterField, $invalidValue);
 
                 foreach ($allocations as $allocate) {
                     try {
@@ -903,25 +903,25 @@ class RedisRepositoryPersistenceTest extends TestCase
                         $this->assertStringContainsString('counters are', $exception->getMessage());
                     }
 
-                    $rawRecord = $connection->hGet($pendingKey, 'out:1:1');
+                    $rawRecord = $connection->hGet($keys['outgoing'], '1');
                     $this->assertIsString($rawRecord);
                     $this->assertStringContainsString('"sequence":1', $rawRecord);
-                    $this->assertTrue($connection->hExists($pendingKey, 'out:1:1'));
-                    $this->assertFalse($connection->hExists($pendingKey, 'out:1:2'));
-                    $this->assertSame('1', $connection->hGet($pendingKey, '@pending_count'));
+                    $this->assertTrue($connection->hExists($keys['outgoing'], '1'));
+                    $this->assertFalse($connection->hExists($keys['outgoing'], '2'));
+                    $this->assertSame(1, $repository->countPendingOutgoing());
                 }
             }
         }
 
-        $connection->hSet($pendingKey, '@packet_id_cursor', $originalCursor);
-        $connection->hSet($pendingKey, '@next_sequence', $originalNext);
+        $connection->hSet($stateKey, 'packet_id_cursor', $originalCursor);
+        $connection->hSet($stateKey, 'next_sequence', $originalNext);
 
         $next = $repository->createPendingPublish('after/repair', 'payload', QualityOfService::AT_LEAST_ONCE, false);
         $this->assertSame(2, $next->messageId);
         $this->assertSame(2, $next->sequence);
     }
 
-    public function testMissingReservedCountersAreRejectedWithoutReset(): void
+    public function testMissingStateFieldsAreRejectedWithoutReset(): void
     {
         $repository = $this->createRepository('missing-counters-session');
         $repository->createPendingPublish('first/topic', 'one', QualityOfService::AT_LEAST_ONCE, false);
@@ -929,34 +929,34 @@ class RedisRepositoryPersistenceTest extends TestCase
 
         $connection = $this->createRedisConnection();
         $keys       = $this->sessionKeys($connection);
-        $pendingKey = $keys['state'] ?? null;
-        $this->assertIsString($pendingKey);
-        $this->assertSame('2', $connection->hGet($pendingKey, '@packet_id_cursor'));
-        $this->assertSame('2', $connection->hGet($pendingKey, '@next_sequence'));
+        $stateKey   = $keys['state'] ?? null;
+        $this->assertIsString($stateKey);
+        $this->assertSame('2', $connection->hGet($stateKey, 'packet_id_cursor'));
+        $this->assertSame('2', $connection->hGet($stateKey, 'next_sequence'));
 
-        foreach (['@next_sequence', '@packet_id_cursor'] as $removedField) {
-            $otherField = $removedField === '@next_sequence' ? '@packet_id_cursor' : '@next_sequence';
-            $otherValue = $connection->hGet($pendingKey, $otherField);
+        foreach (['next_sequence', 'packet_id_cursor'] as $removedField) {
+            $otherField = $removedField === 'next_sequence' ? 'packet_id_cursor' : 'next_sequence';
+            $otherValue = $connection->hGet($stateKey, $otherField);
 
-            $connection->hDel($pendingKey, $removedField);
+            $connection->hDel($stateKey, $removedField);
 
             foreach ([
-                static fn (RedisRepository $repo): mixed => $repo->countPendingOutgoing(),
                 static fn (RedisRepository $repo): mixed => $repo->getPendingOutgoingMessages(),
                 static fn (RedisRepository $repo): mixed => $repo->createPendingPublish('blocked/topic', 'x', QualityOfService::AT_LEAST_ONCE, false),
+                static fn (RedisRepository $repo): mixed => $repo->removePendingOutgoing(1),
             ] as $operation) {
                 try {
                     $operation($repository);
-                    $this->fail(sprintf('Expected missing reserved counter [%s] to be rejected.', $removedField));
+                    $this->fail(sprintf('Expected missing repository counter [%s] to be rejected.', $removedField));
                 } catch (RepositoryException $exception) {
                     $this->assertStringContainsString('counters are', $exception->getMessage());
                 }
             }
 
-            $this->assertSame($otherValue, $connection->hGet($pendingKey, $otherField));
-            $this->assertFalse($connection->hExists($pendingKey, $removedField));
+            $this->assertSame($otherValue, $connection->hGet($stateKey, $otherField));
+            $this->assertFalse($connection->hExists($stateKey, $removedField));
 
-            $connection->hSet($pendingKey, $removedField, '2');
+            $connection->hSet($stateKey, $removedField, '2');
         }
 
         $next = $repository->createPendingPublish('after/restore', 'x', QualityOfService::AT_LEAST_ONCE, false);
@@ -971,20 +971,19 @@ class RedisRepositoryPersistenceTest extends TestCase
 
         $connection = $this->createRedisConnection();
         $keys       = $this->sessionKeys($connection);
-        $pendingKey = $keys['state'] ?? null;
-        $this->assertIsString($pendingKey);
+        $stateKey   = $keys['state'] ?? null;
+        $this->assertIsString($stateKey);
 
-        $connection->hSet($pendingKey, '@next_sequence', '100000000000000');
-        $connection->hSet($pendingKey, '@max_sequence', '100000000000000');
+        $connection->hSet($stateKey, 'next_sequence', '100000000000000');
 
         $record = $repository->createPendingPublish('large/topic', 'payload', QualityOfService::AT_LEAST_ONCE, false);
         $this->assertSame(100000000000001, $record->sequence);
-        $this->assertSame('100000000000001', $connection->hGet($pendingKey, '@next_sequence'));
+        $this->assertSame('100000000000001', $connection->hGet($stateKey, 'next_sequence'));
         $this->assertSame(100000000000001, $repository->getPendingOutgoing($record->messageId)?->sequence);
 
         $next = $repository->createPendingPublish('large/topic-2', 'payload', QualityOfService::AT_LEAST_ONCE, false);
         $this->assertSame(100000000000002, $next->sequence);
-        $this->assertSame('100000000000002', $connection->hGet($pendingKey, '@next_sequence'));
+        $this->assertSame('100000000000002', $connection->hGet($stateKey, 'next_sequence'));
         $this->assertSame(100000000000002, $repository->getPendingOutgoing($next->messageId)?->sequence);
     }
 
@@ -998,10 +997,9 @@ class RedisRepositoryPersistenceTest extends TestCase
 
         $connection = $this->createRedisConnection();
         $keys       = $this->sessionKeys($connection);
-        $pendingKey = $keys['state'] ?? null;
-        $this->assertIsString($pendingKey);
-        $connection->hSet($pendingKey, '@next_sequence', $maximum);
-        $connection->hSet($pendingKey, '@max_sequence', $maximum);
+        $stateKey   = $keys['state'] ?? null;
+        $this->assertIsString($stateKey);
+        $connection->hSet($stateKey, 'next_sequence', $maximum);
 
         try {
             $repository->markOutgoingPublishReceived($publish->messageId, $this->utc(21));
@@ -1011,7 +1009,7 @@ class RedisRepositoryPersistenceTest extends TestCase
         }
 
         $this->assertSame(OutgoingState::AWAITING_PUBREC, $repository->getPendingOutgoing($publish->messageId)?->state);
-        $this->assertSame($maximum, $connection->hGet($pendingKey, '@next_sequence'));
+        $this->assertSame($maximum, $connection->hGet($stateKey, 'next_sequence'));
     }
 
     public function testMaximumSafeSequenceRejectsSubAckSequenceAdvance(): void
@@ -1023,10 +1021,9 @@ class RedisRepositoryPersistenceTest extends TestCase
 
         $connection = $this->createRedisConnection();
         $keys       = $this->sessionKeys($connection);
-        $pendingKey = $keys['state'] ?? null;
-        $this->assertIsString($pendingKey);
-        $connection->hSet($pendingKey, '@next_sequence', $maximum);
-        $connection->hSet($pendingKey, '@max_sequence', $maximum);
+        $stateKey   = $keys['state'] ?? null;
+        $this->assertIsString($stateKey);
+        $connection->hSet($stateKey, 'next_sequence', $maximum);
 
         try {
             $repository->completeSubscribe($subscribe->messageId, [new SubscriptionRecord('events/#', 1)]);
@@ -1037,7 +1034,7 @@ class RedisRepositoryPersistenceTest extends TestCase
 
         $this->assertNotNull($repository->getPendingOutgoing($subscribe->messageId));
         $this->assertSame(0, $repository->countSubscriptions());
-        $this->assertSame($maximum, $connection->hGet($pendingKey, '@next_sequence'));
+        $this->assertSame($maximum, $connection->hGet($stateKey, 'next_sequence'));
     }
 
     public function testMaximumSafeSequenceRejectsSubscriptionUpsertAndAllocation(): void
@@ -1049,10 +1046,9 @@ class RedisRepositoryPersistenceTest extends TestCase
 
         $connection = $this->createRedisConnection();
         $keys       = $this->sessionKeys($connection);
-        $pendingKey = $keys['state'] ?? null;
-        $this->assertIsString($pendingKey);
-        $connection->hSet($pendingKey, '@next_sequence', $maximum);
-        $connection->hSet($pendingKey, '@max_sequence', $maximum);
+        $stateKey   = $keys['state'] ?? null;
+        $this->assertIsString($stateKey);
+        $connection->hSet($stateKey, 'next_sequence', $maximum);
 
         try {
             $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
@@ -1063,7 +1059,7 @@ class RedisRepositoryPersistenceTest extends TestCase
 
         $this->assertSame(0, $repository->countSubscriptions());
         $this->assertSame(1, $repository->countPendingOutgoing());
-        $this->assertSame($maximum, $connection->hGet($pendingKey, '@next_sequence'));
+        $this->assertSame($maximum, $connection->hGet($stateKey, 'next_sequence'));
 
         foreach ([
             static fn (RedisRepository $repo): mixed => $repo->createPendingPublish('overflow/a', 'x', QualityOfService::AT_LEAST_ONCE, false),
@@ -1074,11 +1070,11 @@ class RedisRepositoryPersistenceTest extends TestCase
                 $allocate($repository);
                 $this->fail('Expected allocation at the maximum safe sequence to be rejected.');
             } catch (RepositoryException $exception) {
-                $this->assertStringContainsString('counters are invalid', $exception->getMessage());
+                $this->assertStringContainsString('counters', $exception->getMessage());
             }
 
             $this->assertSame(1, $repository->countPendingOutgoing());
-            $this->assertSame($maximum, $connection->hGet($pendingKey, '@next_sequence'));
+            $this->assertSame($maximum, $connection->hGet($stateKey, 'next_sequence'));
         }
     }
 
@@ -1116,7 +1112,8 @@ class RedisRepositoryPersistenceTest extends TestCase
         $keys       = $this->sessionKeys($connection);
         $stateKey   = $keys['state'] ?? null;
         $this->assertIsString($stateKey);
-        $connection->hSet($stateKey, '@next_sequence', '0');
+
+        $connection->hSet($stateKey, 'next_sequence', '0');
 
         try {
             $repository->createPendingPublish('events/two', 'payload', QualityOfService::AT_LEAST_ONCE, false);
@@ -1125,37 +1122,81 @@ class RedisRepositoryPersistenceTest extends TestCase
             $this->assertStringContainsString('counters are', $exception->getMessage());
         }
 
-        $this->assertSame('0', $connection->hGet($stateKey, '@next_sequence'));
-        $this->assertSame('1', $connection->hGet($stateKey, '@max_sequence'));
-        $this->assertTrue($connection->hExists($stateKey, 'out:1:1'));
-        $this->assertFalse($connection->hExists($stateKey, 'out:1:2'));
+        $this->assertSame(1, $repository->countPendingOutgoing());
+        $this->assertSame(1, $connection->sCard($keys['sequences']));
 
         try {
             $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
             $this->fail('Expected subscription advancement with a stale sequence counter to be rejected.');
         } catch (RepositoryException $exception) {
-            $this->assertStringContainsString('counters are inconsistent', $exception->getMessage());
+            $this->assertStringContainsString('stale', $exception->getMessage());
         }
 
-        $this->assertSame('0', $connection->hGet($stateKey, '@next_sequence'));
-        $this->assertFalse($connection->hExists($stateKey, 'sub:1:events/#'));
+        $this->assertSame(0, $repository->countSubscriptions());
+        $this->assertSame(1, $connection->sCard($keys['sequences']));
 
-        $connection->hSet($stateKey, '@next_sequence', '1');
-        $this->assertSame(1, $repository->countPendingOutgoing());
+        $connection->hSet($stateKey, 'next_sequence', '1');
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+        $this->assertSame(1, $repository->countSubscriptions());
+        $this->assertSame(2, $connection->sCard($keys['sequences']));
     }
 
-    public function testRemovingLastRecordWithMissingCountersCannotResetState(): void
+    public function testDuplicateSequencesAreRejectedOnCollectionReads(): void
     {
-        $repository = $this->createRepository('missing-counter-remove-session');
+        $repository = $this->createRepository('duplicate-sequence-session');
+        $repository->createPendingPublish('events/one', 'first', QualityOfService::AT_LEAST_ONCE, false);
+        $repository->createPendingPublish('events/two', 'second', QualityOfService::AT_LEAST_ONCE, false);
+
+        $connection       = $this->createRedisConnection();
+        $keys             = $this->sessionKeys($connection);
+        $json             = json_decode((string) $connection->hGet($keys['outgoing'], '2'), true, 512, JSON_THROW_ON_ERROR);
+        $json['sequence'] = 1;
+        $connection->hSet($keys['outgoing'], '2', json_encode($json, JSON_THROW_ON_ERROR));
+
+        try {
+            $repository->getPendingOutgoingMessages();
+            $this->fail('Expected duplicate outgoing sequences to be rejected on read.');
+        } catch (RepositoryException $exception) {
+            $this->assertStringContainsString('duplicate pending outgoing sequence', $exception->getMessage());
+        }
+    }
+
+    public function testDuplicatePubRecSequencesAreRejectedOnCollectionReads(): void
+    {
+        $repository = $this->createRepository('duplicate-pubrec-session');
+        $first      = $repository->createPendingPublish('events/one', 'first', QualityOfService::EXACTLY_ONCE, false);
+        $second     = $repository->createPendingPublish('events/two', 'second', QualityOfService::EXACTLY_ONCE, false);
+        $repository->recordOutgoingTransmission($first->messageId, $this->utc(10));
+        $repository->recordOutgoingTransmission($second->messageId, $this->utc(11));
+        $repository->markOutgoingPublishReceived($first->messageId, $this->utc(12));
+        $repository->markOutgoingPublishReceived($second->messageId, $this->utc(13));
+
+        $connection                   = $this->createRedisConnection();
+        $keys                         = $this->sessionKeys($connection);
+        $firstJson                    = json_decode((string) $connection->hGet($keys['outgoing'], (string) $first->messageId), true, 512, JSON_THROW_ON_ERROR);
+        $secondJson                   = json_decode((string) $connection->hGet($keys['outgoing'], (string) $second->messageId), true, 512, JSON_THROW_ON_ERROR);
+        $secondJson['pubRecSequence'] = $firstJson['pubRecSequence'];
+        $connection->hSet($keys['outgoing'], (string) $second->messageId, json_encode($secondJson, JSON_THROW_ON_ERROR));
+
+        try {
+            $repository->getPendingOutgoingMessages();
+            $this->fail('Expected duplicate PUBREC sequences to be rejected on read.');
+        } catch (RepositoryException $exception) {
+            $this->assertStringContainsString('duplicate pending outgoing sequence', $exception->getMessage());
+        }
+    }
+
+    public function testRemovingRecordWithMissingStateIsRejectedAndStateRemains(): void
+    {
+        $repository = $this->createRepository('missing-state-remove-session');
         $repository->createPendingUnsubscribe(['events/#']);
 
         $connection = $this->createRedisConnection();
         $keys       = $this->sessionKeys($connection);
         $stateKey   = $keys['state'] ?? null;
         $this->assertIsString($stateKey);
-        $this->assertSame('1', $connection->hGet($stateKey, '@pending_count'));
 
-        $connection->hDel($stateKey, '@next_sequence', '@packet_id_cursor');
+        $connection->hDel($stateKey, 'next_sequence', 'packet_id_cursor');
 
         foreach ([
             static fn (RedisRepository $repo): mixed => $repo->removePendingOutgoing(1),
@@ -1165,13 +1206,148 @@ class RedisRepositoryPersistenceTest extends TestCase
                 $operation($repository);
                 $this->fail('Expected missing counters to reject destructive pending record removal.');
             } catch (RepositoryException $exception) {
-                $this->assertStringContainsString('counters are', $exception->getMessage());
+                $this->assertStringContainsString('counters', $exception->getMessage());
             }
         }
 
-        $this->assertTrue($connection->hExists($stateKey, 'out:1:1'));
-        $this->assertSame('1', $connection->hGet($stateKey, '@pending_count'));
-        $this->assertFalse($connection->hExists($stateKey, '@next_sequence'));
+        $this->assertTrue($connection->hExists($keys['outgoing'], '1'));
+        $this->assertFalse($connection->hExists($stateKey, 'next_sequence'));
+        $this->assertSame(1, $repository->countPendingOutgoing());
+    }
+
+    public function testCompletedFlowsDeleteFieldsAndResetCollections(): void
+    {
+        $repository = $this->createRepository('cleanup-session');
+        $connection = $this->createRedisConnection();
+
+        $publish   = $repository->createPendingPublish('events/q1', 'payload', QualityOfService::AT_LEAST_ONCE, false);
+        $subscribe = $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $repository->insertPendingIncoming(new PendingIncomingPublish(4, new ReceivedMessage('events/a', 'in', QualityOfService::EXACTLY_ONCE, false, false, 4)));
+
+        $repository->completeSubscribe($subscribe->messageId, [new SubscriptionRecord('events/#', 1)]);
+        $keys = $this->sessionKeys($connection);
+
+        $this->assertFalse($connection->hExists($keys['outgoing'], (string) $subscribe->messageId));
+        $this->assertTrue($connection->hExists($keys['subscriptions'], 'events/#'));
+        $this->assertSame(1, $repository->countPendingOutgoing());
+        $this->assertSame(1, $repository->countSubscriptions());
+
+        $repository->removePendingOutgoing($publish->messageId);
+        $this->assertFalse($connection->hExists($keys['outgoing'], (string) $publish->messageId));
+        $this->assertSame(0, $repository->countPendingOutgoing());
+
+        $this->assertTrue($repository->removeSubscription('events/#'));
+        $this->assertFalse($connection->hExists($keys['subscriptions'], 'events/#'));
+        $this->assertSame(0, $repository->countSubscriptions());
+
+        $this->assertSame(0, $connection->sCard($keys['sequences']));
+
+        $repository->clearPendingIncoming();
+        $this->assertSame(0, $repository->countPendingIncoming());
+        $this->assertSame(0, $connection->exists($keys['incoming']));
+    }
+
+    public function testDiscardSessionStateRenumbersSubscriptionsAndResetsCounters(): void
+    {
+        $repository = $this->createRepository('discard-session');
+        $connection = $this->createRedisConnection();
+
+        $repository->initializeSession($this->descriptor());
+        $repository->saveSessionMetadata($repository->getSessionMetadata()->withSessionExpiry(60, $this->utc(50)));
+        $repository->createPendingPublish('events/one', 'one', QualityOfService::AT_LEAST_ONCE, false);
+        $repository->createPendingPublish('events/two', 'two', QualityOfService::AT_LEAST_ONCE, false);
+        $repository->insertPendingIncoming(new PendingIncomingPublish(7, new ReceivedMessage('events/a', 'in', QualityOfService::EXACTLY_ONCE, false, false, 7)));
+        $repository->upsertSubscription(new SubscriptionRecord('keep/#', 1));
+        $repository->upsertSubscription(new SubscriptionRecord('drop/#', 2));
+        $repository->setSubscriptionProvisional('keep/#', true);
+
+        $keys = $this->sessionKeys($connection);
+        $repository->discardSessionState(true, ['drop/#']);
+
+        $this->assertSame(0, $repository->countPendingOutgoing());
+        $this->assertSame(0, $repository->countPendingIncoming());
+        $this->assertSame(1, $repository->countSubscriptions());
+        $this->assertSame(['keep/#'], array_map(static fn (SubscriptionRecord $record): string => $record->topicFilter, $repository->getSubscriptions()));
+        $this->assertNull($repository->getSubscriptionSourceSequence('keep/#'));
+        $this->assertFalse($repository->isSubscriptionProvisional('keep/#'));
+        $this->assertSame('0', $connection->hGet($keys['state'], 'packet_id_cursor'));
+        $this->assertSame('1', $connection->hGet($keys['state'], 'next_sequence'));
+        $this->assertSame(['1'], $connection->sMembers($keys['sequences']));
+        $this->assertNotNull($repository->getSessionMetadata());
+
+        $next = $repository->createPendingPublish('events/after', 'x', QualityOfService::AT_LEAST_ONCE, false);
+        $this->assertSame(1, $next->messageId);
+        $this->assertSame(2, $next->sequence);
+
+        $repository->discardSessionState(false);
+        $this->assertSame(0, $repository->countSubscriptions());
+        $this->assertSame(0, $repository->countPendingOutgoing());
+        $this->assertSame(0, $repository->countPendingIncoming());
+        $this->assertNotNull($repository->getSessionMetadata());
+        $this->assertNotNull($repository->getSessionMetadata()?->sessionExpiresAt);
+    }
+
+    public function testMissingMetadataWithExistingStateCannotBindNewDescriptor(): void
+    {
+        $repository = $this->createRepository('missing-meta-session');
+        $repository->initializeSession($this->descriptor());
+        $repository->createPendingPublish('keep/me', 'payload', QualityOfService::AT_LEAST_ONCE, false);
+
+        $connection = $this->createRedisConnection();
+        $keys       = $this->sessionKeys($connection);
+        $connection->del($keys['meta']);
+
+        try {
+            $repository->initializeSession($this->descriptor('different-client'));
+            $this->fail('Expected missing metadata with existing state to be rejected.');
+        } catch (RepositoryException $exception) {
+            $this->assertStringContainsString('session metadata is missing', $exception->getMessage());
+        }
+
+        try {
+            $repository->saveSessionMetadata(new SessionMetadata($this->descriptor('different-client')));
+            $this->fail('Expected missing metadata with existing state to be rejected on save.');
+        } catch (RepositoryException $exception) {
+            $this->assertStringContainsString('session metadata is missing', $exception->getMessage());
+        }
+
+        $this->assertTrue($connection->hExists($keys['outgoing'], '1'));
+        $this->assertNull($repository->getSessionMetadata());
+    }
+
+    public function testMissingStateWithLiveSubscriptionsIsRejected(): void
+    {
+        $repository = $this->createRepository('missing-state-subs-session');
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+
+        $connection = $this->createRedisConnection();
+        $keys       = $this->sessionKeys($connection);
+        $state      = $connection->hGetAll($keys['state']);
+        $connection->del($keys['state']);
+
+        foreach ([
+            static fn (RedisRepository $repo): mixed => $repo->upsertSubscription(new SubscriptionRecord('other/#', 1)),
+            static fn (RedisRepository $repo): mixed => $repo->createPendingPublish('events/two', 'x', QualityOfService::AT_LEAST_ONCE, false),
+        ] as $operation) {
+            try {
+                $operation($repository);
+                $this->fail('Expected missing state with live subscriptions to be rejected.');
+            } catch (RepositoryException $exception) {
+                $this->assertStringContainsString('counters', $exception->getMessage());
+            }
+        }
+
+        $this->assertSame(1, $repository->countSubscriptions());
+
+        try {
+            $repository->getSubscriptions();
+            $this->fail('Expected reads with missing state and live subscriptions to be rejected.');
+        } catch (RepositoryException $exception) {
+            $this->assertStringContainsString('without repository counters', $exception->getMessage());
+        }
+
+        $connection->hMset($keys['state'], $state);
+        $this->assertSame(['events/#'], array_map(static fn (SubscriptionRecord $record): string => $record->topicFilter, $repository->getSubscriptions()));
     }
 
     public function testNestedKeyPrefixesInitializeIndependently(): void
@@ -1242,178 +1418,6 @@ class RedisRepositoryPersistenceTest extends TestCase
         }
     }
 
-    public function testPendingCountMirrorMismatchIsRejectedBeforeMutation(): void
-    {
-        $repository = $this->createRepository('count-mirror-session');
-        $repository->createPendingPublish('events/one', 'payload', QualityOfService::AT_LEAST_ONCE, false);
-
-        $connection = $this->createRedisConnection();
-        $keys       = $this->sessionKeys($connection);
-        $stateKey   = $keys['state'] ?? null;
-        $this->assertIsString($stateKey);
-        $this->assertSame('1', $connection->hGet($stateKey, '@pending_count'));
-        $this->assertSame('1', $connection->hGet($stateKey, '@pending_count_check'));
-
-        $connection->hSet($stateKey, '@pending_count', '0');
-
-        try {
-            $repository->createPendingPublish('events/two', 'payload', QualityOfService::AT_LEAST_ONCE, false);
-            $this->fail('Expected a corrupt pending count mirror to be rejected before allocation.');
-        } catch (RepositoryException $exception) {
-            $this->assertStringContainsString('counters are', $exception->getMessage());
-        }
-
-        $this->assertFalse($connection->hExists($stateKey, 'out:1:2'));
-        $this->assertSame('1', $connection->hGet($stateKey, '@pending_count_check'));
-        $this->assertTrue($connection->hExists($stateKey, 'out:1:1'));
-
-        $connection->hSet($stateKey, '@pending_count', '0');
-        $connection->hSet($stateKey, '@pending_count_check', '0');
-        $connection->hSet($stateKey, '@next_sequence', '0');
-        $connection->hSet($stateKey, '@max_sequence', '0');
-
-        try {
-            $repository->createPendingPublish('events/three', 'payload', QualityOfService::AT_LEAST_ONCE, false);
-            $this->fail('Expected simultaneously zeroed mirrors with a live record to be rejected.');
-        } catch (RepositoryException $exception) {
-            $this->assertStringContainsString('counters are', $exception->getMessage());
-        }
-
-        $this->assertTrue($connection->hExists($stateKey, 'out:1:1'));
-        $this->assertFalse($connection->hExists($stateKey, 'out:1:2'));
-        $this->assertFalse($connection->hExists($stateKey, 'out:1:3'));
-    }
-
-    public function testCompletedFlowsReclaimObsoleteStateFields(): void
-    {
-        $repository = $this->createRepository('cleanup-session');
-        $connection = $this->createRedisConnection();
-        $keys       = $this->sessionKeys($connection);
-        $stateKey   = $keys['state'] ?? null;
-
-        $subscribe = $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
-        $repository->completeSubscribe($subscribe->messageId, [new SubscriptionRecord('events/#', 1)]);
-
-        if ($stateKey === null) {
-            $keys     = $this->sessionKeys($connection);
-            $stateKey = $keys['state'] ?? null;
-        }
-
-        $this->assertIsString($stateKey);
-        $this->assertFalse($connection->hExists($stateKey, 'out:1:1'));
-        $this->assertTrue($connection->hExists($stateKey, 'sub:1:events/#'));
-
-        $unsubscribe = $repository->createPendingUnsubscribe(['events/#']);
-        $repository->completeUnsubscribe($unsubscribe->messageId);
-
-        $this->assertFalse($connection->hExists($stateKey, 'sub:1:events/#'));
-
-        $repository->createPendingPublish('events/keep', 'payload', QualityOfService::AT_LEAST_ONCE, false);
-        $repository->discardSessionState(false);
-
-        $remainingFields = array_keys($connection->hGetAll($stateKey));
-        foreach ($remainingFields as $field) {
-            $this->assertStringStartsNotWith('out:', (string) $field);
-            $this->assertStringStartsNotWith('in:', (string) $field);
-            $this->assertStringStartsNotWith('sub:', (string) $field);
-        }
-    }
-
-    public function testMissingMetadataWithExistingStateCannotBindNewDescriptor(): void
-    {
-        $repository = $this->createRepository('missing-meta-session');
-        $repository->createPendingPublish('events/one', 'payload', QualityOfService::AT_LEAST_ONCE, false);
-
-        $connection = $this->createRedisConnection();
-        $keys       = $this->sessionKeys($connection);
-        $stateKey   = $keys['state'] ?? null;
-        $this->assertIsString($stateKey);
-
-        // Even when every counter and mirror is consistently zeroed, live records make the session non-empty.
-        $connection->hSet($stateKey, '@packet_id_cursor', '0');
-        $connection->hSet($stateKey, '@next_sequence', '0');
-        $connection->hSet($stateKey, '@max_sequence', '0');
-        $connection->hSet($stateKey, '@pending_count', '0');
-        $connection->hSet($stateKey, '@pending_count_check', '0');
-
-        try {
-            $repository->initializeSession($this->descriptor());
-            $this->fail('Expected missing metadata alongside session state to be rejected on initialize.');
-        } catch (RepositoryException $exception) {
-            $this->assertStringContainsString('metadata is missing', $exception->getMessage());
-        }
-
-        try {
-            $repository->saveSessionMetadata(new \PhpMqtt\Client\Persistence\SessionMetadata($this->descriptor()));
-            $this->fail('Expected missing metadata alongside session state to be rejected on save.');
-        } catch (RepositoryException $exception) {
-            $this->assertStringContainsString('metadata is missing', $exception->getMessage());
-        }
-
-        $this->assertFalse($connection->hExists($stateKey, 'meta'));
-        $this->assertTrue($connection->hExists($stateKey, 'out:1:1'));
-    }
-
-    public function testSameHashLengthTombstoneCorruptionIsRejectedBeforeAllocation(): void
-    {
-        $repository = $this->createRepository('same-hlen-tombstone-session');
-        $repository->createPendingPublish('events/one', 'payload', QualityOfService::AT_LEAST_ONCE, false);
-
-        $connection = $this->createRedisConnection();
-        $keys       = $this->sessionKeys($connection);
-        $stateKey   = $keys['state'] ?? null;
-        $this->assertIsString($stateKey);
-
-        $connection->hSet($stateKey, 'out:1:1', '');
-
-        try {
-            $repository->createPendingPublish('events/two', 'payload', QualityOfService::AT_LEAST_ONCE, false);
-            $this->fail('Expected an empty record tombstone with unchanged HLEN/counters to be rejected.');
-        } catch (RepositoryException $exception) {
-            $this->assertStringContainsString('counters are', $exception->getMessage());
-        }
-
-        $this->assertFalse($connection->hExists($stateKey, 'out:1:2'));
-        $this->assertSame('1', $connection->hGet($stateKey, '@pending_count'));
-    }
-
-    public function testLowerSequenceMirrorsAreRejectedAcrossCollections(): void
-    {
-        $repository = $this->createRepository('lower-sequence-mirrors-session');
-        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
-        $repository->createPendingPublish('events/one', 'payload', QualityOfService::AT_LEAST_ONCE, false);
-
-        $connection = $this->createRedisConnection();
-        $keys       = $this->sessionKeys($connection);
-        $stateKey   = $keys['state'] ?? null;
-        $this->assertIsString($stateKey);
-        $this->assertSame('2', $connection->hGet($stateKey, '@next_sequence'));
-
-        $connection->hSet($stateKey, '@next_sequence', '1');
-        $connection->hSet($stateKey, '@max_sequence', '1');
-
-        try {
-            $repository->createPendingPublish('events/two', 'payload', QualityOfService::AT_LEAST_ONCE, false);
-            $this->fail('Expected lowered sequence mirrors with live sequence indices to be rejected.');
-        } catch (RepositoryException $exception) {
-            $this->assertStringContainsString('counters are', $exception->getMessage());
-        }
-
-        $this->assertFalse($connection->hExists($stateKey, 'out:1:2'));
-
-        $connection->hSet($stateKey, '@next_sequence', '0');
-        $connection->hSet($stateKey, '@max_sequence', '0');
-
-        try {
-            $repository->upsertSubscription(new SubscriptionRecord('events/other/#', 1));
-            $this->fail('Expected subscription advancement with lowered sequence mirrors to be rejected.');
-        } catch (RepositoryException $exception) {
-            $this->assertStringContainsString('sequence index', $exception->getMessage());
-        }
-
-        $this->assertFalse($connection->hExists($stateKey, 'sub:1:events/other/#'));
-    }
-
     public function testFlushedScriptCacheFallsBackToEval(): void
     {
         $repository = $this->createRepository('script-cache-session');
@@ -1459,11 +1463,11 @@ class RedisRepositoryPersistenceTest extends TestCase
         try {
             $disconnected = new \Redis();
             $disconnected->close();
-            $repository   = new RedisRepository($disconnected, 'session', $this->keyPrefix);
+            $repository = new RedisRepository($disconnected, 'session', $this->keyPrefix);
             $this->assertInstanceOf(RedisRepository::class, $repository);
             $this->fail('Expected a disconnected Redis client to be rejected.');
         } catch (RepositoryException $exception) {
-            $this->assertStringContainsString('Redis repository storage error', $exception->getMessage());
+            $this->assertStringContainsString('not connected', $exception->getMessage());
         }
     }
 }

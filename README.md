@@ -302,11 +302,14 @@ Behaviour and operational notes:
 
 ### Redis
 
-`RedisRepository` stores the same durable records in one Redis hash per session beneath a
-configurable key prefix and a per-session namespace. Multiple independent sessions can share one
-Redis server and database by using different session namespaces or key prefixes. It accepts an
-injected connected `\Redis` client from the optional `ext-redis` extension; the repository does not
-create its own connection.
+`RedisRepository` stores the same durable records in simple per-collection Redis keys beneath a
+configurable key prefix and a per-session namespace: one key for session metadata, one small hash for
+packet-id/sequence counters, one hash each for pending outgoing, pending incoming and active
+subscriptions, and one set for live sequence numbers. All keys share a hash tag derived from the
+session namespace so optimistic transactions stay in one Redis Cluster slot. Multiple independent
+sessions can share one Redis server and database by using different session namespaces or key
+prefixes. It accepts an injected connected `\Redis` client from the optional `ext-redis` extension;
+the repository does not create its own connection.
 
 ```php
 use PhpMqtt\Client\ConnectionSettings;
@@ -348,42 +351,38 @@ Behaviour and operational notes:
   broker throws `RepositorySessionMismatchException` until `reset()` is called. Use one repository
   instance per client; do not enable a client-side Redis key prefix or serializer on the injected
   connection, because the repository already scopes all keys.
-- **Atomic writes and contention.** Single-record reads are atomic Redis commands and compound reads
-  use a single command returning one hash snapshot. Single-record transitions commit one `HMSET`
-  inside `WATCH`/`MULTI`/`EXEC`; `reset()` is one atomic `DEL`; packet identifier/sequence allocation
-  is one single-command Lua `HSET` (not guarded by `WATCH`). Redundant count/sequence mirrors are
-  updated in the same command, so corrupt counters are rejected before mutation. Obsolete tombstones
-  and old-generation fields are reclaimed best-effort with atomic conditional cleanup scripts after
-  their transition commits; a failed cleanup never leaves unreadable data because readers ignore
-  superseded generations and cleanup never deletes replaced live fields. Concurrent
-  writers that invalidate a watched key are retried up to `watchRetries` times with `retryDelayMs`
-  between attempts and then fail with `RepositoryLockedException`. Optimistic locking protects Redis
-  state transitions, not the protocol itself: run only one MQTT client per logical session at a time,
-  as with the SQLite repository.
+- **Atomic writes and contention.** Single-record reads are atomic Redis commands and collection
+  reads use one `HGETALL` snapshot. Single-record transitions commit one `HSET`/`HDEL` inside
+  `WATCH`/`MULTI`/`EXEC`; compound transitions queue their `HSET`/`HDEL`/`DEL` commands in one
+  transaction after validating every involved key type; `reset()` is one atomic `DEL`. Packet
+  identifier/sequence allocation uses one small Lua script that validates key types, both counters and
+  sequence uniqueness against the live sequence set, then writes the record, updated cursor/sequence
+  and sequence-set membership (not guarded by `WATCH`). Concurrent writers that invalidate a watched
+  key are retried up to `watchRetries` times with `retryDelayMs` between attempts and then fail with
+  `RepositoryLockedException`. Optimistic locking protects Redis state transitions, not the protocol
+  itself: run only one MQTT client per logical session at a time, as with the SQLite repository.
 - **Encoding and timestamps.** Records are stored as explicit JSON documents; binary payloads and
   MQTT 5 correlation data are base64 encoded and timestamps are UTC microseconds since the Unix
   epoch. No PHP `serialize()` format is used.
 - **Schema versioning.** Schema metadata is stored under `<keyPrefix>schema` with version `1`. Opening
   a newer schema version throws `RepositorySchemaMismatchException` without modifying data; an older
   version `0` is migrated forward. `reset()` clears the session namespace only and leaves schema
-  metadata untouched.
+  metadata untouched. This repository has not been released yet; schema version `1` describes the
+  final per-collection layout, and Redis data written by earlier development snapshots of the same
+  unmerged feature branch is not a supported upgrade path.
 - **Server durability.** Redis persistence (AOF/RDB) and backups are the application's responsibility,
   just like SQLite backups. The repository guarantees atomic transitions and recovery of the last
   committed state on the Redis server; it does not configure Redis persistence itself.
 - **Corruption handling.** Malformed JSON, invalid enum values, wrong Redis key types, missing or
-  invalid reserved counters/generations, duplicate sequence indices, impossible values (including
-  sequences above the supported integer range) or malformed/missing schema metadata (missing only
-  when session data exists for the exact prefix) throw `RepositoryException` (or a subclass) instead
-  of being silently skipped or coerced. Prefixes are matched literally and nested prefixes initialize
-  independently.
-- **Bounded validation on allocation.** Packet identifier/sequence allocation validates the reserved
-  counters, generations and mirrors in constant time and scans live records only when the mirrored
-  counts disagree with the stored fields or the state hash is small (at most 512 fields), keeping
-  large queues on the shared contract suite within its allocation budget. Out-of-band edits that
-  leave every count, mirror and live sequence index consistent (for example replacing a live record
-  document with a tombstone or lowering all sequence counters together) are detected when the
-  affected record or collection is read rather than on every allocation. Repository keys must not be
-  modified by anything other than this repository.
+  invalid counters, stale sequence counters, duplicate outgoing/PUBREC/subscription sequence numbers,
+  missing live sequence state, impossible values (including sequences above the supported integer
+  range) or malformed/missing schema metadata (missing only when session data exists for the exact
+  prefix) throw `RepositoryException` (or a subclass) instead of being silently skipped or coerced.
+  Prefixes are matched literally and nested prefixes initialize independently. Repository keys are
+  owned exclusively by the repository; out-of-band edits are detected when the affected record,
+  collection or live sequence state is read or used by a transition. Allocation does not scan all
+  records, so arbitrary out-of-band corruption that preserves every counter, sequence-set entry and
+  record shape is not guaranteed to be detected on the next allocation.
 
 ## MQTT 5 support
 
