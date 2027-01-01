@@ -325,7 +325,27 @@ class ClientRuntime
      */
     public function currentDateTimeImmutable(): DateTimeImmutable
     {
-        return \PhpMqtt\Client\Persistence\UtcTime::now($this->clock)->toDateTimeImmutable();
+        $timestamp    = $this->clock->now();
+        $seconds      = (int) floor($timestamp);
+        $microseconds = (int) round(($timestamp - $seconds) * 1_000_000);
+
+        if ($microseconds >= 1_000_000) {
+            ++$seconds;
+            $microseconds = 0;
+        }
+
+        $timezone = new DateTimeZone('UTC');
+        $dateTime = DateTimeImmutable::createFromFormat(
+            format: 'U.u',
+            datetime: sprintf('%d.%06d', $seconds, $microseconds),
+            timezone: $timezone
+        );
+
+        if ($dateTime === false) {
+            return (new DateTimeImmutable('@' . $seconds))->setTimezone($timezone);
+        }
+
+        return $dateTime->setTimezone($timezone);
     }
 
     /**

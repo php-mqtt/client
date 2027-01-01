@@ -44,7 +44,7 @@ final readonly class PendingPublish extends PendingOutgoing
             pubRecSequence: $pubRecSequence
         );
 
-        $this->expiresAt = UtcTime::normalize($expiresAt);
+        $this->expiresAt = $expiresAt === null ? null : UtcTime::normalize($expiresAt);
     }
 
     /**

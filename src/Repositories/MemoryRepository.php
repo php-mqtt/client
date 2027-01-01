@@ -271,8 +271,15 @@ class MemoryRepository implements Repository
      */
     public function getPendingOutgoingMessages(): array
     {
+        if ($this->pendingOutgoing === []) {
+            return [];
+        }
+
         $records = array_values($this->pendingOutgoing);
-        usort($records, static fn (PendingOutgoing $left, PendingOutgoing $right): int => $left->sequence <=> $right->sequence);
+
+        if (count($records) > 1) {
+            usort($records, static fn (PendingOutgoing $left, PendingOutgoing $right): int => $left->sequence <=> $right->sequence);
+        }
 
         return $records;
     }
@@ -282,6 +289,10 @@ class MemoryRepository implements Repository
      */
     public function getPendingOutgoingLastSentBefore(DateTimeImmutable $cutoff): array
     {
+        if ($this->pendingOutgoing === []) {
+            return [];
+        }
+
         $cutoffMicros = \PhpMqtt\Client\Persistence\UtcTime::fromDateTimeImmutable($cutoff)->toMicroseconds();
 
         return array_values(array_filter(
@@ -497,9 +508,16 @@ class MemoryRepository implements Repository
      */
     public function getSubscriptions(): array
     {
+        if ($this->subscriptions === []) {
+            return [];
+        }
+
         $records = array_values($this->subscriptions);
-        usort($records, fn (SubscriptionRecord $left, SubscriptionRecord $right): int => $this->subscriptionSequences[$left->topicFilter]
-            <=> $this->subscriptionSequences[$right->topicFilter]);
+
+        if (count($records) > 1) {
+            usort($records, fn (SubscriptionRecord $left, SubscriptionRecord $right): int => $this->subscriptionSequences[$left->topicFilter]
+                <=> $this->subscriptionSequences[$right->topicFilter]);
+        }
 
         return $records;
     }

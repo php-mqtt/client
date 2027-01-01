@@ -41,9 +41,11 @@ final readonly class UtcTime
      */
     public static function fromDateTimeImmutable(DateTimeImmutable $dateTime): self
     {
-        $utc = $dateTime->setTimezone(new DateTimeZone('UTC'));
+        $utc = $dateTime->getTimezone()->getName() === 'UTC'
+            ? $dateTime
+            : $dateTime->setTimezone(new DateTimeZone('UTC'));
 
-        return new self(((int) $utc->format('U')) * 1_000_000 + (int) $utc->format('u'));
+        return new self($utc->getTimestamp() * 1_000_000 + (int) $utc->format('u'));
     }
 
     /**
@@ -59,7 +61,7 @@ final readonly class UtcTime
      */
     public static function now(Clock $clock): self
     {
-        return self::fromUnixTimestamp($clock->now());
+        return new self((int) round($clock->now() * 1_000_000));
     }
 
     /**
@@ -75,17 +77,19 @@ final readonly class UtcTime
             $seconds -= 1;
         }
 
+        $utc = new DateTimeZone('UTC');
+
         $dateTime = DateTimeImmutable::createFromFormat(
             format: 'U.u',
             datetime: sprintf('%d.%06d', $seconds, $micros),
-            timezone: new DateTimeZone('UTC')
+            timezone: $utc
         );
 
         if ($dateTime === false) {
-            return (new DateTimeImmutable('@' . $seconds))->setTimezone(new DateTimeZone('UTC'));
+            return (new DateTimeImmutable('@' . $seconds))->setTimezone($utc);
         }
 
-        return $dateTime->setTimezone(new DateTimeZone('UTC'));
+        return $dateTime->setTimezone($utc);
     }
 
     /**
@@ -145,7 +149,11 @@ final readonly class UtcTime
             return null;
         }
 
-        return self::fromDateTimeImmutable($dateTime)->toDateTimeImmutable();
+        if ($dateTime->getTimezone()->getName() === 'UTC') {
+            return $dateTime;
+        }
+
+        return $dateTime->setTimezone(new DateTimeZone('UTC'));
     }
 
     /**
@@ -157,6 +165,10 @@ final readonly class UtcTime
             return null;
         }
 
-        return self::fromDateTimeImmutable(DateTimeImmutable::createFromInterface($dateTime))->toDateTimeImmutable();
+        return self::normalize(
+            $dateTime instanceof DateTimeImmutable
+                ? $dateTime
+                : DateTimeImmutable::createFromInterface($dateTime)
+        );
     }
 }

@@ -27,8 +27,8 @@ final readonly class SessionMetadata
         ?DateTimeImmutable $lastConnectedAt = null,
     )
     {
-        $this->sessionExpiresAt = UtcTime::normalize($sessionExpiresAt);
-        $this->lastConnectedAt  = UtcTime::normalize($lastConnectedAt);
+        $this->sessionExpiresAt = $sessionExpiresAt === null ? null : UtcTime::normalize($sessionExpiresAt);
+        $this->lastConnectedAt  = $lastConnectedAt === null ? null : UtcTime::normalize($lastConnectedAt);
     }
 
     /**

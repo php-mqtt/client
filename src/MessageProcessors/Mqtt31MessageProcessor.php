@@ -35,7 +35,13 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
     /**
      * {@inheritDoc}
      */
-    public function tryFindMessageInBuffer(string $buffer, int $bufferLength, ?string &$message = null, int &$requiredBytes = -1): bool
+    public function tryFindMessageInBuffer(
+        string $buffer,
+        int $bufferLength,
+        ?string &$message = null,
+        int &$requiredBytes = -1,
+        int $offset = 0,
+    ): bool
     {
         // If we received no input, we can return immediately without doing work.
         if ($bufferLength === 0) {
@@ -49,22 +55,22 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         }
 
         // Read the remaining length starting at the second byte of the message.
-        $byteIndex       = 1;
+        $byteIndex       = $offset + 1;
         $remainingLength = 0;
-        if (!$this->decodeRemainingLength($buffer, $bufferLength, $byteIndex, $remainingLength)) {
+        if (!$this->decodeRemainingLength($buffer, $offset + $bufferLength, $byteIndex, $remainingLength)) {
             return false;
         }
 
         // At this point, we can now tell whether the remaining length amount of bytes are available
         // or not. If not, we return the amount of bytes required for the message to be complete.
-        $requiredBufferLength = $byteIndex + $remainingLength;
+        $requiredBufferLength = ($byteIndex - $offset) + $remainingLength;
         if ($requiredBufferLength > $bufferLength) {
             $requiredBytes = $requiredBufferLength;
             return false;
         }
 
         // Now that we have a full message in the buffer, we can set the output and return.
-        $message = substr(string: $buffer, offset: 0, length: $requiredBufferLength);
+        $message = substr(string: $buffer, offset: $offset, length: $requiredBufferLength);
         return true;
     }
 
@@ -560,7 +566,6 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         int &$remainingLength
     ): bool
     {
-        $byteIndex       = 1;
         $remainingLength = 0;
         $multiplier      = 1;
         $bytesRead       = 0;

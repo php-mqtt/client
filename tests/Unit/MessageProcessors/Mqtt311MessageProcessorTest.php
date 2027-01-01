@@ -75,6 +75,40 @@ class Mqtt311MessageProcessorTest extends TestCase
         }
     }
 
+    public function test_tryFindMessageInBuffer_reads_from_consumed_offset_without_copying_prefix(): void
+    {
+        $prefix  = hex2bin('deadbeef');
+        $message = hex2bin('20020000');
+
+        $found         = null;
+        $requiredBytes = -1;
+        $result        = $this->messageProcessor->tryFindMessageInBuffer(
+            $prefix . $message . hex2bin('44'),
+            strlen($message) + 1,
+            $found,
+            $requiredBytes,
+            strlen($prefix)
+        );
+
+        $this->assertTrue($result);
+        $this->assertSame($message, $found);
+        $this->assertSame(-1, $requiredBytes);
+
+        $found         = null;
+        $requiredBytes = -1;
+        $result        = $this->messageProcessor->tryFindMessageInBuffer(
+            $prefix . hex2bin('2002'),
+            2,
+            $found,
+            $requiredBytes,
+            strlen($prefix)
+        );
+
+        $this->assertFalse($result);
+        $this->assertNull($found);
+        $this->assertSame(4, $requiredBytes);
+    }
+
     /**
      * Message format:
      *

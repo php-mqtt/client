@@ -27,8 +27,18 @@ interface MessageProcessor
      * If no message could be parsed, the result is false and the required bytes parameter indicates
      * how many bytes are missing for the message to be complete. If this parameter is set to -1,
      * it means we have no (or not yet) knowledge about the required bytes.
+     *
+     * The optional offset allows reading from a consumed prefix of the buffer without copying
+     * the remaining bytes first. In that case {@see $bufferLength} is the number of unread bytes
+     * starting at {@see $offset}.
      */
-    public function tryFindMessageInBuffer(string $buffer, int $bufferLength, ?string &$message = null, int &$requiredBytes = -1): bool;
+    public function tryFindMessageInBuffer(
+        string $buffer,
+        int $bufferLength,
+        ?string &$message = null,
+        int &$requiredBytes = -1,
+        int $offset = 0,
+    ): bool;
 
     /**
      * Parses and validates the given message based on its message type and contents.

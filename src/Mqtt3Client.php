@@ -980,14 +980,17 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
      */
     private function processMessageBuffer(): void
     {
+        $receiveBuffer = $this->runtime->getReceiveBuffer();
+
         while (true) {
             $data          = '';
             $requiredBytes = -1;
             $hasMessage    = $this->messageProcessor->tryFindMessageInBuffer(
-                buffer: $this->runtime->getReceiveBuffer()->contents(),
-                bufferLength: $this->runtime->getReceiveBuffer()->length(),
+                buffer: $receiveBuffer->raw(),
+                bufferLength: $receiveBuffer->length(),
                 message: $data,
-                requiredBytes: $requiredBytes
+                requiredBytes: $requiredBytes,
+                offset: $receiveBuffer->offset()
             );
 
             // When there is no full message in the buffer, we stop processing for now and go on
@@ -997,7 +1000,7 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
             }
 
             // If we found a message, the buffer needs to be reduced by the message length.
-            $this->runtime->getReceiveBuffer()->consume(strlen($data));
+            $receiveBuffer->consume(strlen($data));
 
             // We then pass the message over to the message processor to parse and validate it.
             $message = $this->messageProcessor->parseAndValidateMessage($data);

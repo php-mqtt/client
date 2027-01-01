@@ -28,7 +28,7 @@ abstract readonly class PendingOutgoing
         public ?int $pubRecSequence = null,
     )
     {
-        $this->lastSentAt = UtcTime::normalize($lastSentAt);
+        $this->lastSentAt = $lastSentAt === null ? null : UtcTime::normalize($lastSentAt);
     }
 
     /**
