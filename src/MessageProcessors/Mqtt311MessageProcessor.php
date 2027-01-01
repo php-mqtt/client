@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace PhpMqtt\Client\MessageProcessors;
 
 use PhpMqtt\Client\Exceptions\InvalidMessageException;
-use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Message;
 use PhpMqtt\Client\MessageType;
+use PhpMqtt\Client\Mqtt3ProtocolVersion;
 
 /**
  * This message processor implements the MQTT protocol version 3.1.1.
@@ -51,15 +51,9 @@ class Mqtt311MessageProcessor extends Mqtt31MessageProcessor
     /**
      * {@inheritDoc}
      */
-    public function parseAndValidateMessage(string $message): ?Message
+    protected function getConnectProtocolVersion(): Mqtt3ProtocolVersion
     {
-        $result = parent::parseAndValidateMessage($message);
-
-        if ($this->isPublishMessageWithNullCharacter($result)) {
-            throw new ProtocolViolationException('The broker sent us a message with the forbidden unicode character U+0000.');
-        }
-
-        return $result;
+        return Mqtt3ProtocolVersion::MQTT_3_1_1;
     }
 
     /**
@@ -85,17 +79,6 @@ class Mqtt311MessageProcessor extends Mqtt31MessageProcessor
         return (new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
             ->setMessageId($messageId)
             ->setAcknowledgedQualityOfServices($acknowledgements);
-    }
-
-    /**
-     * Determines if the given message is a PUBLISH message and contains the unicode null character U+0000.
-     */
-    private function isPublishMessageWithNullCharacter(?Message $message): bool
-    {
-        return $message !== null
-            && $message->getType() === MessageType::PUBLISH
-            && $message->getContent() !== null
-            && preg_match(pattern: '/\x{0000}/u', subject: $message->getContent());
     }
 
     /**

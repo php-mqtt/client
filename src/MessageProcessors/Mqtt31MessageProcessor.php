@@ -12,6 +12,9 @@ use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Message;
 use PhpMqtt\Client\MessageType;
+use PhpMqtt\Client\Mqtt3ProtocolVersion;
+use PhpMqtt\Client\Protocol\Mqtt3\ConnectValidator;
+use PhpMqtt\Client\Protocol\Mqtt3\Wire;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -90,6 +93,13 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     public function buildConnectMessage(ConnectionSettings $connectionSettings, bool $useCleanSession = false): string
     {
+        ConnectValidator::validate(
+            $this->clientId,
+            $connectionSettings,
+            $this->getConnectProtocolVersion(),
+            $useCleanSession
+        );
+
         // The protocol name and version.
         $buffer = $this->getEncodedProtocolNameAndVersion();
 
@@ -129,6 +139,14 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
     protected function getEncodedProtocolNameAndVersion(): string
     {
         return $this->buildLengthPrefixedString('MQIsdp') . chr(0x03); // protocol version (3)
+    }
+
+    /**
+     * Returns the MQTT 3 protocol version used by this processor.
+     */
+    protected function getConnectProtocolVersion(): Mqtt3ProtocolVersion
+    {
+        return Mqtt3ProtocolVersion::MQTT_3_1;
     }
 
     /**
@@ -290,6 +308,8 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         $buffer = $this->encodeMessageId($messageId);
 
         foreach ($subscriptions as $subscription) {
+            Wire::assertTopicFilter($subscription->topicFilter, 'topic filter');
+
             // Encode the topic as length prefixed string.
             $buffer .= $this->buildLengthPrefixedString($subscription->topicFilter);
 
@@ -313,6 +333,8 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         $buffer = $this->encodeMessageId($messageId);
 
         foreach ($topics as $topic) {
+            Wire::assertTopicFilter($topic, 'topic filter');
+
             // Encode the topic as length prefixed string.
             $buffer .= $this->buildLengthPrefixedString($topic);
         }
@@ -337,6 +359,8 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         bool $isDuplicate = false,
     ): string
     {
+        Wire::assertTopicName($topic);
+
         // Encode the topic as length prefixed string.
         $buffer = $this->buildLengthPrefixedString($topic);
 
@@ -536,9 +560,24 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     protected function parseAndValidatePublishMessage(string $data, int $qualityOfServiceLevel, bool $retained): ?Message
     {
+        if (strlen($data) < 2) {
+            throw new ProtocolViolationException('The PUBLISH packet is truncated.');
+        }
+
         $topicLength = (ord($data[0]) << 8) + ord($data[1]);
-        $topic       = substr(string: $data, offset: 2, length: $topicLength);
-        $content     = substr($data, ($topicLength + 2));
+
+        if ($topicLength + 2 > strlen($data)) {
+            throw new ProtocolViolationException('The PUBLISH topic exceeds the packet length.');
+        }
+
+        $topic   = substr(string: $data, offset: 2, length: $topicLength);
+        $content = substr($data, ($topicLength + 2));
+
+        try {
+            Wire::assertTopicName($topic, 'PUBLISH topic name');
+        } catch (\InvalidArgumentException $e) {
+            throw new ProtocolViolationException(rtrim($e->getMessage(), '.'));
+        }
 
         $message = new Message(MessageType::PUBLISH, $qualityOfServiceLevel, $retained);
 

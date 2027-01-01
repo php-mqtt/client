@@ -153,7 +153,7 @@ class Mqtt31MessageProcessorTest extends TestCase
      */
     public function buildSubscribeMessage_testDataProvider(): array
     {
-        $longTopic = random_bytes(130);
+        $longTopic = str_repeat('a', 130);
 
         return [
             // Simple QoS 0 subscription
@@ -193,7 +193,7 @@ class Mqtt31MessageProcessorTest extends TestCase
      */
     public function buildUnsubscribeMessage_testDataProvider(): array
     {
-        $longTopic = random_bytes(130);
+        $longTopic = str_repeat('a', 130);
 
         return [
             // Simple unsubscribe without duplicate
