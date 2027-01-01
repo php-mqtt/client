@@ -12,6 +12,8 @@ use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Exceptions\UnsupportedFeatureException;
 use PhpMqtt\Client\MessageType;
+use PhpMqtt\Client\Persistence\OutgoingKind;
+use PhpMqtt\Client\Persistence\OutgoingState;
 use PhpMqtt\Client\Persistence\PendingSubscribe;
 use PhpMqtt\Client\Persistence\PendingUnsubscribe;
 use PhpMqtt\Client\Persistence\SubscriptionRecord;

@@ -8,8 +8,10 @@ use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
+use PhpMqtt\Client\MessageContext;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\SubscribeOptions;
@@ -590,6 +592,156 @@ class Mqtt5RegressionTest extends TestCase
         $this->assertFalse($client->isConnected());
     }
 
+    /**
+     * @return array<string, array{0: array<string, mixed>}>
+     */
+    public function problemInformationPropertyProvider(): array
+    {
+        return [
+            'reason string' => [['reasonString' => 'not allowed']],
+            'user property' => [['userProperty' => [['trace', 'not-allowed']]]],
+        ];
+    }
+
+    /**
+     * @dataProvider problemInformationPropertyProvider
+     *
+     * @param array<string, mixed> $properties
+     */
+    public function testRequestProblemInformationZeroRejectsProblemPropertiesOnSubAck(array $properties): void
+    {
+        $peer                   = new ScriptedPeer();
+        $peer->autoAckSubscribe = false;
+        $client                 = $this->createClient($peer);
+        $client->connect((new ConnectionSettings())->setMqtt5Options(
+            new Mqtt5ConnectionOptions(cleanStart: true, requestProblemInformation: false)
+        ));
+
+        $handle = $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions('events/#')));
+        $this->assertNotNull($handle);
+
+        $peer->sendSubAck($handle->packetIdentifier, [ReasonCode::SUCCESS->value], $properties);
+
+        try {
+            $client->loopOnce(0.0);
+            $this->fail('Expected a Request Problem Information violation.');
+        } catch (ProtocolViolationException) {
+            // Expected.
+        }
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::PROTOCOL_ERROR->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertFalse($handle->isSettled());
+        $this->assertFalse($client->isConnected());
+    }
+
+    /**
+     * @dataProvider problemInformationPropertyProvider
+     *
+     * @param array<string, mixed> $properties
+     */
+    public function testRequestProblemInformationZeroRejectsProblemPropertiesOnUnsubAck(array $properties): void
+    {
+        $peer                     = new ScriptedPeer();
+        $peer->autoAckUnsubscribe = false;
+        $repository               = new MemoryRepository();
+        $repository->upsertSubscription((new Subscription('events/#', 0))->toRecord());
+        $client = $this->createClient($peer, $repository);
+        $client->connect((new ConnectionSettings())->setMqtt5Options(
+            new Mqtt5ConnectionOptions(cleanStart: true, requestProblemInformation: false)
+        ));
+
+        $handle = $client->unsubscribeWithOptions(new UnsubscribeOptions(['events/#']));
+        $this->assertNotNull($handle);
+
+        $peer->sendUnsubAck($handle->packetIdentifier, [ReasonCode::SUCCESS->value], $properties);
+
+        try {
+            $client->loopOnce(0.0);
+            $this->fail('Expected a Request Problem Information violation.');
+        } catch (ProtocolViolationException) {
+            // Expected.
+        }
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::PROTOCOL_ERROR->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertFalse($handle->isSettled());
+        $this->assertFalse($client->isConnected());
+    }
+
+    public function testUtf8BomIsPreservedInTopicsFiltersAndUserProperties(): void
+    {
+        $bom        = "\xEF\xBB\xBF";
+        $peer       = new ScriptedPeer();
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository);
+
+        $client->connect((new ConnectionSettings())->setMqtt5Options(
+            new Mqtt5ConnectionOptions(cleanStart: true)
+        ));
+
+        $deliveries = [];
+
+        $client->registerMessageReceivedEventHandler(static function (
+            Mqtt5Client $mqtt,
+            string $topic,
+            string $message,
+            int $qualityOfService,
+            bool $retained,
+            MessageContext $context
+        ) use (&$deliveries): void {
+            $deliveries[] = [
+                $topic,
+                $message,
+                array_map(
+                    static fn (UserProperty $property): array => [$property->name, $property->value],
+                    $context->message->properties->userProperties
+                ),
+            ];
+        });
+
+        $filter = $bom . 'events/' . $bom . 'room/#';
+        $handle = $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions(
+            topicFilter: $filter,
+            userProperties: [new UserProperty($bom . 'name', $bom . 'value')]
+        )));
+
+        $this->assertNotNull($handle);
+        $client->loopOnce(0.0);
+
+        $subscribe = $peer->receivedPacketsOfType(Mqtt5Wire::SUBSCRIBE)[0];
+
+        $this->assertSame($filter, $subscribe->decoded['subscriptions'][0]['filter']);
+        $this->assertSame([[$bom . 'name', $bom . 'value']], $subscribe->decoded['properties']['userProperty']);
+        $this->assertStringContainsString($bom, $subscribe->raw);
+
+        $topic = $bom . 'events/' . $bom . 'room/temperature';
+
+        $client->publishWithOptions(
+            topic: $topic,
+            message: 'outbound',
+            qualityOfService: 0,
+            options: new PublishOptions(userProperties: [new UserProperty($bom . 'pname', $bom . 'pvalue')])
+        );
+
+        $publish = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH)[0];
+
+        $this->assertSame($topic, $publish->decoded['topic']);
+        $this->assertSame([[$bom . 'pname', $bom . 'pvalue']], $publish->decoded['properties']['userProperty']);
+        $this->assertStringContainsString($bom, $publish->raw);
+
+        $peer->sendPublish($topic, 'inbound', qos: 0, properties: [
+            'userProperty' => [[$bom . 'sname', $bom . 'svalue']],
+        ]);
+        $client->loopOnce(0.0);
+
+        $this->assertSame([
+            [$topic, 'inbound', [[$bom . 'sname', $bom . 'svalue']]],
+        ], $deliveries);
+    }
+
     public function testInboundPublishIsAcceptedEvenWhenServerMaximumQosIsLower(): void
     {
         $peer = new ScriptedPeer();
@@ -666,9 +818,15 @@ class Mqtt5RegressionTest extends TestCase
         $peer->connackSessionPresent = true;
         $client = $this->createClient($peer);
 
-        $this->expectException(ProtocolViolationException::class);
+        try {
+            $client->connect($this->settings(cleanStart: false));
+            $this->fail('Expected a protocol violation exception.');
+        } catch (ProtocolViolationException) {
+            // Expected.
+        }
 
-        $client->connect($this->settings(cleanStart: false));
+        $this->assertFalse($client->isConnected());
+        $this->assertFalse($peer->isConnectionOpen());
     }
 
     public function testPayloadFormatIndicatorRejectsInvalidUtf8Payload(): void

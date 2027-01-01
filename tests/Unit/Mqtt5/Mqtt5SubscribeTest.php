@@ -941,6 +941,33 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertCount(2, $peer->receivedPacketsOfType(Mqtt5Wire::PUBACK));
     }
 
+    public function testOutboundPublishDoesNotContainSubscriptionIdentifier(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $client->connect();
+
+        $handle = $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions(
+            topicFilter: 'events/#',
+            qualityOfService: 1,
+            subscriptionIdentifier: 42
+        )));
+
+        $this->assertNotNull($handle);
+        $client->loopOnce(0.0);
+        $this->assertTrue($handle->isSettled());
+
+        $client->publishWithOptions('events/outbound', 'payload', 0);
+
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+
+        $this->assertCount(1, $publishes);
+        $this->assertSame('events/outbound', $publishes[0]->decoded['topic']);
+        $this->assertSame([], $publishes[0]->decoded['properties']);
+        $this->assertArrayNotHasKey('subscriptionIdentifier', $publishes[0]->decoded['properties']);
+    }
+
     private function createClient(
         ScriptedPeer $peer,
         ?MemoryRepository $repository = null,

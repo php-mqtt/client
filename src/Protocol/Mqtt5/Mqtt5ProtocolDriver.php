@@ -117,22 +117,32 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $method = $options->authenticationMethod;
 
-        $initialData = $this->context->authenticationHandler !== null
-            ? $this->negotiator->invokeAuthenticationHandler(
-                method: $method,
-                serverData: null,
-                reasonCode: ReasonCode::REAUTHENTICATE,
-                reauthentication: true,
-                round: 0,
-                reasonString: null,
-                userProperties: []
-            )
-            : $options->authenticationData;
+        try {
+            $initialData = $this->context->authenticationHandler !== null
+                ? $this->negotiator->invokeAuthenticationHandler(
+                    method: $method,
+                    serverData: null,
+                    reasonCode: ReasonCode::REAUTHENTICATE,
+                    reauthentication: true,
+                    round: 0,
+                    reasonString: null,
+                    userProperties: []
+                )
+                : $options->authenticationData;
 
-        $encoded = $this->gateway->encodeOutboundPacket(
-            session: $session,
-            packet: new AuthPacket(ReasonCode::REAUTHENTICATE, $method, $initialData)
-        );
+            $encoded = $this->gateway->encodeOutboundPacket(
+                session: $session,
+                packet: new AuthPacket(ReasonCode::REAUTHENTICATE, $method, $initialData)
+            );
+        } catch (ProtocolViolationException $e) {
+            $this->sendReauthenticationFailureDisconnect($session, $runtime, ReasonCode::PROTOCOL_ERROR);
+
+            throw $e;
+        } catch (EnhancedAuthenticationException $e) {
+            $this->sendReauthenticationFailureDisconnect($session, $runtime, ReasonCode::NOT_AUTHORIZED);
+
+            throw $e;
+        }
 
         $runtime->writeToSocket($encoded);
 
@@ -149,56 +159,19 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             );
 
             if ($packet instanceof AuthPacket) {
-                if ($options->requestProblemInformation === false
-                    && ($packet->reasonString !== null || $packet->userProperties !== [])
-                ) {
-                    $this->gateway->failWithDisconnect(
-                        session: $session,
-                        runtime: $runtime,
-                        reasonCode: ReasonCode::PROTOCOL_ERROR,
-                        message: 'The broker sent Reason String or User Properties on AUTH although Request Problem Information was zero.'
-                    );
+                try {
+                    if ($this->handleReauthenticationAuthPacket($session, $runtime, $packet, $options, $method, $rounds)) {
+                        return;
+                    }
+                } catch (ProtocolViolationException $e) {
+                    $this->sendReauthenticationFailureDisconnect($session, $runtime, ReasonCode::PROTOCOL_ERROR);
+
+                    throw $e;
+                } catch (EnhancedAuthenticationException $e) {
+                    $this->sendReauthenticationFailureDisconnect($session, $runtime, ReasonCode::NOT_AUTHORIZED);
+
+                    throw $e;
                 }
-
-                if ($packet->authenticationMethod !== $method) {
-                    throw new ProtocolViolationException(
-                        'The AUTH authentication method is missing or does not match the method used for the connection'
-                    );
-                }
-
-                if ($packet->reasonCode === ReasonCode::SUCCESS) {
-                    return;
-                }
-
-                if ($packet->reasonCode !== ReasonCode::CONTINUE_AUTHENTICATION) {
-                    throw new ProtocolViolationException(sprintf(
-                        'The AUTH reason code [%s] is not valid from the broker during re-authentication',
-                        $packet->reasonCode->name
-                    ));
-                }
-
-                $rounds++;
-
-                if ($rounds > ConnectionHandshake::MAX_AUTH_ROUNDS) {
-                    throw new EnhancedAuthenticationException(sprintf(
-                        'The broker exceeded the maximum of %d enhanced authentication rounds during re-authentication.',
-                        ConnectionHandshake::MAX_AUTH_ROUNDS
-                    ));
-                }
-
-                $responseData = $this->negotiator->invokeAuthenticationHandler(
-                    method: $method,
-                    serverData: $packet->authenticationData,
-                    reasonCode: $packet->reasonCode,
-                    reauthentication: true,
-                    round: $rounds,
-                    reasonString: $packet->reasonString,
-                    userProperties: $packet->userProperties
-                );
-
-                $response = new AuthPacket(ReasonCode::CONTINUE_AUTHENTICATION, $method, $responseData);
-
-                $runtime->writeToSocket($this->gateway->encodeOutboundPacket($session, $response));
 
                 continue;
             }
@@ -219,8 +192,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             if ($packet instanceof ConnAckPacket) {
-                throw new ProtocolViolationException(
-                    'The broker must not send a CONNACK packet during re-authentication'
+                $this->gateway->failWithDisconnect(
+                    session: $session,
+                    runtime: $runtime,
+                    reasonCode: ReasonCode::PROTOCOL_ERROR,
+                    message: 'The broker must not send a CONNACK packet during re-authentication'
                 );
             }
 
@@ -229,6 +205,91 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             if (!$runtime->isConnected()) {
                 throw new EnhancedAuthenticationException('The connection was closed while re-authenticating.');
             }
+        }
+    }
+
+    /**
+     * Processes one broker AUTH packet during a re-authentication exchange.
+     *
+     * Returns true when the broker confirmed successful re-authentication and false
+     * when a continuation AUTH response was sent.
+     *
+     * @throws ProtocolViolationException
+     * @throws EnhancedAuthenticationException
+     */
+    private function handleReauthenticationAuthPacket(
+        Mqtt5Session $session,
+        ClientRuntime $runtime,
+        AuthPacket $packet,
+        Mqtt5ConnectionOptions $options,
+        string $method,
+        int &$rounds,
+    ): bool
+    {
+        if ($options->requestProblemInformation === false
+            && ($packet->reasonString !== null || $packet->userProperties !== [])
+        ) {
+            throw new ProtocolViolationException(
+                'The broker sent Reason String or User Properties on AUTH although Request Problem Information was zero.'
+            );
+        }
+
+        if ($packet->authenticationMethod !== $method) {
+            throw new ProtocolViolationException(
+                'The AUTH authentication method is missing or does not match the method used for the connection'
+            );
+        }
+
+        if ($packet->reasonCode === ReasonCode::SUCCESS) {
+            return true;
+        }
+
+        if ($packet->reasonCode !== ReasonCode::CONTINUE_AUTHENTICATION) {
+            throw new ProtocolViolationException(sprintf(
+                'The AUTH reason code [%s] is not valid from the broker during re-authentication',
+                $packet->reasonCode->name
+            ));
+        }
+
+        $rounds++;
+
+        if ($rounds > ConnectionHandshake::MAX_AUTH_ROUNDS) {
+            throw new EnhancedAuthenticationException(sprintf(
+                'The broker exceeded the maximum of %d enhanced authentication rounds during re-authentication.',
+                ConnectionHandshake::MAX_AUTH_ROUNDS
+            ));
+        }
+
+        $responseData = $this->negotiator->invokeAuthenticationHandler(
+            method: $method,
+            serverData: $packet->authenticationData,
+            reasonCode: $packet->reasonCode,
+            reauthentication: true,
+            round: $rounds,
+            reasonString: $packet->reasonString,
+            userProperties: $packet->userProperties
+        );
+
+        $response = new AuthPacket(ReasonCode::CONTINUE_AUTHENTICATION, $method, $responseData);
+
+        $runtime->writeToSocket($this->gateway->encodeOutboundPacket($session, $response));
+
+        return false;
+    }
+
+    /**
+     * Sends a best-effort DISCONNECT before the client closes a failed re-authentication.
+     */
+    private function sendReauthenticationFailureDisconnect(
+        Mqtt5Session $session,
+        ClientRuntime $runtime,
+        ReasonCode $reasonCode,
+    ): void
+    {
+        try {
+            $runtime->writeToSocket($this->gateway->encodeOutboundPacket($session, new DisconnectPacket($reasonCode)));
+        } catch (\Throwable) {
+            // The connection may already be unusable; the re-authentication failure still closes it.
         }
     }
 

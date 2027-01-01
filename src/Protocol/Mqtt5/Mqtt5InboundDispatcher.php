@@ -192,6 +192,8 @@ final class Mqtt5InboundDispatcher
                 $expiresAt = UtcTime::fromDateTimeImmutable($now)->plusSeconds($expiry)->toDateTimeImmutable();
             }
 
+            $encoded = $this->gateway->encodeOutboundPacket($session, new PubRecPacket((int) $packet->packetId, ReasonCode::SUCCESS));
+
             $this->context->getRepository()->insertPendingIncoming(new PendingIncomingPublish(
                 messageId: (int) $packet->packetId,
                 message: $message,
@@ -200,16 +202,20 @@ final class Mqtt5InboundDispatcher
                 receivedAt: $now
             ));
 
-            $encoded = $this->gateway->encodeOutboundPacket($session, new PubRecPacket((int) $packet->packetId, ReasonCode::SUCCESS));
             $runtime->writeToSocket($encoded);
 
             return;
         }
 
-        $this->deliverIncomingMessage($runtime, $message, null, $session);
+        $encoded = null;
 
         if ($packet->qualityOfService === QualityOfService::AT_LEAST_ONCE) {
             $encoded = $this->gateway->encodeOutboundPacket($session, new PubAckPacket((int) $packet->packetId, ReasonCode::SUCCESS));
+        }
+
+        $this->deliverIncomingMessage($runtime, $message, null, $session);
+
+        if ($encoded !== null) {
             $runtime->writeToSocket($encoded);
         }
     }
@@ -360,7 +366,11 @@ final class Mqtt5InboundDispatcher
     {
         $repository = $this->context->getRepository();
         $pending    = $repository->getPendingIncoming($packet->packetId);
-        $reasonCode = ReasonCode::PACKET_IDENTIFIER_NOT_FOUND;
+        $reasonCode = $pending instanceof PendingIncomingPublish
+            ? ReasonCode::SUCCESS
+            : ReasonCode::PACKET_IDENTIFIER_NOT_FOUND;
+
+        $encoded = $this->gateway->encodeOutboundPacket($session, new PubCompPacket($packet->packetId, $reasonCode));
 
         if ($pending instanceof PendingIncomingPublish) {
             if (!$pending->isExpiredAt($runtime->currentDateTimeImmutable())) {
@@ -368,10 +378,8 @@ final class Mqtt5InboundDispatcher
             }
 
             $repository->removePendingIncoming($packet->packetId);
-            $reasonCode = ReasonCode::SUCCESS;
         }
 
-        $encoded = $this->gateway->encodeOutboundPacket($session, new PubCompPacket($packet->packetId, $reasonCode));
         $runtime->writeToSocket($encoded);
     }
 
