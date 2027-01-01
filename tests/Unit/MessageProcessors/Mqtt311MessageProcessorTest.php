@@ -176,6 +176,20 @@ class Mqtt311MessageProcessorTest extends TestCase
             $requiredBytes,
             strlen($prefix)
         ));
+        $this->assertNull($found);
+        $this->assertSame(-1, $requiredBytes);
+
+        $found         = null;
+        $requiredBytes = -1;
+        $this->assertFalse($this->messageProcessor->tryFindMessageInBufferAtOffset(
+            $prefix . "\x20\x02\x00\x00",
+            -1,
+            $found,
+            $requiredBytes,
+            strlen($prefix)
+        ));
+        $this->assertNull($found);
+        $this->assertSame(-1, $requiredBytes);
 
         try {
             $this->messageProcessor->tryFindMessageInBufferAtOffset(

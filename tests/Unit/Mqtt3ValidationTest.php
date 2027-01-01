@@ -851,6 +851,37 @@ class Mqtt3ValidationTest extends TestCase
         );
     }
 
+    public function testClientHonorsLegacyMessageProcessorOverrideForAllBufferedMessages(): void
+    {
+        $client = $this->createClient(Mqtt3ProtocolVersion::MQTT_3_1_1);
+        $client->prepareConnack();
+        $client->connect();
+
+        $processor = new class('test-client', new Logger('test.local', 1883, 'test-client')) extends Mqtt311MessageProcessor {
+            public int $scannerCalls = 0;
+
+            public function tryFindMessageInBuffer(string $buffer, int $bufferLength, ?string &$message = null, int &$requiredBytes = -1): bool
+            {
+                $this->scannerCalls++;
+
+                return parent::tryFindMessageInBuffer($buffer, $bufferLength, $message, $requiredBytes);
+            }
+        };
+
+        $messageProcessor = new \ReflectionProperty(Mqtt3Client::class, 'messageProcessor');
+        $messageProcessor->setAccessible(true);
+        $messageProcessor->setValue($client, $processor);
+
+        $client->testTransport->reads = [
+            $this->publishPacket('events/a', 'one') . $this->publishPacket('events/b', 'two'),
+        ];
+
+        $client->loopOnce(0.0);
+
+        $this->assertGreaterThanOrEqual(2, $processor->scannerCalls);
+        $this->assertTrue($client->isConnected());
+    }
+
     /**
      * @dataProvider protocolProvider
      */

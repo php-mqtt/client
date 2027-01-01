@@ -991,26 +991,38 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
     private function processMessageBuffer(): void
     {
         $receiveBuffer = $this->runtime->getReceiveBuffer();
+        $legacyScanner = $this->usesLegacyMessageBufferScanner();
 
         while (true) {
             $data          = '';
             $requiredBytes = -1;
             $offset        = $receiveBuffer->offset();
 
-            $hasMessage = $offset === 0
-                ? $this->messageProcessor->tryFindMessageInBuffer(
+            if ($legacyScanner) {
+                // Custom subclasses overriding the original four-argument scanner keep receiving
+                // a message-aligned buffer for every buffered message.
+                $hasMessage = $this->messageProcessor->tryFindMessageInBuffer(
+                    $receiveBuffer->contents(),
+                    $receiveBuffer->length(),
+                    $data,
+                    $requiredBytes
+                );
+            } elseif ($offset === 0) {
+                $hasMessage = $this->messageProcessor->tryFindMessageInBuffer(
                     $receiveBuffer->raw(),
                     $receiveBuffer->length(),
                     $data,
                     $requiredBytes
-                )
-                : $this->messageProcessor->tryFindMessageInBufferAtOffset(
+                );
+            } else {
+                $hasMessage = $this->messageProcessor->tryFindMessageInBufferAtOffset(
                     $receiveBuffer->raw(),
                     $receiveBuffer->length(),
                     $data,
                     $requiredBytes,
                     $offset
                 );
+            }
 
             // When there is no full message in the buffer, we stop processing for now and go on
             // with the next iteration.
@@ -1029,6 +1041,24 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
                 $this->handleMessage($message);
             }
         }
+    }
+
+    /**
+     * Determines whether the configured message processor overrides the legacy buffer scanner.
+     *
+     * Custom subclasses overriding {@see Mqtt31MessageProcessor::tryFindMessageInBuffer()} must keep
+     * receiving message-aligned buffers so their framing behavior is not bypassed by the zero-copy
+     * offset scan used for the built-in processors.
+     */
+    private function usesLegacyMessageBufferScanner(): bool
+    {
+        static $cache = [];
+
+        $class = $this->messageProcessor::class;
+
+        return $cache[$class] ??= (new \ReflectionMethod($class, 'tryFindMessageInBuffer'))
+            ->getDeclaringClass()
+            ->getName() !== Mqtt31MessageProcessor::class;
     }
 
     /**
