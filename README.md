@@ -198,6 +198,97 @@ Rules for dual-protocol usage:
 - **Shared hook API, per-instance registration.** Hook callbacks are registered on the client
   instance. On `Mqtt5Client`, message-received hooks receive a sixth `MessageContext` argument.
 
+## Durable session storage with SQLite
+
+`Repositories\SqliteRepository` implements the `Contracts\Repository` contract on top of PDO SQLite so
+pending QoS 1/2 flows, subscriptions, packet identifiers and session metadata survive process exits and
+crashes. The default `MemoryRepository` remains in-memory only. Redis is not provided.
+
+SQLite support is optional: it requires the `pdo_sqlite` PHP extension (listed under `suggest` in
+`composer.json`) but adds no required runtime dependency. The package autoloads without SQLite; only
+constructing `SqliteRepository` (or `SqliteRepository::createForFile()`) checks for the extension and
+driver and fails with a clear `RepositoryException` when it is missing.
+
+```php
+use PhpMqtt\Client\Endpoint;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Repositories\SqliteRepository;
+
+$clientId = 'orders-worker-1';
+$endpoint = Endpoint::createTcp(host: 'broker.example.com', port: 1883);
+
+// One repository instance is bound to exactly one logical session namespace.
+$repository = SqliteRepository::createForFile(
+    databasePath: '/var/lib/app/mqtt-sessions.sqlite',
+    sessionId: $clientId . '@tcp://broker.example.com:1883',
+);
+
+$client = new Mqtt5Client(endpoint: $endpoint, clientId: $clientId, repository: $repository);
+$client->connect($settings); // stable client id + non-zero session expiry for resumption
+```
+
+You can also pass an existing open PDO connection and a session namespace explicitly, or use the
+named constructor `SqliteRepository::create(connection: $pdo, sessionId: $sessionId)`:
+
+```php
+$pdo        = new PDO(dsn: 'sqlite:/var/lib/app/mqtt-sessions.sqlite');
+$repository = SqliteRepository::create(
+    connection: $pdo,
+    sessionId: 'orders-worker-1@tcp://broker.example.com:1883',
+);
+```
+
+Constructor options are the busy timeout in milliseconds (default `5000`) and the SQLite
+`synchronous` mode (default `FULL`):
+
+```php
+$repository = SqliteRepository::createForFile(
+    databasePath: '/var/lib/app/mqtt-sessions.sqlite',
+    sessionId: 'orders-worker-1@tcp://broker.example.com:1883',
+    busyTimeoutMs: 5000,
+    synchronous: SqliteRepository::SYNCHRONOUS_FULL,
+);
+```
+
+Behaviour and operational notes:
+
+- **Session namespaces.** Every row is scoped to the explicit session namespace (for example
+  `clientId@scheme://host:port`). Multiple namespaces can share one SQLite database file (WAL allows
+  concurrent readers with one writer). Reusing a namespace for a different protocol version, client id
+  or broker throws `RepositorySessionMismatchException` until `reset()` is called. Use one repository
+  instance per client and never share one PDO connection across concurrent writers.
+- **Single writer per logical session.** One client process owns a logical session at a time.
+  Concurrent writers to the same namespace are unsupported (transactions protect storage integrity but
+  cannot prevent split-brain protocol flows); serialize them with a deployment singleton or external
+  lock. When another process holds the write lock longer than the busy timeout, writes fail with
+  `RepositoryLockedException`.
+- **Transactions and crash ordering.** Every compound operation (`createPending*` packet-id
+  allocation, `completeSubscribe`, `completeUnsubscribe`, `discardSessionState`, `reset`) runs in one
+  `BEGIN IMMEDIATE` write transaction and commits before returning. Durable transitions are committed
+  before the packet relying on them is written; after a crash the client replays the pending state as
+  documented in the durable-repository contract (at-least-once delivery, duplicate callbacks possible,
+  callbacks must be idempotent).
+- **Connection setup.** The repository enables `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`
+  for file databases, `PRAGMA busy_timeout = <busyTimeoutMs>` and `PRAGMA synchronous = FULL` by
+  default. `FULL` fsyncs every commit. `NORMAL`/`OFF`/`EXTRA` can be chosen when a different durability
+  or throughput trade-off is acceptable; a lower mode may roll back recently committed transitions on
+  power loss. The repository takes ownership of the PDO connection attributes.
+- **Encoding.** Payloads and MQTT 5 correlation data are stored verbatim in `BLOB` columns (including
+  NUL bytes, invalid UTF-8 and empty payloads). Timestamps are UTC microseconds since the Unix epoch;
+  ordering never depends on local time zones or floating point values. No PHP `serialize()` format is
+  used.
+- **Schema versioning and migrations.** The schema version is recorded in `schema_meta`. Opening a new
+  or older database runs forward-only migrations atomically under `BEGIN IMMEDIATE`; a newer schema
+  version throws `RepositorySchemaMismatchException` without modifying data. `reset()` only clears the
+  session data, not schema metadata. Backups before upgrading are the application's responsibility.
+- **Corruption handling.** Invalid enum values, malformed JSON, impossible values or missing schema
+  tables throw `RepositoryException` (or a subclass) instead of being silently skipped or coerced.
+- **Tests and CI.** Unit tests run the shared repository contract suite against `MemoryRepository` and
+  SQLite (`:memory:` and temporary file databases), file-backed restart/crash/subprocess tests, write
+  ordering and failure injection tests, plus broker-backed MQTT 3 and MQTT 5 persistent-session tests.
+  SQLite tests skip with a clear message only when `pdo_sqlite` is unavailable; CI installs the
+  extension on the PHP 8.3–8.6 matrix.
+
 ## MQTT 5 support
 
 `Mqtt5Client` implements MQTT 5.0: the CONNECT/CONNACK handshake with MQTT 5 properties, QoS 0/1/2
@@ -242,7 +333,7 @@ Legend:
 | Username/password, TLS, keep alive | Supported | Common `ConnectionSettings`, shared transport and keep-alive runtime; a server keep alive assigned in CONNACK overrides the ping interval (0 disables ping requests). |
 | Server-assigned client identifier and response information | Supported | Exposed through `ConnectionInfo::$assignedClientIdentifier`; an assigned identifier is adopted as the effective client id for subsequent reconnects and `getClientId()`. Response information is exposed through `ConnectionInfo::$responseInformation`. |
 | Payload Format Indicator validation | Partial | The property is carried on publish and will packets and exposed on received messages; payload UTF-8 validation is not performed by the client. |
-| Durable session storage across process restarts | Partial | The `Repository` contract can be implemented by an application, but only the in-memory `MemoryRepository` ships with the package; QoS 1/2 pending state and subscriptions are lost when the process ends. |
+| Durable session storage across process restarts | Supported (SQLite) | `SqliteRepository` persists pending QoS 1/2 state, subscriptions, packet identifiers and session metadata in SQLite (`pdo_sqlite`, optional) across restarts and crashes. `MemoryRepository` remains the in-memory default; Redis is not provided. |
 | Request/response helpers | Not supported | Response Topic and Correlation Data are passed through as properties only; the client provides no correlation routing or request/response helper API. |
 
 ### Quick start with `Mqtt5Client`
@@ -780,10 +871,11 @@ The MQTT 5 implementation deliberately stops at the boundary below. Do not rely 
 4. **Inbound Receive Maximum enforcement.** The client advertises its `receiveMaximum` in CONNECT but
    does not count or throttle inbound QoS 1/2 PUBLISH packets itself. The broker must comply with the
    advertised limit.
-5. **Durable session state across process restarts.** Only `MemoryRepository` is provided. Pending
-   QoS 1/2 flows, packet identifiers and subscriptions do not survive when the PHP process exits. A
-   custom `Repository` implementation can persist them, but none ships with the package (the Redis
-   driver is not implemented).
+5. **Durable session state across process restarts.** `SqliteRepository` (see
+   [Durable session storage with SQLite](#durable-session-storage-with-sqlite)) persists pending QoS
+   1/2 flows, packet identifiers, subscriptions and session metadata in SQLite and needs the optional
+   `pdo_sqlite` extension. The default `MemoryRepository` is process-local: with it, pending flows and
+   subscriptions do not survive when the PHP process exits. The Redis driver is not implemented.
 6. **Outbound topic-alias compression.** The client validates and registers outbound aliases and always
    includes the topic name on PUBLISH packets. It does not switch to alias-only PUBLISH packets and
    does not assign aliases automatically; the application chooses an alias in `PublishOptions`.
@@ -956,7 +1048,8 @@ These rules apply to both clients. On `Mqtt5Client`, callbacks additionally rece
 As shown in the examples above, the `Mqtt3Client` takes the server, port and client id as first, second and third parameter.
 As fourth parameter, the MQTT 3 protocol version can be passed as `Mqtt3ProtocolVersion` enum:
 `Mqtt3ProtocolVersion::MQTT_3_1` (default) or `Mqtt3ProtocolVersion::MQTT_3_1_1`.
-A fifth parameter allows passing a repository (currently, only a `MemoryRepository` is available by default).
+The `repository` parameter accepts a repository (`MemoryRepository` by default, `SqliteRepository` for durable
+SQLite-backed session state, or a custom `Contracts\Repository` implementation).
 Lastly, a logger can be passed as sixth parameter. If none is given, a null logger is used instead.
 For deterministic tests, optional `Transport` and `Clock` implementations can be passed as seventh and eighth parameter.
 
@@ -1246,9 +1339,10 @@ $mqtt->unregisterConnectedEventHandler(); // Unregister all event handlers
 
 ### MQTT 3 and MQTT 5 (both clients)
 
-- Message flows with a QoS level higher than 0 are not persisted as the default implementation uses an in-memory repository for data.
-  To avoid issues with broken message flows, use the clean session flag to indicate that you don't care about old data.
-  It will not only instruct the broker to consider the connection new (without previous state), but will also reset the registered repository.
+- Message flows with a QoS level higher than 0 are not persisted with the default in-memory repository.
+  Use `SqliteRepository` (requires `pdo_sqlite`) for durable session state across restarts, or use the
+  clean session flag when old data can be discarded. The clean session flag tells the broker to treat
+  the connection as new and also resets the registered repository.
 - Subscription callbacks and hooks run synchronously inside the client loop. While a callback is running, the client cannot process other messages, send keep-alive pings, resend pending messages, or handle acknowledgements. Keep callbacks short, idempotent and non-blocking; QoS 1 delivery is at-least-once.
 - Pending QoS 1/2 flows, subscriptions and packet identifiers live in the repository. With the default
   `MemoryRepository` they are lost when the PHP process exits.
@@ -1283,7 +1377,8 @@ boundary. In addition:
 - Automatic server redirection is not supported. Reconnect manually if you decide to follow a server
   reference.
 - Payload Format Indicator is passed through as a property and is not validated against the payload.
-- Only `MemoryRepository` ships with the package; durable session state needs a custom `Repository`.
+- Only `MemoryRepository` and `SqliteRepository` ship with the package; other durable backends (for
+  example Redis) need a custom `Repository` implementation. `SqliteRepository` requires `pdo_sqlite`.
 
 ## Laravel wrapper and release versioning
 

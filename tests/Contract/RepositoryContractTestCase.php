@@ -72,7 +72,7 @@ abstract class RepositoryContractTestCase extends TestCase
         $metadata   = $repository->initializeSession($descriptor);
 
         $this->assertTrue($metadata->descriptor->equals($descriptor));
-        $this->assertSame($metadata, $repository->initializeSession($descriptor));
+        $this->assertEquals($metadata, $repository->initializeSession($descriptor));
         $this->assertNotNull($repository->getSessionMetadata());
 
         $variants = [
@@ -101,6 +101,9 @@ abstract class RepositoryContractTestCase extends TestCase
         $this->assertTrue($repository->initializeSession($otherDescriptor)->descriptor->equals($otherDescriptor));
     }
 
+    /**
+     * @large The full-queue scenario allocates all 65535 packet identifiers, which takes longer on file-backed repositories.
+     */
     public function testC2AtomicPacketIdAllocationAndFullQueue(): void
     {
         $repository = $this->createRepository();
@@ -241,7 +244,7 @@ abstract class RepositoryContractTestCase extends TestCase
         $this->assertSame(OutgoingState::AWAITING_PUBCOMP, $received?->state);
         $duplicateReceipt = $repository->markOutgoingPublishReceived($qos2->messageId, $this->utc(13));
         $this->assertSame($received?->pubRecSequence, $duplicateReceipt?->pubRecSequence);
-        $this->assertSame($received, $duplicateReceipt);
+        $this->assertEquals($received, $duplicateReceipt);
 
         $pubrel = $repository->recordOutgoingTransmission($qos2->messageId, $this->utc(14));
         $this->assertSame(OutgoingState::AWAITING_PUBCOMP, $pubrel?->state);
@@ -299,13 +302,13 @@ abstract class RepositoryContractTestCase extends TestCase
         $this->assertSame(1, $repository->countPendingIncoming());
 
         $stored = $repository->getPendingIncoming(7);
-        $this->assertSame($first, $stored);
+        $this->assertEquals($first, $stored);
         $this->assertSame('payload', $stored?->message->payload);
         $this->assertSame(100_000_123, $stored?->expiresAt !== null ? UtcTime::fromDateTimeImmutable($stored->expiresAt)->toMicroseconds() : null);
         $this->assertSame('events/#', $stored?->matchingSubscriptions[0]->topicFilter);
 
         $removed = $repository->removePendingIncoming(7);
-        $this->assertSame($first, $removed);
+        $this->assertEquals($first, $removed);
         $this->assertNull($repository->getPendingIncoming(7));
         $this->assertNull($repository->removePendingIncoming(7));
         $this->assertSame(0, $repository->countPendingIncoming());
@@ -339,7 +342,7 @@ abstract class RepositoryContractTestCase extends TestCase
         $storedPublish = $repository->getPendingOutgoing($publish->messageId);
         $this->assertInstanceOf(PendingPublish::class, $storedPublish);
         $this->assertSame($binaryPayload, $storedPublish->payload);
-        $this->assertSame($options, $storedPublish->publishOptions);
+        $this->assertEquals($options, $storedPublish->publishOptions);
         $this->assertSame($binaryCorrelation, $storedPublish->publishOptions?->correlationData);
         $this->assertSame(200_000_007, $storedPublish->expiresAt !== null ? UtcTime::fromDateTimeImmutable($storedPublish->expiresAt)->toMicroseconds() : null);
         $this->assertSame('sensors/temp', $storedPublish->topicName);
@@ -358,7 +361,7 @@ abstract class RepositoryContractTestCase extends TestCase
         $subscribe = $repository->createPendingSubscribe([$subscribeRecord]);
         $storedSubscribe = $repository->getPendingOutgoing($subscribe->messageId);
         $this->assertInstanceOf(PendingSubscribe::class, $storedSubscribe);
-        $this->assertSame($subscribeRecord, $storedSubscribe->subscriptions[0]);
+        $this->assertEquals($subscribeRecord, $storedSubscribe->subscriptions[0]);
 
         $unsubscribe = $repository->createPendingUnsubscribe(['a/#', 'b/#'], [new UserProperty('trace', 'unsub')]);
         $storedUnsubscribe = $repository->getPendingOutgoing($unsubscribe->messageId);
@@ -385,11 +388,11 @@ abstract class RepositoryContractTestCase extends TestCase
         );
         $this->assertTrue($repository->insertPendingIncoming($incoming));
         $storedIncoming = $repository->getPendingIncoming(9);
-        $this->assertSame($incoming, $storedIncoming);
+        $this->assertEquals($incoming, $storedIncoming);
         $this->assertSame($binaryPayload, $storedIncoming?->message->payload);
         $this->assertSame($binaryCorrelation, $storedIncoming?->message->properties->correlationData);
         $this->assertSame([42], $storedIncoming?->message->properties->subscriptionIdentifiers);
-        $this->assertSame($subscribeRecord, $storedIncoming?->matchingSubscriptions[0]);
+        $this->assertEquals($subscribeRecord, $storedIncoming?->matchingSubscriptions[0]);
 
         // Empty payload round-trips as an empty string.
         $empty = $repository->createPendingPublish('events/empty', '', QualityOfService::AT_LEAST_ONCE, false);
@@ -457,7 +460,7 @@ abstract class RepositoryContractTestCase extends TestCase
         $this->assertSame(0, $repository->countPendingIncoming());
         $this->assertSame(2, $repository->countPendingOutgoing());
         $this->assertSame(2, $repository->countSubscriptions());
-        $this->assertSame($metadata->sessionExpiresAt, $repository->getSessionMetadata()?->sessionExpiresAt);
+        $this->assertEquals($metadata->sessionExpiresAt, $repository->getSessionMetadata()?->sessionExpiresAt);
 
         $repository->discardSessionState(true);
 
