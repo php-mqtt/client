@@ -117,22 +117,32 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $method = $options->authenticationMethod;
 
-        $initialData = $this->context->authenticationHandler !== null
-            ? $this->negotiator->invokeAuthenticationHandler(
-                method: $method,
-                serverData: null,
-                reasonCode: ReasonCode::REAUTHENTICATE,
-                reauthentication: true,
-                round: 0,
-                reasonString: null,
-                userProperties: []
-            )
-            : $options->authenticationData;
+        try {
+            $initialData = $this->context->authenticationHandler !== null
+                ? $this->negotiator->invokeAuthenticationHandler(
+                    method: $method,
+                    serverData: null,
+                    reasonCode: ReasonCode::REAUTHENTICATE,
+                    reauthentication: true,
+                    round: 0,
+                    reasonString: null,
+                    userProperties: []
+                )
+                : $options->authenticationData;
 
-        $encoded = $this->gateway->encodeOutboundPacket(
-            session: $session,
-            packet: new AuthPacket(ReasonCode::REAUTHENTICATE, $method, $initialData)
-        );
+            $encoded = $this->gateway->encodeOutboundPacket(
+                session: $session,
+                packet: new AuthPacket(ReasonCode::REAUTHENTICATE, $method, $initialData)
+            );
+        } catch (ProtocolViolationException $e) {
+            $this->sendReauthenticationFailureDisconnect($session, $runtime, ReasonCode::PROTOCOL_ERROR);
+
+            throw $e;
+        } catch (EnhancedAuthenticationException $e) {
+            $this->sendReauthenticationFailureDisconnect($session, $runtime, ReasonCode::NOT_AUTHORIZED);
+
+            throw $e;
+        }
 
         $runtime->writeToSocket($encoded);
 

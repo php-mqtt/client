@@ -513,6 +513,112 @@ class Mqtt5AuthenticationTest extends TestCase
         $this->assertFalse($client->isConnected());
     }
 
+    public function testReauthenticationInitialHandlerExceptionSendsDisconnectAndCloses(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient(
+            $peer,
+            'reauth-initial-handler-failure-client',
+            null,
+            static function (AuthenticationChallenge $challenge): ?string {
+                throw new \RuntimeException('initial handler failure for ' . $challenge->authenticationMethod); // NOSONAR
+            }
+        );
+        $client->connect($this->authSettings());
+
+        try {
+            $client->reauthenticate();
+            $this->fail('Expected an enhanced authentication exception.');
+        } catch (EnhancedAuthenticationException $e) {
+            $this->assertStringContainsString('SCRAM-SHA-1', $e->getMessage());
+        }
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::NOT_AUTHORIZED->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertSame([], $peer->receivedPacketsOfType(Mqtt5Wire::AUTH));
+        $this->assertFalse($client->isConnected());
+    }
+
+    public function testReauthenticationOversizedContinuationAuthSendsDisconnectAndCloses(): void
+    {
+        $peer                    = new ScriptedPeer();
+        $peer->connackProperties = [
+            'maximumPacketSize'    => 40,
+            'authenticationMethod' => 'SCRAM-SHA-1',
+        ];
+        $peer->on(Mqtt5Wire::AUTH, static function ($packet, ScriptedPeer $peer): bool {
+            if (count($peer->receivedPacketsOfType(Mqtt5Wire::AUTH)) === 1) {
+                $peer->sendAuth(0x18, [
+                    'authenticationMethod' => 'SCRAM-SHA-1',
+                    'authenticationData'   => 'challenge',
+                ]);
+            }
+
+            return false;
+        });
+
+        $client = $this->createClient(
+            $peer,
+            'reauth-oversized-continuation-client',
+            null,
+            static function (AuthenticationChallenge $challenge): ?string {
+                if ($challenge->reasonCode === ReasonCode::REAUTHENTICATE) {
+                    return 'small';
+                }
+
+                return str_repeat('x', 80);
+            }
+        );
+        $client->connect($this->authSettings());
+
+        try {
+            $client->reauthenticate();
+            $this->fail('Expected an oversized continuation AUTH packet to be rejected.');
+        } catch (ProtocolViolationException $e) {
+            $this->assertStringContainsString('maximum packet size', $e->getMessage());
+        }
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::AUTH));
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::PROTOCOL_ERROR->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertFalse($client->isConnected());
+    }
+
+    public function testReauthenticationConnackDuringExchangeSendsDisconnectAndCloses(): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->on(Mqtt5Wire::AUTH, static function ($packet, ScriptedPeer $peer): bool {
+            $peer->sendConnack(false, 0, ['authenticationMethod' => 'SCRAM-SHA-1']);
+
+            return false;
+        });
+        $client = $this->createClient(
+            $peer,
+            'reauth-connack-client',
+            null,
+            static fn (AuthenticationChallenge $challenge): ?string => 'proof'
+        );
+        $client->connect($this->authSettings());
+
+        try {
+            $client->reauthenticate();
+            $this->fail('Expected a protocol violation for CONNACK during reauthentication.');
+        } catch (ProtocolViolationException $e) {
+            $this->assertStringContainsString('CONNACK', $e->getMessage());
+        }
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::AUTH));
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::PROTOCOL_ERROR->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertFalse($client->isConnected());
+    }
+
     public function testReauthenticationRoundsAreBounded(): void
     {
         $peer = new ScriptedPeer();

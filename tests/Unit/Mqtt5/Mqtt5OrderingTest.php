@@ -307,11 +307,8 @@ class Mqtt5OrderingTest extends TestCase
         ], array_map(static fn ($packet): int => $packet->decoded['reasonCode'], $pubComps));
     }
 
-    private function createClient(
-        ScriptedPeer $peer,
-        ?MemoryRepository $repository = null,
-        ?FakeClock $clock = null,
-    ): Mqtt5Client {
+    private function createClient(ScriptedPeer $peer, ?MemoryRepository $repository = null, ?FakeClock $clock = null): Mqtt5Client
+    {
         return new Mqtt5Client(
             Endpoint::createTcp('localhost', 1883),
             'ordering-client',

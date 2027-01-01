@@ -29,8 +29,8 @@ class Mqtt5SendQuotaTest extends TestCase
 {
     public function testSendQuotaZeroStillProcessesPubRecPubRelSubscribeUnsubscribeAndDisconnect(): void
     {
-        $peer                 = new ScriptedPeer();
-        $peer->autoAckPublish = false;
+        $peer                    = new ScriptedPeer();
+        $peer->autoAckPublish    = false;
         $peer->connackProperties = ['receiveMaximum' => 1];
 
         $repository = new MemoryRepository();
@@ -109,6 +109,43 @@ class Mqtt5SendQuotaTest extends TestCase
         $this->assertCount(1, $disconnects);
         $this->assertSame(ReasonCode::SUCCESS->value, $disconnects[0]->decoded['reasonCode']);
         $this->assertFalse($client->isConnected());
+    }
+
+    /**
+     * Inbound DISCONNECT is processed even when the send quota is exhausted and a queued publish is waiting.
+     */
+    public function testSendQuotaZeroProcessesInboundDisconnectWithoutReleasingQueuedPublish(): void
+    {
+        $peer                    = new ScriptedPeer();
+        $peer->autoAckPublish    = false;
+        $peer->connackProperties = ['receiveMaximum' => 1];
+
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository);
+
+        $client->connect((new ConnectionSettings())->setMqtt5Options(
+            new Mqtt5ConnectionOptions(cleanStart: true)
+        ));
+
+        $inFlight = $client->publishWithOptions('events/quota', 'payload', 2);
+        $queued   = $client->publishWithOptions('events/queued', 'queued', 1);
+
+        $this->assertNotNull($inFlight);
+        $this->assertNotNull($queued);
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+
+        $peer->sendDisconnect(ReasonCode::NOT_AUTHORIZED->value, ['reasonString' => 'quota-zero disconnect']);
+        $client->loopOnce(0.0);
+
+        $disconnect = $client->getLastServerDisconnect();
+
+        $this->assertNotNull($disconnect);
+        $this->assertSame(ReasonCode::NOT_AUTHORIZED, $disconnect->reasonCode);
+        $this->assertSame('quota-zero disconnect', $disconnect->reasonString);
+        $this->assertFalse($client->isConnected());
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
+        $this->assertFalse($inFlight->isSettled());
+        $this->assertFalse($queued->isSettled());
     }
 
     private function createClient(ScriptedPeer $peer, MemoryRepository $repository): Mqtt5Client
