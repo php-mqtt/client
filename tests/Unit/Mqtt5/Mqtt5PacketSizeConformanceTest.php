@@ -86,7 +86,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         };
     }
 
-    private function assertSubscribeLimit($peer, $client, $repository, $transport): void
+    private function assertSubscribeLimit(ScriptedPeer $peer, Mqtt5Client $client, MemoryRepository $repository, FakePeerTransport $transport): void
     {
         $peer->connackProperties = ['maximumPacketSize' => 32];
         $client->connect($this->settings(cleanStart: true));
@@ -110,7 +110,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertTrue($client->isConnected());
     }
 
-    private function assertUnsubscribeLimit($peer, $client, $repository, $transport): void
+    private function assertUnsubscribeLimit(ScriptedPeer $peer, Mqtt5Client $client, MemoryRepository $repository, FakePeerTransport $transport): void
     {
         $peer->connackProperties = ['maximumPacketSize' => 32];
         $client->connect($this->settings(cleanStart: true));
@@ -132,7 +132,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertTrue($client->isConnected());
     }
 
-    private function assertPubRelLimit($peer, $client, $repository, $transport): void
+    private function assertPubRelLimit(ScriptedPeer $peer, Mqtt5Client $client, MemoryRepository $repository, FakePeerTransport $transport): void
     {
         $pending = $repository->createPendingPublish(
             'events/qos2',
@@ -164,7 +164,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertSame(1, $repository->countPendingOutgoing());
     }
 
-    private function assertPubAckLimit($peer, $client, $repository, $transport): void
+    private function assertPubAckLimit(ScriptedPeer $peer, Mqtt5Client $client, MemoryRepository $repository, FakePeerTransport $transport): void
     {
         $peer->connackProperties = ['maximumPacketSize' => 3];
         $client->connect($this->settings(cleanStart: true));
@@ -189,7 +189,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertFalse($client->isConnected());
     }
 
-    private function assertPubRecLimit($peer, $client, $repository, $transport): void
+    private function assertPubRecLimit(ScriptedPeer $peer, Mqtt5Client $client, MemoryRepository $repository, FakePeerTransport $transport): void
     {
         $peer->connackProperties = ['maximumPacketSize' => 3];
         $client->connect($this->settings(cleanStart: true));
@@ -214,7 +214,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertFalse($client->isConnected());
     }
 
-    private function assertPubCompLimit($peer, $client, $repository, $transport): void
+    private function assertPubCompLimit(ScriptedPeer $peer, Mqtt5Client $client, MemoryRepository $repository, FakePeerTransport $transport): void
     {
         $repository->insertPendingIncoming(new PendingIncomingPublish(
             messageId: 9,
