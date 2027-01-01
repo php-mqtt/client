@@ -8,6 +8,7 @@ use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
+use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Logger;
 use PhpMqtt\Client\MessageProcessors\Mqtt311MessageProcessor;
@@ -1093,6 +1094,121 @@ class Mqtt3ValidationTest extends TestCase
                 // Expected.
             }
         }
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testClientClosesTransportOnMalformedPacket(Mqtt3ProtocolVersion $protocol): void
+    {
+        $packets = [
+            'PUBLISH QoS 3' => "\x36\x02\x00\x01",
+            'PUBLISH DUP at QoS 0' => "\x38\x02\x00\x01",
+            'PUBLISH QoS 1 missing packet identifier' => "\x32\x03\x00\x01a",
+            'PUBLISH QoS 2 zero packet identifier' => "\x34\x05\x00\x01a\x00\x00",
+            'PUBACK zero packet identifier' => "\x40\x02\x00\x00",
+            'PUBREC zero packet identifier' => "\x50\x02\x00\x00",
+            'PUBREL zero packet identifier' => "\x62\x02\x00\x00",
+            'PUBCOMP zero packet identifier' => "\x70\x02\x00\x00",
+            'SUBACK truncated' => "\x90\x02\x00\x01",
+            'SUBACK zero packet identifier' => "\x90\x03\x00\x00\x00",
+            'UNSUBACK zero packet identifier' => "\xb0\x02\x00\x00",
+            'PINGRESP with payload' => "\xd0\x01\x00",
+            'malformed remaining length' => "\x30\x80\x80\x80\x80\x01",
+            'unexpected PINGREQ' => "\xc0\x00",
+            'unexpected DISCONNECT' => "\xe0\x00",
+        ];
+
+        if ($protocol === Mqtt3ProtocolVersion::MQTT_3_1_1) {
+            $packets['PUBACK invalid flags'] = "\x41\x02\x00\x01";
+            $packets['PUBREL invalid flags'] = "\x63\x02\x00\x01";
+        }
+
+        foreach ($packets as $label => $packet) {
+            $client     = $this->connectedClient($protocol);
+            $sentBefore = $client->getSentBytes();
+            $client->testTransport->written = [];
+            $client->testTransport->reads   = [$packet];
+
+            try {
+                $client->loopOnce(0.0);
+                $this->fail(sprintf('Expected a protocol violation for [%s].', $label));
+            } catch (ProtocolViolationException|InvalidMessageException $exception) {
+                $this->assertNotSame('', $exception->getMessage(), $label);
+            }
+
+            $this->assertFalse($client->isConnected(), $label);
+            $this->assertFalse($client->testTransport->isConnected(), $label);
+            $this->assertSame([], $client->testTransport->written, $label);
+            $this->assertSame($sentBefore, $client->getSentBytes(), $label);
+
+            try {
+                $client->publish('events/after', 'payload');
+                $this->fail('Expected the client to require an explicit reconnect.');
+            } catch (ClientNotConnectedToBrokerException) {
+                // Expected.
+            }
+        }
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testClientClosesTransportOnMalformedConnack(Mqtt3ProtocolVersion $protocol): void
+    {
+        $packets = [
+            'wrong remaining length' => "\x20\x03\x00\x00\x00",
+            'malformed remaining length' => "\x20\x80\x80\x80\x80\x01",
+            'reserved return code' => "\x20\x02\x00\x06",
+        ];
+
+        if ($protocol === Mqtt3ProtocolVersion::MQTT_3_1_1) {
+            $packets['fixed header flags']     = "\x21\x02\x00\x00";
+            $packets['reserved acknowledge flags'] = "\x20\x02\x02\x00";
+            $packets['session present on failure'] = "\x20\x02\x01\x01";
+        }
+
+        foreach ($packets as $label => $packet) {
+            $client = $this->createClient($protocol);
+            $client->testTransport->reads = [substr($packet, 0, 1), substr($packet, 1)];
+
+            try {
+                $client->connect(null, false);
+                $this->fail(sprintf('Expected a malformed CONNACK violation for [%s].', $label));
+            } catch (ProtocolViolationException|InvalidMessageException $exception) {
+                $this->assertNotSame('', $exception->getMessage(), $label);
+            }
+
+            $this->assertFalse($client->isConnected(), $label);
+            $this->assertFalse($client->testTransport->isConnected(), $label);
+            $this->assertCount(1, $client->testTransport->written, $label);
+
+            try {
+                $client->publish('events/after', 'payload');
+                $this->fail('Expected the client to require an explicit reconnect.');
+            } catch (ClientNotConnectedToBrokerException) {
+                // Expected.
+            }
+        }
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testClientPublishWireBytesIncludePacketIdentifierOnlyForQosGreaterThanZero(
+        Mqtt3ProtocolVersion $protocol
+    ): void {
+        $qos0 = $this->connectedClient($protocol);
+        $qos0->publish('test/foo', 'hello world', QualityOfService::AT_MOST_ONCE, false);
+        $this->assertSame([hex2bin('30150008') . 'test/foo' . 'hello world'], $qos0->testTransport->written);
+
+        $qos1 = $this->connectedClient($protocol);
+        $qos1->publish('test/foo', 'hello world', QualityOfService::AT_LEAST_ONCE, false);
+        $this->assertSame([hex2bin('32170008') . 'test/foo' . "\x00\x01" . 'hello world'], $qos1->testTransport->written);
+
+        $qos2 = $this->connectedClient($protocol);
+        $qos2->publish('test/foo', 'hello world', QualityOfService::EXACTLY_ONCE, false);
+        $this->assertSame([hex2bin('34170008') . 'test/foo' . "\x00\x01" . 'hello world'], $qos2->testTransport->written);
     }
 
     private function createClient(

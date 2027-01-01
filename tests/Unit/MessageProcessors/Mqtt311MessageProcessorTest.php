@@ -235,8 +235,8 @@ class Mqtt311MessageProcessorTest extends TestCase
         $longMessage = random_bytes(424242);
 
         return [
-            // Simple QoS 0 publish
-            ['test/foo', 'hello world', 0, false, 42, false, hex2bin('30'.'17'.'0008') . 'test/foo' . hex2bin('002a') . 'hello world'],
+            // Simple QoS 0 publish (a supplied packet identifier must be omitted)
+            ['test/foo', 'hello world', 0, false, 42, false, hex2bin('30'.'15'.'0008') . 'test/foo' . 'hello world'],
 
             // Retained duplicate QoS 2 publish with long data and high message id
             ['test/foo', $longMessage, 2, true, 4242, true, hex2bin('3d'.'bef219'.'0008') . 'test/foo' . hex2bin('1092') . $longMessage],
