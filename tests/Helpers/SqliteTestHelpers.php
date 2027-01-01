@@ -22,7 +22,7 @@ trait SqliteTestHelpers
         $directory = sys_get_temp_dir() . '/' . $prefix . bin2hex(random_bytes(8));
 
         if (!mkdir($directory, 0777, true) && !is_dir($directory)) {
-            throw new \RuntimeException(sprintf('Could not create temporary directory [%s].', $directory));
+            throw new \PHPUnit\Framework\AssertionFailedError(sprintf('Could not create temporary directory [%s].', $directory));
         }
 
         $this->sqliteDirectories[] = $directory;

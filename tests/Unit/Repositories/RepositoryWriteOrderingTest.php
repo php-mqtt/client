@@ -74,9 +74,8 @@ class RepositoryWriteOrderingTest extends TestCase
         $fake->reads = [substr($connack, 0, 1), substr($connack, 1)];
 
         $transport = new RecordingTransport($fake, $log);
-        $client    = new Mqtt3WriteOrderingClient($repository, $transport, $clock, $clientId);
 
-        return $client;
+        return new Mqtt3WriteOrderingClient($repository, $transport, $clock, $clientId);
     }
 
     public function testMqtt3CommitsRepositoryTransitionsBeforeWritingPackets(): void
@@ -126,7 +125,9 @@ class RepositoryWriteOrderingTest extends TestCase
 
         // Outgoing SUBSCRIBE: pending insert + transmission commit before the packet is written.
         $log->events = [];
-        $client->subscribe('events/#', static function (): void {}, 1);
+        $client->subscribe('events/#', static function (): void {
+            // Intentionally empty callback for write-ordering assertions.
+        }, 1);
         $this->assertEventsInOrder($log, [
             'repository.createPendingSubscribe#3',
             'repository.recordOutgoingTransmission#3',
@@ -248,7 +249,9 @@ class RepositoryWriteOrderingTest extends TestCase
 
         // Outgoing SUBSCRIBE.
         $log->events = [];
-        $client->subscribe('events/#', static function (): void {}, 1);
+        $client->subscribe('events/#', static function (): void {
+            // Intentionally empty callback for write-ordering assertions.
+        }, 1);
         $this->assertEventsInOrder($log, [
             'repository.createPendingSubscribe#3',
             'repository.recordOutgoingTransmission#3',

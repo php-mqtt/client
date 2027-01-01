@@ -147,7 +147,9 @@ class Mqtt5PersistentSessionSqliteTest extends TestCase
         $clientA->connect($this->settings(true));
         $this->assertFalse($clientA->getConnectionInfo()?->sessionPresent);
 
-        $clientA->subscribe($topic, static function (): void {}, 1);
+        $clientA->subscribe($topic, static function (): void {
+            // Intentionally empty callback for subscription/persistence assertions.
+        }, 1);
         $this->waitFor(
             static fn (): bool => $repositoryA->countSubscriptions() === 1 && $repositoryA->countPendingOutgoing() === 0,
             static fn () => $clientA->loopOnce(0.0, true, 5000)
@@ -363,7 +365,9 @@ class Mqtt5PersistentSessionSqliteTest extends TestCase
         $repositoryA = SqliteRepository::createForFile($path, $identity);
         $clientA     = new Mqtt5Client($endpoint, $clientId, repository: $repositoryA);
         $clientA->connect($this->settings(true));
-        $clientA->subscribe($topic, static function (): void {}, 1);
+        $clientA->subscribe($topic, static function (): void {
+            // Intentionally empty callback for subscription/persistence assertions.
+        }, 1);
         $this->waitFor(
             static fn (): bool => $repositoryA->countSubscriptions() === 1 && $repositoryA->countPendingOutgoing() === 0,
             static fn () => $clientA->loopOnce(0.0, true, 5000)
@@ -395,7 +399,9 @@ class Mqtt5PersistentSessionSqliteTest extends TestCase
         $repositoryA = SqliteRepository::createForFile($path, $identity);
         $clientA     = new Mqtt5Client($endpoint, $clientId, repository: $repositoryA);
         $clientA->connect($this->settings(true, 120));
-        $clientA->subscribe($topic, static function (): void {}, 1);
+        $clientA->subscribe($topic, static function (): void {
+            // Intentionally empty callback for subscription/persistence assertions.
+        }, 1);
         $this->waitFor(
             static fn (): bool => $repositoryA->countSubscriptions() === 1 && $repositoryA->countPendingOutgoing() === 0,
             static fn () => $clientA->loopOnce(0.0, true, 5000)

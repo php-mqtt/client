@@ -130,13 +130,11 @@ class SqliteClientCrashRecoveryTest extends TestCase
     {
         $first = ord($this->readExact($connection, 1));
 
-        $remaining    = 0;
-        $multiplier   = 1;
-        $lengthBytes  = '';
+        $remaining  = 0;
+        $multiplier = 1;
 
         do {
             $byte        = ord($this->readExact($connection, 1));
-            $lengthBytes .= chr($byte);
             $remaining  += ($byte & 127) * $multiplier;
             $multiplier *= 128;
         } while (($byte & 128) !== 0);

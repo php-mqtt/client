@@ -40,7 +40,7 @@ $outputFile   = $argv[8] ?? null;
 
 $dieAbruptly = static function (): never {
     if (function_exists('posix_kill') && function_exists('posix_getpid')) {
-        posix_kill(posix_getpid(), 9);
+        posix_kill(posix_getpid(), 9); // NOSONAR: intentionally simulate abrupt process death in crash-recovery fixture.
     }
 
     exit(137);
@@ -76,7 +76,7 @@ switch ($scenario) {
     case 'mqtt3_incoming_qos2_callback_kill':
         $client = new Mqtt3Client($endpoint, $clientId, Mqtt3ProtocolVersion::MQTT_3_1_1, repository: $repository);
         $client->connect();
-        $client->subscribe($topic, static function (string $receivedTopic, string $message) use ($dieAbruptly): void {
+        $client->subscribe($topic, static function () use ($dieAbruptly): void {
             $dieAbruptly();
         }, QualityOfService::EXACTLY_ONCE);
 

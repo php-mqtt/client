@@ -40,7 +40,7 @@ final class RepositoryEventLog
         $index = $this->indexOf($event);
 
         if ($index === null) {
-            throw new \RuntimeException(sprintf('Event [%s] was not recorded. Recorded events: %s', $event, implode(', ', $this->events)));
+            throw new \PHPUnit\Framework\AssertionFailedError(sprintf('Event [%s] was not recorded. Recorded events: %s', $event, implode(', ', $this->events)));
         }
 
         return $index;

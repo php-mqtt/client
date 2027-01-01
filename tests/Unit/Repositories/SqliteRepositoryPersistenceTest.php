@@ -651,7 +651,8 @@ class SqliteRepositoryPersistenceTest extends TestCase
         unset($raw);
 
         try {
-            SqliteRepository::createForFile($path, 'incomplete-session');
+            $repository = SqliteRepository::createForFile($path, 'incomplete-session');
+            $this->assertInstanceOf(SqliteRepository::class, $repository);
             $this->fail('Expected a missing required column to be rejected at construction.');
         } catch (RepositoryException $exception) {
             $this->assertStringContainsString('required column', $exception->getMessage());
@@ -661,7 +662,8 @@ class SqliteRepositoryPersistenceTest extends TestCase
         $memory->exec('CREATE TABLE sessions (session_id TEXT PRIMARY KEY)');
 
         try {
-            new SqliteRepository($memory, 'preexisting-session');
+            $repository = new SqliteRepository($memory, 'preexisting-session');
+            $this->assertInstanceOf(SqliteRepository::class, $repository);
             $this->fail('Expected pre-existing tables without a schema version to be rejected.');
         } catch (RepositoryException $exception) {
             $this->assertStringContainsString('already contains tables', $exception->getMessage());
@@ -673,28 +675,32 @@ class SqliteRepositoryPersistenceTest extends TestCase
         $connection = $this->openRaw(':memory:');
 
         try {
-            new SqliteRepository($connection, '   ');
+            $repository = new SqliteRepository($connection, '   ');
+            $this->assertInstanceOf(SqliteRepository::class, $repository);
             $this->fail('Expected an invalid session namespace to be rejected.');
         } catch (\InvalidArgumentException) {
             $this->addToAssertionCount(1);
         }
 
         try {
-            new SqliteRepository($connection, 'session', -1);
+            $repository = new SqliteRepository($connection, 'session', -1);
+            $this->assertInstanceOf(SqliteRepository::class, $repository);
             $this->fail('Expected a negative busy timeout to be rejected.');
         } catch (\InvalidArgumentException) {
             $this->addToAssertionCount(1);
         }
 
         try {
-            new SqliteRepository($connection, 'session', 100, 'SOMETIMES');
+            $repository = new SqliteRepository($connection, 'session', 100, 'SOMETIMES');
+            $this->assertInstanceOf(SqliteRepository::class, $repository);
             $this->fail('Expected an unsupported synchronous mode to be rejected.');
         } catch (\InvalidArgumentException) {
             $this->addToAssertionCount(1);
         }
 
         try {
-            SqliteRepository::createForFile('', 'session');
+            $repository = SqliteRepository::createForFile('', 'session');
+            $this->assertInstanceOf(SqliteRepository::class, $repository);
             $this->fail('Expected an empty database path to be rejected.');
         } catch (\InvalidArgumentException) {
             $this->addToAssertionCount(1);

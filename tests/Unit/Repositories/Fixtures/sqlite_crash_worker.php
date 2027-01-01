@@ -35,9 +35,12 @@ $repository->initializeSession(new SessionDescriptor(ProtocolFamily::MQTT5, '5.0
 
 $now = new \DateTimeImmutable('2027-01-01T00:00:00.000000+00:00');
 
+const CRASH_TOPIC        = 'events/crash';
+const SUBSCRIPTION_FILTER = 'events/#';
+
 $dieAbruptly = static function (): never {
     if (function_exists('posix_kill') && function_exists('posix_getpid')) {
-        posix_kill(posix_getpid(), 9);
+        posix_kill(posix_getpid(), 9); // NOSONAR: intentionally simulate abrupt process death in crash-recovery fixture.
     }
 
     exit(137);
@@ -45,31 +48,31 @@ $dieAbruptly = static function (): never {
 
 switch ($scenario) {
     case 'after_pending_insert':
-        $repository->createPendingPublish('events/crash', 'payload', QualityOfService::AT_LEAST_ONCE, false);
+        $repository->createPendingPublish(CRASH_TOPIC, 'payload', QualityOfService::AT_LEAST_ONCE, false);
         break;
 
     case 'after_send':
-        $pending = $repository->createPendingPublish('events/crash', 'payload', QualityOfService::AT_LEAST_ONCE, false);
+        $pending = $repository->createPendingPublish(CRASH_TOPIC, 'payload', QualityOfService::AT_LEAST_ONCE, false);
         $repository->recordOutgoingTransmission($pending->messageId, $now);
         break;
 
     case 'after_pubrec':
-        $pending = $repository->createPendingPublish('events/crash', 'payload', QualityOfService::EXACTLY_ONCE, false);
+        $pending = $repository->createPendingPublish(CRASH_TOPIC, 'payload', QualityOfService::EXACTLY_ONCE, false);
         $repository->recordOutgoingTransmission($pending->messageId, $now);
         $repository->markOutgoingPublishReceived($pending->messageId, $now);
         break;
 
     case 'complete_subscribe':
-        $pending = $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $pending = $repository->createPendingSubscribe([new SubscriptionRecord(SUBSCRIPTION_FILTER, 1)]);
         $repository->recordOutgoingTransmission($pending->messageId, $now);
-        $repository->completeSubscribe($pending->messageId, [new SubscriptionRecord('events/#', 1)]);
+        $repository->completeSubscribe($pending->messageId, [new SubscriptionRecord(SUBSCRIPTION_FILTER, 1)]);
         break;
 
     case 'after_incoming_insert':
         $repository->insertPendingIncoming(new PendingIncomingPublish(
             messageId: 9,
             message: new ReceivedMessage('events/a', 'hello', QualityOfService::EXACTLY_ONCE, false, false, 9),
-            matchingSubscriptions: [new SubscriptionRecord('events/#', 2)]
+            matchingSubscriptions: [new SubscriptionRecord(SUBSCRIPTION_FILTER, 2)]
         ));
         break;
 

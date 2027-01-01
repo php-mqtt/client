@@ -53,8 +53,14 @@ use PhpMqtt\Client\UserProperty;
  *
  * @package PhpMqtt\Client\Repositories
  */
-final class SqliteRepository implements Repository
+final class SqliteRepository implements Repository // NOSONAR: cohesive Repository implementation.
 {
+    private const SQL_DELETE_SUBSCRIPTION          = 'DELETE FROM subscriptions WHERE session_id = :session_id AND topic_filter = :topic_filter';
+    private const SQL_SELECT_PENDING_OUTGOING      = 'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND packet_id = :packet_id';
+    private const SQL_UPDATE_SESSION_NEXT_SEQUENCE = 'UPDATE sessions SET next_sequence = :next_sequence, updated_at = :updated_at '
+        . 'WHERE session_id = :session_id';
+    private const SQL_INSERT_VALUES                = ') VALUES (';
+
     public const SCHEMA_VERSION = 1;
 
     public const DEFAULT_BUSY_TIMEOUT_MS = 5000;
@@ -643,7 +649,7 @@ final class SqliteRepository implements Repository
                 }
 
                 $this->execute(
-                    'DELETE FROM subscriptions WHERE session_id = :session_id AND topic_filter = :topic_filter',
+                    self::SQL_DELETE_SUBSCRIPTION,
                     ['session_id' => $this->sessionId, 'topic_filter' => $topicFilter]
                 );
             }
@@ -853,7 +859,7 @@ final class SqliteRepository implements Repository
 
         return $this->readTransaction(function () use ($messageId): ?PendingOutgoing {
             $row = $this->fetchOne(
-                'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND packet_id = :packet_id',
+                self::SQL_SELECT_PENDING_OUTGOING,
                 ['session_id' => $this->sessionId, 'packet_id' => $messageId]
             );
 
@@ -904,7 +910,7 @@ final class SqliteRepository implements Repository
     {
         return $this->writeTransaction(function () use ($messageId, $at): ?PendingOutgoing {
             $row = $this->fetchOne(
-                'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND packet_id = :packet_id',
+                self::SQL_SELECT_PENDING_OUTGOING,
                 ['session_id' => $this->sessionId, 'packet_id' => $messageId]
             );
 
@@ -951,7 +957,7 @@ final class SqliteRepository implements Repository
     {
         return $this->writeTransaction(function () use ($messageId): ?PendingPublish {
             $row = $this->fetchOne(
-                'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND packet_id = :packet_id',
+                self::SQL_SELECT_PENDING_OUTGOING,
                 ['session_id' => $this->sessionId, 'packet_id' => $messageId]
             );
 
@@ -989,7 +995,7 @@ final class SqliteRepository implements Repository
             );
 
             $this->execute(
-                'UPDATE sessions SET next_sequence = :next_sequence, updated_at = :updated_at WHERE session_id = :session_id',
+                self::SQL_UPDATE_SESSION_NEXT_SEQUENCE,
                 [
                     'next_sequence' => $pubRecSequence,
                     'updated_at'    => $this->nowMicroseconds(),
@@ -1012,7 +1018,7 @@ final class SqliteRepository implements Repository
     {
         return $this->writeTransaction(function () use ($messageId, $expectedKind, $expectedState): ?PendingOutgoing {
             $row = $this->fetchOne(
-                'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND packet_id = :packet_id',
+                self::SQL_SELECT_PENDING_OUTGOING,
                 ['session_id' => $this->sessionId, 'packet_id' => $messageId]
             );
 
@@ -1043,7 +1049,7 @@ final class SqliteRepository implements Repository
     {
         return $this->writeTransaction(function () use ($messageId, $acceptedSubscriptions): ?PendingSubscribe {
             $row = $this->fetchOne(
-                'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND packet_id = :packet_id',
+                self::SQL_SELECT_PENDING_OUTGOING,
                 ['session_id' => $this->sessionId, 'packet_id' => $messageId]
             );
 
@@ -1078,13 +1084,17 @@ final class SqliteRepository implements Repository
                 }
 
                 $nextSequence++;
-                $provisional = $existing !== null ? ($this->requireBool($existing, 'provisional') ? 1 : 0) : 0;
+                $provisional = 0;
+
+                if ($existing !== null) {
+                    $provisional = $this->requireBool($existing, 'provisional') ? 1 : 0;
+                }
 
                 $this->upsertSubscriptionRow($subscription, $nextSequence, $provisional, $record->sequence);
             }
 
             $this->execute(
-                'UPDATE sessions SET next_sequence = :next_sequence, updated_at = :updated_at WHERE session_id = :session_id',
+                self::SQL_UPDATE_SESSION_NEXT_SEQUENCE,
                 [
                     'next_sequence' => $nextSequence,
                     'updated_at'    => $this->nowMicroseconds(),
@@ -1103,7 +1113,7 @@ final class SqliteRepository implements Repository
     {
         return $this->writeTransaction(function () use ($messageId, $keepTopicFilters): ?PendingUnsubscribe {
             $row = $this->fetchOne(
-                'SELECT * FROM pending_outgoing WHERE session_id = :session_id AND packet_id = :packet_id',
+                self::SQL_SELECT_PENDING_OUTGOING,
                 ['session_id' => $this->sessionId, 'packet_id' => $messageId]
             );
 
@@ -1125,7 +1135,7 @@ final class SqliteRepository implements Repository
                 }
 
                 $this->execute(
-                    'DELETE FROM subscriptions WHERE session_id = :session_id AND topic_filter = :topic_filter',
+                    self::SQL_DELETE_SUBSCRIPTION,
                     ['session_id' => $this->sessionId, 'topic_filter' => $topicFilter]
                 );
             }
@@ -1166,7 +1176,7 @@ final class SqliteRepository implements Repository
             $properties = $message->properties;
 
             $this->execute(
-                'INSERT INTO pending_incoming (' . self::PENDING_INCOMING_COLUMNS . ') VALUES (' . self::PENDING_INCOMING_VALUES . ')',
+                'INSERT INTO pending_incoming (' . self::PENDING_INCOMING_COLUMNS . self::SQL_INSERT_VALUES . self::PENDING_INCOMING_VALUES . ')',
                 [
                     'session_id'                   => $this->sessionId,
                     'packet_id'                    => $incoming->messageId,
@@ -1293,12 +1303,16 @@ final class SqliteRepository implements Repository
 
             [, $nextSequence] = $this->loadSessionCounters();
             $sequence         = $nextSequence + 1;
-            $provisional      = $existing !== null ? ($this->requireBool($existing, 'provisional') ? 1 : 0) : 0;
+            $provisional      = 0;
+
+            if ($existing !== null) {
+                $provisional = $this->requireBool($existing, 'provisional') ? 1 : 0;
+            }
 
             $this->upsertSubscriptionRow($subscription, $sequence, $provisional, null);
 
             $this->execute(
-                'UPDATE sessions SET next_sequence = :next_sequence, updated_at = :updated_at WHERE session_id = :session_id',
+                self::SQL_UPDATE_SESSION_NEXT_SEQUENCE,
                 [
                     'next_sequence' => $sequence,
                     'updated_at'    => $this->nowMicroseconds(),
@@ -1315,7 +1329,7 @@ final class SqliteRepository implements Repository
     {
         return $this->writeTransaction(function () use ($topicFilter): bool {
             $statement = $this->execute(
-                'DELETE FROM subscriptions WHERE session_id = :session_id AND topic_filter = :topic_filter',
+                self::SQL_DELETE_SUBSCRIPTION,
                 ['session_id' => $this->sessionId, 'topic_filter' => $topicFilter]
             );
 
@@ -1899,7 +1913,7 @@ final class SqliteRepository implements Repository
             $parameters['packet_id'] = $candidate;
 
             $statement = $this->execute(
-                'INSERT INTO pending_outgoing (' . self::PENDING_OUTGOING_COLUMNS . ') VALUES (' . self::PENDING_OUTGOING_VALUES . ') '
+                'INSERT INTO pending_outgoing (' . self::PENDING_OUTGOING_COLUMNS . self::SQL_INSERT_VALUES . self::PENDING_OUTGOING_VALUES . ') '
                 . 'ON CONFLICT (session_id, packet_id) DO NOTHING',
                 $parameters,
                 $binaryParameters
@@ -1992,7 +2006,8 @@ final class SqliteRepository implements Repository
     {
         foreach (array_values($subscriptions) as $position => $subscription) {
             $this->execute(
-                'INSERT INTO pending_outgoing_subscriptions (' . self::SUBSCRIPTION_COLUMNS . ') VALUES (' . self::SUBSCRIPTION_VALUES . ')',
+                'INSERT INTO pending_outgoing_subscriptions ('
+                . self::SUBSCRIPTION_COLUMNS . self::SQL_INSERT_VALUES . self::SUBSCRIPTION_VALUES . ')',
                 $this->subscriptionParameters($subscription, [
                     'session_id' => $this->sessionId,
                     'packet_id'  => $messageId,
@@ -2011,7 +2026,8 @@ final class SqliteRepository implements Repository
     {
         foreach (array_values($subscriptions) as $position => $subscription) {
             $this->execute(
-                'INSERT INTO pending_incoming_subscriptions (' . self::SUBSCRIPTION_COLUMNS . ') VALUES (' . self::SUBSCRIPTION_VALUES . ')',
+                'INSERT INTO pending_incoming_subscriptions ('
+                . self::SUBSCRIPTION_COLUMNS . self::SQL_INSERT_VALUES . self::SUBSCRIPTION_VALUES . ')',
                 $this->subscriptionParameters($subscription, [
                     'session_id' => $this->sessionId,
                     'packet_id'  => $messageId,
@@ -2052,14 +2068,14 @@ final class SqliteRepository implements Repository
 
         if ($existing !== null) {
             $this->execute(
-                'DELETE FROM subscriptions WHERE session_id = :session_id AND topic_filter = :topic_filter',
+                self::SQL_DELETE_SUBSCRIPTION,
                 ['session_id' => $this->sessionId, 'topic_filter' => $subscription->topicFilter]
             );
         }
 
         $this->execute(
             'INSERT INTO subscriptions (session_id, topic_filter, sequence, quality_of_service, subscription_identifier, '
-            . 'no_local, retain_as_published, retain_handling, user_properties_json, source_sequence, provisional) VALUES ('
+            . 'no_local, retain_as_published, retain_handling, user_properties_json, source_sequence, provisional' . self::SQL_INSERT_VALUES
             . ':session_id, :topic_filter, :sequence, :quality_of_service, :subscription_identifier, :no_local, '
             . ':retain_as_published, :retain_handling, :user_properties_json, :source_sequence, :provisional)',
             array_merge($this->subscriptionParameters($subscription, ['session_id' => $this->sessionId]), [
@@ -2226,7 +2242,13 @@ final class SqliteRepository implements Repository
 
         try {
             if ($kind === OutgoingKind::PUBLISH) {
-                return $this->decodePendingPublish($row, $messageId, $state, $sequence, $sendAttempts, $lastSentAt, $pubRecSequence, $expiresAt);
+                return $this->decodePendingPublish($row, $messageId, $state, [
+                    'sequence'        => $sequence,
+                    'send_attempts'   => $sendAttempts,
+                    'last_sent_at'    => $lastSentAt,
+                    'pubrec_sequence' => $pubRecSequence,
+                    'expires_at'      => $expiresAt,
+                ]);
             }
 
             if ($kind === OutgoingKind::SUBSCRIBE) {
@@ -2274,19 +2296,22 @@ final class SqliteRepository implements Repository
      * Reconstructs a pending PUBLISH record from its pending_outgoing row.
      *
      * @param array<string, mixed> $row
+     * @param array<string, mixed> $context
      * @throws RepositoryException
      */
     private function decodePendingPublish(
         array $row,
         int $messageId,
         OutgoingState $state,
-        int $sequence,
-        int $sendAttempts,
-        ?DateTimeImmutable $lastSentAt,
-        ?int $pubRecSequence,
-        ?DateTimeImmutable $expiresAt,
+        array $context,
     ): PendingPublish
     {
+        $sequence       = $context['sequence'];
+        $sendAttempts   = $context['send_attempts'];
+        $lastSentAt     = $context['last_sent_at'];
+        $pubRecSequence = $context['pubrec_sequence'];
+        $expiresAt      = $context['expires_at'];
+
         if (($row['unsubscribe_filters_json'] ?? null) !== null) {
             throw new RepositoryException('Corrupt SQLite repository row: pending PUBLISH carries unsubscribe filters.');
         }

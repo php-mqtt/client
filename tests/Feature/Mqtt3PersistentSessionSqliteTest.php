@@ -139,7 +139,9 @@ class Mqtt3PersistentSessionSqliteTest extends TestCase
         $clientA->connect();
         $this->assertFalse($clientA->isSessionPresent());
 
-        $clientA->subscribe($topic, static function (): void {}, 1);
+        $clientA->subscribe($topic, static function (): void {
+            // Intentionally empty callback for subscription/persistence assertions.
+        }, 1);
         $this->waitFor(
             static fn (): bool => $repositoryA->countSubscriptions() === 1 && $repositoryA->countPendingOutgoing() === 0,
             static fn () => $clientA->loopOnce(0.0, true, 5000)
@@ -368,7 +370,9 @@ class Mqtt3PersistentSessionSqliteTest extends TestCase
         $repositoryA = SqliteRepository::createForFile($path, $identity);
         $clientA     = new Mqtt3Client($endpoint, $clientId, Mqtt3ProtocolVersion::MQTT_3_1_1, repository: $repositoryA);
         $clientA->connect();
-        $clientA->subscribe($topic, static function (): void {}, 1);
+        $clientA->subscribe($topic, static function (): void {
+            // Intentionally empty callback for subscription/persistence assertions.
+        }, 1);
         $this->waitFor(
             static fn (): bool => $repositoryA->countSubscriptions() === 1 && $repositoryA->countPendingOutgoing() === 0,
             static fn () => $clientA->loopOnce(0.0, true, 5000)
