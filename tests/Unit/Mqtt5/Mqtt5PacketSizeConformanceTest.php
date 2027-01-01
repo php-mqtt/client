@@ -73,34 +73,20 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $peer->autoAckUnsubscribe = false;
 
         match ($scenario) {
-            'subscribe' => $this->assertOversizedSubscribeRejected($peer, $client, $repository, $transport),
-            'unsubscribe' => $this->assertOversizedUnsubscribeRejected($peer, $client, $repository, $transport),
-            'pubrel' => $this->assertOversizedPubRelRejected($peer, $client, $repository, $transport),
-            'puback' => $this->assertOversizedPubAckRejected($peer, $client, $repository, $transport),
-            'pubrec' => $this->assertOversizedPubRecRejected($peer, $client, $repository, $transport),
-            'pubcomp' => $this->assertOversizedPubCompRejected($peer, $client, $repository, $transport),
-            'disconnect-reason-string' => $this->assertOversizedDisconnectRejected(
-                $peer,
-                $client,
-                $repository,
-                $transport,
-                new DisconnectOptions(reasonString: str_repeat('r', 40)),
-                'DISCONNECT reason string'
-            ),
-            'disconnect-user-property' => $this->assertOversizedDisconnectRejected(
-                $peer,
-                $client,
-                $repository,
-                $transport,
-                new DisconnectOptions(userProperties: [new UserProperty('k', str_repeat('v', 40))]),
-                'DISCONNECT user properties'
-            ),
-            'auth' => $this->assertOversizedAuthRejected($peer, $client, $transport),
+            'subscribe' => $this->assertSubscribeLimit($peer, $client, $repository, $transport),
+            'unsubscribe' => $this->assertUnsubscribeLimit($peer, $client, $repository, $transport),
+            'pubrel' => $this->assertPubRelLimit($peer, $client, $repository, $transport),
+            'puback' => $this->assertPubAckLimit($peer, $client, $repository, $transport),
+            'pubrec' => $this->assertPubRecLimit($peer, $client, $repository, $transport),
+            'pubcomp' => $this->assertPubCompLimit($peer, $client, $repository, $transport),
+            'disconnect-reason-string' => $this->assertDisconnectReason($peer, $client, $repository, $transport),
+            'disconnect-user-property' => $this->assertDisconnectProps($peer, $client, $repository, $transport),
+            'auth' => $this->assertAuthLimit($peer, $client, $transport),
             default => $this->fail(sprintf('Unknown oversized packet scenario [%s].', $scenario)),
         };
     }
 
-    private function assertOversizedSubscribeRejected($peer, $client, $repository, $transport): void
+    private function assertSubscribeLimit($peer, $client, $repository, $transport): void
     {
         $peer->connackProperties = ['maximumPacketSize' => 32];
         $client->connect($this->settings(cleanStart: true));
@@ -124,7 +110,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertTrue($client->isConnected());
     }
 
-    private function assertOversizedUnsubscribeRejected($peer, $client, $repository, $transport): void
+    private function assertUnsubscribeLimit($peer, $client, $repository, $transport): void
     {
         $peer->connackProperties = ['maximumPacketSize' => 32];
         $client->connect($this->settings(cleanStart: true));
@@ -146,7 +132,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertTrue($client->isConnected());
     }
 
-    private function assertOversizedPubRelRejected($peer, $client, $repository, $transport): void
+    private function assertPubRelLimit($peer, $client, $repository, $transport): void
     {
         $pending = $repository->createPendingPublish(
             'events/qos2',
@@ -178,7 +164,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertSame(1, $repository->countPendingOutgoing());
     }
 
-    private function assertOversizedPubAckRejected($peer, $client, $repository, $transport): void
+    private function assertPubAckLimit($peer, $client, $repository, $transport): void
     {
         $peer->connackProperties = ['maximumPacketSize' => 3];
         $client->connect($this->settings(cleanStart: true));
@@ -203,7 +189,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertFalse($client->isConnected());
     }
 
-    private function assertOversizedPubRecRejected($peer, $client, $repository, $transport): void
+    private function assertPubRecLimit($peer, $client, $repository, $transport): void
     {
         $peer->connackProperties = ['maximumPacketSize' => 3];
         $client->connect($this->settings(cleanStart: true));
@@ -228,7 +214,7 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertFalse($client->isConnected());
     }
 
-    private function assertOversizedPubCompRejected($peer, $client, $repository, $transport): void
+    private function assertPubCompLimit($peer, $client, $repository, $transport): void
     {
         $repository->insertPendingIncoming(new PendingIncomingPublish(
             messageId: 9,
@@ -268,29 +254,51 @@ class Mqtt5PacketSizeConformanceTest extends TestCase
         $this->assertFalse($client->isConnected());
     }
 
-    private function assertOversizedDisconnectRejected($peer, $client, $repository, $transport, $options, $description): void
+    private function assertDisconnectReason(ScriptedPeer $peer, Mqtt5Client $client, MemoryRepository $repository, FakePeerTransport $transport): void
     {
-        $peer->connackProperties = ['maximumPacketSize' => 10];
-        $client->connect($this->settings(cleanStart: true, sessionExpiryInterval: 60));
+        $this->assertDisconnectLimit(
+            $peer,
+            $client,
+            $repository,
+            $transport,
+            new DisconnectOptions(reasonString: str_repeat('r', 40))
+        );
+    }
 
-        $writtenBefore = $this->writtenBytes($transport);
-        $metadata      = $repository->getSessionMetadata();
+    private function assertDisconnectProps(ScriptedPeer $peer, Mqtt5Client $client, MemoryRepository $repository, FakePeerTransport $transport): void
+    {
+        $this->assertDisconnectLimit(
+            $peer,
+            $client,
+            $repository,
+            $transport,
+            new DisconnectOptions(userProperties: [new UserProperty('k', str_repeat('v', 40))])
+        );
+    }
+
+    private function assertDisconnectLimit(ScriptedPeer $p, Mqtt5Client $c, MemoryRepository $r, FakePeerTransport $t, DisconnectOptions $o): void
+    {
+        $p->connackProperties = ['maximumPacketSize' => 10];
+        $c->connect($this->settings(cleanStart: true, sessionExpiryInterval: 60));
+
+        $writtenBefore = $this->writtenBytes($t);
+        $metadata      = $r->getSessionMetadata();
 
         try {
-            $client->disconnectWithOptions($options);
-            $this->fail(sprintf('Expected oversized %s to be rejected.', $description));
+            $c->disconnectWithOptions($o);
+            $this->fail('Expected an oversized DISCONNECT packet to be rejected.');
         } catch (ProtocolViolationException $e) {
             $this->assertStringContainsString('maximum packet size', $e->getMessage());
         }
 
-        $this->assertSame($writtenBefore, $this->writtenBytes($transport));
-        $this->assertSame([], $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT));
-        $this->assertTrue($client->isConnected());
-        $this->assertEquals($metadata, $repository->getSessionMetadata());
-        $this->assertNull($repository->getSessionMetadata()?->sessionExpiresAt);
+        $this->assertSame($writtenBefore, $this->writtenBytes($t));
+        $this->assertSame([], $p->receivedPacketsOfType(Mqtt5Wire::DISCONNECT));
+        $this->assertTrue($c->isConnected());
+        $this->assertEquals($metadata, $r->getSessionMetadata());
+        $this->assertNull($r->getSessionMetadata()?->sessionExpiresAt);
     }
 
-    private function assertOversizedAuthRejected(ScriptedPeer $peer, Mqtt5Client $client, FakePeerTransport $transport): void
+    private function assertAuthLimit(ScriptedPeer $peer, Mqtt5Client $client, FakePeerTransport $transport): void
     {
         $peer->connackProperties = [
             'maximumPacketSize'    => 10,
