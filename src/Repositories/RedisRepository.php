@@ -146,7 +146,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                 return 0
             end
 
-            if not string.match(raw, '^[1-9][0-9]*$') then
+            if string.find(raw, '[^0-9]') or string.byte(raw, 1) == 48 then
                 return nil
             end
 
@@ -160,6 +160,10 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         end
 
         local function format_integer(value)
+            if value < 100000000000000 then
+                return tostring(value)
+            end
+
             return string.format('%.0f', value)
         end
 
@@ -194,19 +198,38 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         local in_generation_raw = '1'
         local sub_generation_raw = '1'
         local sequence_index_count_raw = '0'
+        local has_meta = false
 
         if field_count > 0 then
-            cursor_raw = redis.call('HGET', state_key, '@packet_id_cursor')
-            sequence_raw = redis.call('HGET', state_key, '@next_sequence')
-            max_sequence_raw = redis.call('HGET', state_key, '@max_sequence')
-            pending_raw = redis.call('HGET', state_key, '@pending_count')
-            pending_check_raw = redis.call('HGET', state_key, '@pending_count_check')
-            incoming_raw = redis.call('HGET', state_key, '@incoming_count')
-            subscription_raw = redis.call('HGET', state_key, '@subscription_count')
-            out_generation_raw = redis.call('HGET', state_key, '@out_generation')
-            in_generation_raw = redis.call('HGET', state_key, '@in_generation')
-            sub_generation_raw = redis.call('HGET', state_key, '@sub_generation')
-            sequence_index_count_raw = redis.call('HGET', state_key, '@sequence_index_count')
+            local counters = redis.call(
+                'HMGET',
+                state_key,
+                '@packet_id_cursor',
+                '@next_sequence',
+                '@max_sequence',
+                '@pending_count',
+                '@pending_count_check',
+                '@incoming_count',
+                '@subscription_count',
+                '@out_generation',
+                '@in_generation',
+                '@sub_generation',
+                '@sequence_index_count',
+                'meta'
+            )
+
+            cursor_raw = counters[1]
+            sequence_raw = counters[2]
+            max_sequence_raw = counters[3]
+            pending_raw = counters[4]
+            pending_check_raw = counters[5]
+            incoming_raw = counters[6]
+            subscription_raw = counters[7]
+            out_generation_raw = counters[8]
+            in_generation_raw = counters[9]
+            sub_generation_raw = counters[10]
+            sequence_index_count_raw = counters[11]
+            has_meta = counters[12] and counters[12] ~= false
 
             if not cursor_raw or not sequence_raw or not max_sequence_raw or not pending_raw or not pending_check_raw
                 or not incoming_raw or not subscription_raw or not out_generation_raw or not in_generation_raw
@@ -250,7 +273,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         if field_count > 0 then
             expected_fields = 11 + pending_count + incoming_count + subscription_count + sequence_index_count
 
-            if redis.call('HEXISTS', state_key, 'meta') == 1 then
+            if has_meta then
                 expected_fields = expected_fields + 1
             end
         end
@@ -287,13 +310,10 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         local sequence_text = format_integer(sequence)
         local sequence_field = 'seq:' .. generation_text .. ':' .. sequence_text
 
-        if redis.call('HEXISTS', state_key, sequence_field) == 1 then
-            return {-1, -1}
-        end
-
         local candidate = cursor
         local selected = 0
         local selected_field = ''
+        local sequence_checked = false
 
         for probe = 1, max_id do
             if candidate >= max_id then
@@ -303,7 +323,20 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             end
 
             local candidate_field = 'out:' .. generation_text .. ':' .. format_integer(candidate)
-            local existing = redis.call('HGET', state_key, candidate_field)
+            local existing
+
+            if not sequence_checked then
+                local pair = redis.call('HMGET', state_key, candidate_field, sequence_field)
+
+                if pair[2] then
+                    return {-1, -1}
+                end
+
+                sequence_checked = true
+                existing = pair[1]
+            else
+                existing = redis.call('HGET', state_key, candidate_field)
+            end
 
             if not existing or existing == '' then
                 selected = candidate
@@ -322,36 +355,59 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         local record = string.gsub(ARGV[1], '"messageId":null', '"messageId":' .. selected_text, 1)
         record = string.gsub(record, '"sequence":null', '"sequence":' .. sequence_text, 1)
 
-        redis.call(
-            'HSET',
-            state_key,
-            selected_field,
-            record,
-            sequence_field,
-            'o',
-            '@packet_id_cursor',
-            selected_text,
-            '@next_sequence',
-            sequence_text,
-            '@max_sequence',
-            sequence_text,
-            '@pending_count',
-            pending_text,
-            '@pending_count_check',
-            pending_text,
-            '@incoming_count',
-            incoming_raw,
-            '@subscription_count',
-            subscription_raw,
-            '@out_generation',
-            out_generation_raw,
-            '@in_generation',
-            in_generation_raw,
-            '@sub_generation',
-            sub_generation_raw,
-            '@sequence_index_count',
-            sequence_index_text
-        )
+        if field_count == 0 then
+            redis.call(
+                'HSET',
+                state_key,
+                selected_field,
+                record,
+                sequence_field,
+                'o',
+                '@packet_id_cursor',
+                selected_text,
+                '@next_sequence',
+                sequence_text,
+                '@max_sequence',
+                sequence_text,
+                '@pending_count',
+                pending_text,
+                '@pending_count_check',
+                pending_text,
+                '@incoming_count',
+                incoming_raw,
+                '@subscription_count',
+                subscription_raw,
+                '@out_generation',
+                out_generation_raw,
+                '@in_generation',
+                in_generation_raw,
+                '@sub_generation',
+                sub_generation_raw,
+                '@sequence_index_count',
+                sequence_index_text
+            )
+        else
+            redis.call(
+                'HSET',
+                state_key,
+                selected_field,
+                record,
+                sequence_field,
+                'o',
+                '@packet_id_cursor',
+                selected_text,
+                '@next_sequence',
+                sequence_text,
+                '@max_sequence',
+                sequence_text,
+                '@pending_count',
+                pending_text,
+                '@pending_count_check',
+                pending_text,
+                '@sequence_index_count',
+                sequence_index_text
+            )
+        end
 
         return {selected, sequence}
         LUA;
@@ -603,6 +659,9 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
 
     private string $stateKey;
 
+    /** @var array<string, string> */
+    private array $scriptShas = [];
+
     /**
      * Creates a new Redis repository bound to one logical session namespace.
      *
@@ -630,6 +689,10 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
 
         if (!is_a($connection, 'Redis')) {
             throw new RepositoryException('The RedisRepository requires an injected \\Redis connection instance.');
+        }
+
+        if (method_exists($connection, 'isConnected') && !$connection->isConnected()) {
+            throw new RepositoryException('Redis repository storage error: the injected Redis connection is not connected.');
         }
 
         if (trim($sessionId) === '') {
@@ -1921,14 +1984,21 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
      */
     private function evaluateLuaScript(string $script, array $keys, array $arguments): mixed
     {
-        $combined = array_merge(array_values($keys), array_values($arguments));
+        $combined = array_merge($keys, $arguments);
         $keyCount = count($keys);
-        $sha      = sha1($script); // NOSONAR: Redis EVALSHA protocol requires the SHA1 digest of the script.
+        $sha      = $this->scriptShas[$script] ??= sha1($script); // NOSONAR: Redis EVALSHA protocol requires the SHA1 digest of the script.
 
-        $result = $this->guardRedisCommand(
-            fn (): mixed => $this->connection->evalSha($sha, $combined, $keyCount),
-            'EVALSHA'
-        );
+        try {
+            $result = $this->connection->evalSha($sha, $combined, $keyCount);
+        } catch (RepositoryException | \InvalidArgumentException $exception) {
+            throw $exception;
+        } catch (\Throwable $exception) {
+            throw new RepositoryException(
+                sprintf('Redis repository storage error during EVALSHA: %s', $exception->getMessage()),
+                0,
+                $exception
+            );
+        }
 
         if ($result === false) {
             $error = $this->currentError();

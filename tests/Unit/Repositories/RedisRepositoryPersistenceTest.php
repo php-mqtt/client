@@ -1458,6 +1458,7 @@ class RedisRepositoryPersistenceTest extends TestCase
 
         try {
             $disconnected = new \Redis();
+            $disconnected->close();
             $repository   = new RedisRepository($disconnected, 'session', $this->keyPrefix);
             $this->assertInstanceOf(RedisRepository::class, $repository);
             $this->fail('Expected a disconnected Redis client to be rejected.');
