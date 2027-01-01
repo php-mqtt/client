@@ -17,17 +17,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 127.0.0.1:6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-
     strategy:
       fail-fast: false
       matrix:
@@ -56,9 +45,18 @@ jobs:
       - name: Install Composer dependencies
         run: composer install --prefer-dist
 
-      - name: Disable Redis persistence for stable test latency
+      - name: Start Redis on host networking for low-latency tests
         run: |
-          php -r '$r = new Redis(); $r->connect("127.0.0.1", 6379, 1.0); $r->rawCommand("CONFIG", "SET", "save", "");'
+          docker run --detach --rm --name redis --network host redis:7-alpine \
+            redis-server --save "" --appendonly no
+          for attempt in $(seq 1 30); do
+            if docker exec redis redis-cli ping >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs redis
+          exit 1
 
       - name: Generate certificates for tests
         run: |
@@ -122,17 +120,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
-    services:
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 127.0.0.1:6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -155,9 +142,18 @@ jobs:
       - name: Install Composer dependencies
         run: composer install --prefer-dist
 
-      - name: Disable Redis persistence for stable test latency
+      - name: Start Redis on host networking for low-latency tests
         run: |
-          php -r '$r = new Redis(); $r->connect("127.0.0.1", 6379, 1.0); $r->rawCommand("CONFIG", "SET", "save", "");'
+          docker run --detach --rm --name redis --network host redis:7-alpine \
+            redis-server --save "" --appendonly no
+          for attempt in $(seq 1 30); do
+            if docker exec redis redis-cli ping >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs redis
+          exit 1
 
       - name: Generate certificates for tests
         run: |
