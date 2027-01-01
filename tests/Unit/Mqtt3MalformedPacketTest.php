@@ -257,6 +257,7 @@ class Mqtt3MalformedPacketTest extends TestCase
         $processor = $this->processorFor($protocol);
 
         $this->expectException(InvalidMessageException::class);
+        $this->expectExceptionMessageMatches('/.+/');
 
         $processor->parseAndValidateMessage($packet);
     }
@@ -312,6 +313,7 @@ class Mqtt3MalformedPacketTest extends TestCase
         $processor = $this->processorFor($protocol);
 
         $this->expectException(ProtocolViolationException::class);
+        $this->expectExceptionMessage('unexpected control packet');
 
         $processor->parseAndValidateMessage(chr($firstByte) . chr(0x00));
     }

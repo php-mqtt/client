@@ -656,8 +656,11 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
     /**
      * Validates CONNACK acknowledge flags and session-present semantics for the protocol version.
+     *
+     * MQTT 3.1 accepts reserved CONNACK acknowledge flags; MQTT 3.1.1 overrides this hook
+     * to enforce the reserved bit and session-present rules.
      */
-    protected function validateConnectAcknowledgementFlags(int $acknowledgeFlags, int $errorCode): void
+    protected function validateConnectAcknowledgementFlags(int $acknowledgeFlags, int $errorCode): void // NOSONAR - intentional no-op hook.
     {
     }
 
