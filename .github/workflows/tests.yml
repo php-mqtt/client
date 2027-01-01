@@ -56,6 +56,10 @@ jobs:
       - name: Install Composer dependencies
         run: composer install --prefer-dist
 
+      - name: Disable Redis persistence for stable test latency
+        run: |
+          php -r '$r = new Redis(); $r->connect("127.0.0.1", 6379, 1.0); $r->rawCommand("CONFIG", "SET", "save", "");'
+
       - name: Generate certificates for tests
         run: |
           sh create-certificates.sh
@@ -150,6 +154,10 @@ jobs:
 
       - name: Install Composer dependencies
         run: composer install --prefer-dist
+
+      - name: Disable Redis persistence for stable test latency
+        run: |
+          php -r '$r = new Redis(); $r->connect("127.0.0.1", 6379, 1.0); $r->rawCommand("CONFIG", "SET", "save", "");'
 
       - name: Generate certificates for tests
         run: |
