@@ -942,7 +942,7 @@ class Mqtt3Client implements MqttClient
                     messageId: $messageId,
                     message: $receivedMessage,
                     expiresAt: null,
-                    matchingSubscriptions: $this->matchingSubscriptions((string) $message->getTopic()),
+                    matchingSubscriptions: $this->matchingSubscriptions((string) $message->getTopic(), includePendingWithActive: true),
                     receivedAt: $this->runtime->currentDateTimeImmutable()
                 ));
 
@@ -1235,12 +1235,16 @@ class Mqtt3Client implements MqttClient
     }
 
     /**
-     * Returns durable subscription records matching the topic, including pending SUBSCRIBE requests
-     * when no established subscription matches (MQTT 3.1.1 allows delivery before SUBACK).
+     * Returns durable subscription records matching the topic.
+     *
+     * When $includePendingWithActive is true, pending SUBSCRIBE requests are always merged into
+     * the result (latest per filter overrides the established record), as required for the QoS 2
+     * incoming snapshot (§7.4). Otherwise pending requests are only used when no established
+     * subscription matches (MQTT 3.1.1 allows delivery before SUBACK).
      *
      * @return SubscriptionRecord[]
      */
-    private function matchingSubscriptions(string $topic): array
+    private function matchingSubscriptions(string $topic, bool $includePendingWithActive = false): array
     {
         $subscribers = [];
 
@@ -1250,18 +1254,20 @@ class Mqtt3Client implements MqttClient
             }
         }
 
-        // MQTT 3.1.1 section 3.8.4 allows the broker to deliver a PUBLISH before SUBACK.
-        // Prefer established matches when the new subscription overlaps an existing one.
-        if ($subscribers === [] && $this->repository->countPendingOutgoing() > 0) {
-            foreach ($this->repository->getPendingOutgoingMessages() as $request) {
-                if (!$request instanceof PendingSubscribe) {
-                    continue;
-                }
+        if (!$includePendingWithActive && $subscribers !== []) {
+            return array_values($subscribers);
+        }
 
-                foreach ($request->subscriptions as $subscription) {
-                    if ($subscription->matchesTopic($topic)) {
-                        $subscribers[$subscription->topicFilter] = $subscription;
-                    }
+        // MQTT 3.1.1 section 3.8.4 allows the broker to deliver a PUBLISH before SUBACK.
+        // Let the latest pending SUBSCRIBE per filter override the established record.
+        foreach ($this->repository->getPendingOutgoingMessages() as $request) {
+            if (!$request instanceof PendingSubscribe) {
+                continue;
+            }
+
+            foreach ($request->subscriptions as $subscription) {
+                if ($subscription->matchesTopic($topic)) {
+                    $subscribers[$subscription->topicFilter] = $subscription;
                 }
             }
         }

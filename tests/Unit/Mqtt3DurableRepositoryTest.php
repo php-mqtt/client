@@ -429,6 +429,56 @@ class Mqtt3DurableRepositoryTest extends TestCase
         $this->assertCount(1, $pending);
     }
 
+    public function testQoS2SnapshotIncludesActiveAndLatestPendingSubscribeMatches(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/data', 1));
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(true));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect();
+
+        $activeDelivered   = [];
+        $wildcardDelivered = [];
+
+        $client->subscribe('events/data', static function (string $topic, string $message) use (&$activeDelivered): void {
+            $activeDelivered[] = [$topic, $message];
+        }, 1);
+        $client->subscribe('events/#', static function (string $topic, string $message) use (&$wildcardDelivered): void {
+            $wildcardDelivered[] = [$topic, $message];
+        }, 1);
+
+        $pendingSubscribe = null;
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof \PhpMqtt\Client\Persistence\PendingSubscribe) {
+                $pendingSubscribe = $pending;
+            }
+        }
+        $this->assertNotNull($pendingSubscribe);
+
+        // QoS 2 PUBLISH arrives before the overlapping pending SUBSCRIBE is acknowledged.
+        $client->receive((new Message(MessageType::PUBLISH, 2))->setMessageId(77)->setTopic('events/data')->setContent('value'));
+
+        $pendingIncoming = $repository->getPendingIncoming(77);
+        $this->assertNotNull($pendingIncoming);
+        $filters = array_map(
+            static fn (SubscriptionRecord $record): string => $record->topicFilter,
+            $pendingIncoming->matchingSubscriptions
+        );
+        sort($filters);
+        $this->assertSame(['events/#', 'events/data'], $filters);
+
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($pendingSubscribe->messageId)
+            ->setAcknowledgedQualityOfServices([1]));
+        $client->receive((new Message(MessageType::PUBLISH_RELEASE))->setMessageId(77));
+
+        $this->assertSame([['events/data', 'value']], $activeDelivered);
+        $this->assertSame([['events/data', 'value']], $wildcardDelivered);
+    }
+
     public function testSessionPresentZeroClearsPendingIncomingReplaysOutgoingAndResubscribes(): void
     {
         $repository = new MemoryRepository();
