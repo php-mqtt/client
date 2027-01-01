@@ -34,6 +34,10 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
     /**
      * {@inheritDoc}
+     *
+     * The optional offset allows reading from a consumed prefix of the buffer without copying
+     * the remaining bytes first. In that case {@see $bufferLength} is the number of unread bytes
+     * starting at {@see $offset}.
      */
     public function tryFindMessageInBuffer(
         string $buffer,

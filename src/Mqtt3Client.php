@@ -10,7 +10,6 @@ use PhpMqtt\Client\Concerns\ValidatesConfiguration;
 use PhpMqtt\Client\Concerns\ValidatesMqtt5Options;
 use PhpMqtt\Client\Contracts\Clock;
 use PhpMqtt\Client\Contracts\MqttClient;
-use PhpMqtt\Client\Contracts\MessageProcessor;
 use PhpMqtt\Client\Contracts\Repository;
 use PhpMqtt\Client\Contracts\Transport;
 use PhpMqtt\Client\Contracts\TransportFactory;
@@ -59,7 +58,7 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
     private Endpoint $endpoint;
     private string $clientId;
     private Mqtt3ProtocolVersion $protocol;
-    private MessageProcessor $messageProcessor;
+    private Mqtt31MessageProcessor $messageProcessor;
     private Repository $repository;
     private LoggerInterface $logger;
     private ClientRuntime $runtime;
