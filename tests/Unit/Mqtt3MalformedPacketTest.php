@@ -235,15 +235,27 @@ class Mqtt3MalformedPacketTest extends TestCase
     }
 
     /**
-     * @return array<string, array{Mqtt3ProtocolVersion, string}>
+     * @return array<string, array{Mqtt3ProtocolVersion, string, string}>
      */
     public function malformedRemainingLengthProvider(): array
     {
         return $this->withProtocols([
-            'truncated length field' => ["\x30\x80"],
-            'more than four length bytes' => ["\x30\x80\x80\x80\x80\x01"],
-            'non-minimal length encoding' => ["\x30\x80\x00"],
-            'truncated packet body' => ["\x30\x05\x00\x01a"],
+            'truncated length field' => [
+                "\x30\x80",
+                'The passed message could not be decoded.',
+            ],
+            'more than four length bytes' => [
+                "\x30\x80\x80\x80\x80\x01",
+                'The remaining length exceeds the maximum length of four bytes.',
+            ],
+            'non-minimal length encoding' => [
+                "\x30\x80\x00",
+                'The remaining length is not encoded using the minimum number of bytes.',
+            ],
+            'truncated packet body' => [
+                "\x30\x05\x00\x01a",
+                'The passed message could not be decoded.',
+            ],
         ]);
     }
 
@@ -252,12 +264,13 @@ class Mqtt3MalformedPacketTest extends TestCase
      */
     public function testRejectsMalformedRemainingLength(
         Mqtt3ProtocolVersion $protocol,
-        string $packet
+        string $packet,
+        string $expectedMessage
     ): void {
         $processor = $this->processorFor($protocol);
 
         $this->expectException(InvalidMessageException::class);
-        $this->expectExceptionMessageMatches('/.+/');
+        $this->expectExceptionMessage($expectedMessage);
 
         $processor->parseAndValidateMessage($packet);
     }
