@@ -995,13 +995,22 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
         while (true) {
             $data          = '';
             $requiredBytes = -1;
-            $hasMessage    = $this->messageProcessor->tryFindMessageInBuffer(
-                buffer: $receiveBuffer->raw(),
-                bufferLength: $receiveBuffer->length(),
-                message: $data,
-                requiredBytes: $requiredBytes,
-                offset: $receiveBuffer->offset()
-            );
+            $offset        = $receiveBuffer->offset();
+
+            $hasMessage = $offset === 0
+                ? $this->messageProcessor->tryFindMessageInBuffer(
+                    $receiveBuffer->raw(),
+                    $receiveBuffer->length(),
+                    $data,
+                    $requiredBytes
+                )
+                : $this->messageProcessor->tryFindMessageInBufferAtOffset(
+                    $receiveBuffer->raw(),
+                    $receiveBuffer->length(),
+                    $data,
+                    $requiredBytes,
+                    $offset
+                );
 
             // When there is no full message in the buffer, we stop processing for now and go on
             // with the next iteration.

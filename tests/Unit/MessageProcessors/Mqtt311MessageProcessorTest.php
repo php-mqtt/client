@@ -82,7 +82,7 @@ class Mqtt311MessageProcessorTest extends TestCase
 
         $found         = null;
         $requiredBytes = -1;
-        $result        = $this->messageProcessor->tryFindMessageInBuffer(
+        $result        = $this->messageProcessor->tryFindMessageInBufferAtOffset(
             $prefix . $message . hex2bin('44'),
             strlen($message) + 1,
             $found,
@@ -96,7 +96,7 @@ class Mqtt311MessageProcessorTest extends TestCase
 
         $found         = null;
         $requiredBytes = -1;
-        $result        = $this->messageProcessor->tryFindMessageInBuffer(
+        $result        = $this->messageProcessor->tryFindMessageInBufferAtOffset(
             $prefix . hex2bin('2002'),
             2,
             $found,
@@ -107,6 +107,117 @@ class Mqtt311MessageProcessorTest extends TestCase
         $this->assertFalse($result);
         $this->assertNull($found);
         $this->assertSame(4, $requiredBytes);
+
+        // Sequential messages at non-zero offsets are located independently.
+        $second        = hex2bin('40020001');
+        $buffer        = $prefix . $message . $second;
+        $offset        = strlen($prefix);
+        $found         = null;
+        $requiredBytes = -1;
+        $this->assertTrue($this->messageProcessor->tryFindMessageInBufferAtOffset($buffer, strlen($buffer) - $offset, $found, $requiredBytes, $offset));
+        $this->assertSame($message, $found);
+        $offset       += strlen($message);
+        $found         = null;
+        $requiredBytes = -1;
+        $this->assertTrue($this->messageProcessor->tryFindMessageInBufferAtOffset($buffer, strlen($buffer) - $offset, $found, $requiredBytes, $offset));
+        $this->assertSame($second, $found);
+    }
+
+    public function test_tryFindMessageInBufferAtOffset_handles_multibyte_lengths_and_rejects_invalid_bounds(): void
+    {
+        $prefix  = 'prefix';
+        $payload = str_repeat('x', 123);
+        $body    = pack('n', 3) . 'a/b' . $payload; // 128 bytes -> remaining length 80 01
+        $packet  = "\x30\x80\x01" . $body;
+
+        $found         = null;
+        $requiredBytes = -1;
+        $this->assertTrue($this->messageProcessor->tryFindMessageInBufferAtOffset(
+            $prefix . $packet . 'tail',
+            strlen($packet) + 1,
+            $found,
+            $requiredBytes,
+            strlen($prefix)
+        ));
+        $this->assertSame($packet, $found);
+
+        $found         = null;
+        $requiredBytes = -1;
+        $this->assertFalse($this->messageProcessor->tryFindMessageInBufferAtOffset(
+            $prefix . "\x30\x80\x01" . str_repeat('x', 20),
+            20,
+            $found,
+            $requiredBytes,
+            strlen($prefix)
+        ));
+        $this->assertNull($found);
+        $this->assertSame(131, $requiredBytes);
+
+        foreach ([-1, strlen($prefix) + 1] as $offset) {
+            $found         = null;
+            $requiredBytes = -1;
+            $this->assertFalse($this->messageProcessor->tryFindMessageInBufferAtOffset(
+                $prefix . "\x20\x02\x00\x00",
+                4,
+                $found,
+                $requiredBytes,
+                $offset
+            ));
+            $this->assertNull($found);
+            $this->assertSame(-1, $requiredBytes);
+        }
+
+        $found         = null;
+        $requiredBytes = -1;
+        $this->assertFalse($this->messageProcessor->tryFindMessageInBufferAtOffset(
+            $prefix . "\x20\x02\x00\x00",
+            18,
+            $found,
+            $requiredBytes,
+            strlen($prefix)
+        ));
+
+        try {
+            $this->messageProcessor->tryFindMessageInBufferAtOffset(
+                $prefix . "\x30\x81\x00",
+                3,
+                $found,
+                $requiredBytes,
+                strlen($prefix)
+            );
+            $this->fail('Expected a non-minimal remaining length to be rejected.');
+        } catch (InvalidMessageException) {
+            // Expected.
+        }
+
+        try {
+            $this->messageProcessor->tryFindMessageInBufferAtOffset(
+                $prefix . "\x30\x80\x80\x80\x80\x00",
+                5,
+                $found,
+                $requiredBytes,
+                strlen($prefix)
+            );
+            $this->fail('Expected an overlong remaining length to be rejected.');
+        } catch (InvalidMessageException) {
+            // Expected.
+        }
+    }
+
+    public function test_legacy_tryFindMessageInBuffer_override_signature_remains_compatible(): void
+    {
+        $processor = new class('test-client', new Logger('test.local', 1883, self::CLIENT_ID)) extends Mqtt311MessageProcessor {
+            public function tryFindMessageInBuffer(string $buffer, int $bufferLength, ?string &$message = null, int &$requiredBytes = -1): bool
+            {
+                return parent::tryFindMessageInBuffer($buffer, $bufferLength, $message, $requiredBytes);
+            }
+        };
+
+        $found         = null;
+        $requiredBytes = -1;
+
+        $this->assertTrue($processor->tryFindMessageInBuffer(hex2bin('20020000'), 4, $found, $requiredBytes));
+        $this->assertSame(hex2bin('20020000'), $found);
     }
 
     /**

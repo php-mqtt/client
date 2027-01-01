@@ -34,12 +34,21 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
     /**
      * {@inheritDoc}
+     */
+    public function tryFindMessageInBuffer(string $buffer, int $bufferLength, ?string &$message = null, int &$requiredBytes = -1): bool
+    {
+        return $this->tryFindMessageInBufferAtOffset($buffer, $bufferLength, $message, $requiredBytes);
+    }
+
+    /**
+     * Offset-aware variant of {@see tryFindMessageInBuffer()}.
      *
      * The optional offset allows reading from a consumed prefix of the buffer without copying
      * the remaining bytes first. In that case {@see $bufferLength} is the number of unread bytes
-     * starting at {@see $offset}.
+     * starting at {@see $offset}. Invalid bounds are treated as "no message found" rather than
+     * reading outside the supplied buffer.
      */
-    public function tryFindMessageInBuffer(
+    public function tryFindMessageInBufferAtOffset(
         string $buffer,
         int $bufferLength,
         ?string &$message = null,
@@ -47,6 +56,12 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         int $offset = 0,
     ): bool
     {
+        $bufferSize = strlen($buffer);
+
+        if ($bufferLength < 0 || $offset < 0 || $offset > $bufferSize || $bufferLength > $bufferSize - $offset) {
+            return false;
+        }
+
         // If we received no input, we can return immediately without doing work.
         if ($bufferLength === 0) {
             return false;
