@@ -96,12 +96,17 @@ final class RedisConnection
         $keys     = [];
 
         do {
+            $this->clearLastError();
             $found = $this->guardRedisCommand(
                 function () use (&$iterator, $pattern, $count): mixed {
                     return $this->connection->scan($iterator, $pattern, $count);
                 },
                 'SCAN'
             );
+
+            if ($found === false) {
+                throw $this->translateRedisError('SCAN');
+            }
 
             if (is_array($found)) {
                 foreach ($found as $key) {
@@ -606,6 +611,8 @@ final class RedisConnection
         $combined = array_merge($keys, $arguments);
         $keyCount = count($keys);
         $sha      = $this->scriptShas[$script] ??= sha1($script); // NOSONAR: Redis EVALSHA protocol requires the SHA1 digest of the script.
+
+        $this->clearLastError();
 
         try {
             $result = $this->connection->evalSha($sha, $combined, $keyCount);

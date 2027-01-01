@@ -371,9 +371,7 @@ Behaviour and operational notes:
 - **Schema versioning.** Schema metadata is stored under `<keyPrefix>schema` with version `1`. Opening
   a newer schema version throws `RepositorySchemaMismatchException` without modifying data; an older
   version `0` is migrated forward. `reset()` clears the session namespace only and leaves schema
-  metadata untouched. This repository has not been released yet; schema version `1` describes the
-  final per-collection layout, and Redis data written by earlier development snapshots of the same
-  unmerged feature branch is not a supported upgrade path.
+  metadata untouched.
 - **Server durability.** Redis persistence (AOF/RDB) and backups are the application's responsibility,
   just like SQLite backups. The repository guarantees atomic transitions and recovery of the last
   committed state on the Redis server; it does not configure Redis persistence itself.
