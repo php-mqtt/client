@@ -15,6 +15,8 @@ use PhpMqtt\Client\UserProperty;
  */
 final readonly class SubscriptionRecord
 {
+    private string $regexifiedTopicFilter;
+
     /**
      * Creates a new durable subscription record.
      *
@@ -30,6 +32,7 @@ final readonly class SubscriptionRecord
         public RetainHandling $retainHandling = RetainHandling::SEND_ALWAYS,
     )
     {
+        $this->regexifiedTopicFilter = TopicFilterMatcher::regexify($topicFilter);
     }
 
     /**
@@ -37,7 +40,7 @@ final readonly class SubscriptionRecord
      */
     public function matchesTopic(string $topicName): bool
     {
-        return TopicFilterMatcher::matches($this->topicFilter, $topicName);
+        return (bool) preg_match($this->regexifiedTopicFilter, $topicName);
     }
 
     /**
@@ -47,7 +50,11 @@ final readonly class SubscriptionRecord
      */
     public function getMatchedWildcards(string $topicName): array
     {
-        return TopicFilterMatcher::matchedWildcards($this->topicFilter, $topicName);
+        if (!preg_match($this->regexifiedTopicFilter, $topicName, $matches)) {
+            return [];
+        }
+
+        return array_slice(array: $matches, offset: 1);
     }
 
     /**

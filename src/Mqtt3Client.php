@@ -10,7 +10,6 @@ use PhpMqtt\Client\Concerns\ValidatesConfiguration;
 use PhpMqtt\Client\Concerns\ValidatesMqtt5Options;
 use PhpMqtt\Client\Contracts\Clock;
 use PhpMqtt\Client\Contracts\MqttClient;
-use PhpMqtt\Client\Contracts\MessageProcessor;
 use PhpMqtt\Client\Contracts\Repository;
 use PhpMqtt\Client\Contracts\Transport;
 use PhpMqtt\Client\Contracts\TransportFactory;
@@ -34,7 +33,6 @@ use PhpMqtt\Client\Persistence\ProtocolFamily;
 use PhpMqtt\Client\Persistence\SessionDescriptor;
 use PhpMqtt\Client\Persistence\SubscriptionRecord;
 use PhpMqtt\Client\Persistence\UtcTime;
-use PhpMqtt\Client\Protocol\Mqtt3\ConnectValidator;
 use PhpMqtt\Client\Protocol\Mqtt3\Wire as Mqtt3Wire;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\Runtime\ClientRuntime;
@@ -60,7 +58,7 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
     private Endpoint $endpoint;
     private string $clientId;
     private Mqtt3ProtocolVersion $protocol;
-    private MessageProcessor $messageProcessor;
+    private Mqtt31MessageProcessor $messageProcessor;
     private Repository $repository;
     private LoggerInterface $logger;
     private ClientRuntime $runtime;
@@ -91,6 +89,11 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
      * Whether the current connection was opened with the Clean Session flag set.
      */
     private bool $cleanSessionActive = false;
+
+    /**
+     * Prebuilt and validated CONNECT packet for the initial connect attempt, consumed by the handshake.
+     */
+    private ?string $pendingConnectPacket = null;
 
     /**
      * Constructs a new MQTT 3 client which subsequently supports publishing and subscribing.
@@ -179,7 +182,7 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
             throw new ConfigurationInvalidException('MQTT 5 connection options cannot be used with the MQTT 3 client.');
         }
 
-        ConnectValidator::validate($this->clientId, $settings, $this->protocol, $useCleanSession);
+        $connectPacket = $this->messageProcessor->buildConnectMessage($settings, $useCleanSession);
 
         $this->runtime->setSettings($settings);
 
@@ -194,7 +197,13 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
             $this->resetCleanSessionState();
         }
 
-        $this->connectInternal($useCleanSession);
+        $this->pendingConnectPacket = $connectPacket;
+
+        try {
+            $this->connectInternal($useCleanSession);
+        } finally {
+            $this->pendingConnectPacket = null;
+        }
 
         // Clean Session state MUST NOT be reused in a subsequent Session (MQTT-3.1.2-6).
         // Mark the session after a successful connect so disconnect and connection loss discard it.
@@ -470,7 +479,8 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
         try {
             $connectionHandshakeStartedAt = $this->runtime->now();
 
-            $data = $this->messageProcessor->buildConnectMessage($settings, $useCleanSession);
+            $data                       = $this->pendingConnectPacket ?? $this->messageProcessor->buildConnectMessage($settings, $useCleanSession);
+            $this->pendingConnectPacket = null;
 
             $this->logger->debug('Sending connection handshake to broker.');
 
@@ -980,15 +990,39 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
      */
     private function processMessageBuffer(): void
     {
+        $receiveBuffer = $this->runtime->getReceiveBuffer();
+        $legacyScanner = $this->usesLegacyMessageBufferScanner();
+
         while (true) {
             $data          = '';
             $requiredBytes = -1;
-            $hasMessage    = $this->messageProcessor->tryFindMessageInBuffer(
-                buffer: $this->runtime->getReceiveBuffer()->contents(),
-                bufferLength: $this->runtime->getReceiveBuffer()->length(),
-                message: $data,
-                requiredBytes: $requiredBytes
-            );
+            $offset        = $receiveBuffer->offset();
+
+            if ($legacyScanner) {
+                // Custom subclasses overriding the original four-argument scanner keep receiving
+                // a message-aligned buffer for every buffered message.
+                $hasMessage = $this->messageProcessor->tryFindMessageInBuffer(
+                    $receiveBuffer->contents(),
+                    $receiveBuffer->length(),
+                    $data,
+                    $requiredBytes
+                );
+            } elseif ($offset === 0) {
+                $hasMessage = $this->messageProcessor->tryFindMessageInBuffer(
+                    $receiveBuffer->raw(),
+                    $receiveBuffer->length(),
+                    $data,
+                    $requiredBytes
+                );
+            } else {
+                $hasMessage = $this->messageProcessor->tryFindMessageInBufferAtOffset(
+                    $receiveBuffer->raw(),
+                    $receiveBuffer->length(),
+                    $data,
+                    $requiredBytes,
+                    $offset
+                );
+            }
 
             // When there is no full message in the buffer, we stop processing for now and go on
             // with the next iteration.
@@ -997,7 +1031,7 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
             }
 
             // If we found a message, the buffer needs to be reduced by the message length.
-            $this->runtime->getReceiveBuffer()->consume(strlen($data));
+            $receiveBuffer->consume(strlen($data));
 
             // We then pass the message over to the message processor to parse and validate it.
             $message = $this->messageProcessor->parseAndValidateMessage($data);
@@ -1007,6 +1041,24 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
                 $this->handleMessage($message);
             }
         }
+    }
+
+    /**
+     * Determines whether the configured message processor overrides the legacy buffer scanner.
+     *
+     * Custom subclasses overriding {@see Mqtt31MessageProcessor::tryFindMessageInBuffer()} must keep
+     * receiving message-aligned buffers so their framing behavior is not bypassed by the zero-copy
+     * offset scan used for the built-in processors.
+     */
+    private function usesLegacyMessageBufferScanner(): bool
+    {
+        static $cache = [];
+
+        $class = $this->messageProcessor::class;
+
+        return $cache[$class] ??= (new \ReflectionMethod($class, 'tryFindMessageInBuffer'))
+            ->getDeclaringClass()
+            ->getName() !== Mqtt31MessageProcessor::class;
     }
 
     /**

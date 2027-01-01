@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhpMqtt\Client\Persistence;
 
 use DateTimeImmutable;
+use DateTimeZone;
 use PhpMqtt\Client\PublishOptions;
 
 /**
@@ -44,7 +45,9 @@ final readonly class PendingPublish extends PendingOutgoing
             pubRecSequence: $pubRecSequence
         );
 
-        $this->expiresAt = UtcTime::normalize($expiresAt);
+        $this->expiresAt = $expiresAt === null || $expiresAt->getTimezone()->getName() === 'UTC'
+            ? $expiresAt
+            : $expiresAt->setTimezone(new DateTimeZone('UTC'));
     }
 
     /**

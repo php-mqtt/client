@@ -851,6 +851,48 @@ class Mqtt3ValidationTest extends TestCase
         );
     }
 
+    public function testClientHonorsLegacyMessageProcessorOverrideForAllBufferedMessages(): void
+    {
+        $client = $this->createClient(Mqtt3ProtocolVersion::MQTT_3_1_1);
+        $client->prepareConnack();
+        $client->connect();
+
+        $processor = new class('test-client', new Logger('test.local', 1883, 'test-client')) extends Mqtt311MessageProcessor {
+            /** @var string[] */
+            public array $scannerBuffers = [];
+
+            /** @var string[] */
+            public array $scannedMessages = [];
+
+            public function tryFindMessageInBuffer(string $buffer, int $bufferLength, ?string &$message = null, int &$requiredBytes = -1): bool
+            {
+                $this->scannerBuffers[] = $buffer;
+                $result                 = parent::tryFindMessageInBuffer($buffer, $bufferLength, $message, $requiredBytes);
+
+                if ($result && $message !== null) {
+                    $this->scannedMessages[] = $message;
+                }
+
+                return $result;
+            }
+        };
+
+        $messageProcessor = new \ReflectionProperty(Mqtt3Client::class, 'messageProcessor');
+        $messageProcessor->setAccessible(true);
+        $messageProcessor->setValue($client, $processor);
+
+        $firstPacket  = $this->publishPacket('events/a', 'one');
+        $secondPacket = $this->publishPacket('events/b', 'two');
+
+        $client->testTransport->reads = [$firstPacket . $secondPacket];
+
+        $client->loopOnce(0.0);
+
+        $this->assertSame([$firstPacket . $secondPacket, $secondPacket, ''], $processor->scannerBuffers);
+        $this->assertSame([$firstPacket, $secondPacket], $processor->scannedMessages);
+        $this->assertTrue($client->isConnected());
+    }
+
     /**
      * @dataProvider protocolProvider
      */

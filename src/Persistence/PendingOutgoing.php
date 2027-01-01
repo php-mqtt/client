@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhpMqtt\Client\Persistence;
 
 use DateTimeImmutable;
+use DateTimeZone;
 
 /**
  * Immutable base record for a pending outgoing MQTT operation.
@@ -28,7 +29,9 @@ abstract readonly class PendingOutgoing
         public ?int $pubRecSequence = null,
     )
     {
-        $this->lastSentAt = UtcTime::normalize($lastSentAt);
+        $this->lastSentAt = $lastSentAt === null || $lastSentAt->getTimezone()->getName() === 'UTC'
+            ? $lastSentAt
+            : $lastSentAt->setTimezone(new DateTimeZone('UTC'));
     }
 
     /**

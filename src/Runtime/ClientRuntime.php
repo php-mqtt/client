@@ -39,6 +39,8 @@ class ClientRuntime
     private int $bytesSent                = 0;
     private int $connectionGeneration     = 0;
 
+    private static ?DateTimeZone $utcTimezone = null;
+
     /** @var \Closure(): void|null */
     private ?\Closure $connectionClosedHandler = null;
 
@@ -325,7 +327,19 @@ class ClientRuntime
      */
     public function currentDateTimeImmutable(): DateTimeImmutable
     {
-        return \PhpMqtt\Client\Persistence\UtcTime::now($this->clock)->toDateTimeImmutable();
+        $timestamp    = $this->clock->now();
+        $seconds      = (int) floor($timestamp);
+        $microseconds = (int) round(($timestamp - $seconds) * 1_000_000);
+
+        if ($microseconds >= 1_000_000) {
+            ++$seconds;
+            $microseconds = 0;
+        }
+
+        self::$utcTimezone ??= new DateTimeZone('UTC');
+
+        return (new DateTimeImmutable(sprintf('@%d.%06d', $seconds, $microseconds)))
+            ->setTimezone(self::$utcTimezone);
     }
 
     /**

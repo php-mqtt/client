@@ -26,22 +26,28 @@ final class Wire
      */
     public static function assertUtf8String(string $value, string $field, bool $allowEmpty = true): void
     {
-        if (!$allowEmpty && $value === '') {
+        $length = strlen($value);
+
+        if (!$allowEmpty && $length === 0) {
             throw new \InvalidArgumentException(sprintf('The %s may not be empty.', $field));
         }
 
-        if (strlen($value) > self::MAX_STRING_LENGTH) {
+        if ($length > self::MAX_STRING_LENGTH) {
             throw new \InvalidArgumentException(sprintf(
                 'The %s exceeds the maximum length of 65535 bytes.',
                 $field
             ));
         }
 
+        if ($value === '' || preg_match('/[\x00\x80-\xFF]/', $value) !== 1) {
+            return;
+        }
+
         if (str_contains(haystack: $value, needle: "\0")) {
             throw new \InvalidArgumentException(sprintf('The %s contains a null character.', $field));
         }
 
-        if ($value !== '' && preg_match('//u', $value) !== 1) {
+        if (preg_match('//u', $value) !== 1) {
             throw new \InvalidArgumentException(sprintf('The %s is not well-formed UTF-8.', $field));
         }
     }
@@ -53,6 +59,13 @@ final class Wire
      */
     public static function assertTopicName(string $topic, string $field = 'topic name'): void
     {
+        if ($topic !== ''
+            && strlen($topic) <= self::MAX_STRING_LENGTH
+            && preg_match('/[\x00+#\x80-\xFF]/', $topic) !== 1
+        ) {
+            return;
+        }
+
         self::assertUtf8String($topic, $field, false);
 
         if (str_contains(haystack: $topic, needle: '+') || str_contains(haystack: $topic, needle: '#')) {
