@@ -29,7 +29,7 @@ try {
     $client->connect(useCleanSession: true);
 
     // Register an event handler which logs all published messages of any topic and QoS level.
-    $handler = function (Mqtt3Client $client, string $topic, string $message, ?int $messageId, int $qualityOfService, bool $retain) use ($logger) {
+    $handler = function (Mqtt3Client $client, string $topic, string $message, ?int $messageId, int $qualityOfService) use ($logger) {
         $logger->info('Sending message [{messageId}] on topic [{topic}] using QoS {qos}: {message}', [
             'topic' => $topic,
             'message' => $message,

@@ -7,6 +7,7 @@ require __DIR__ . '/../shared/config.php';
 
 use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Examples\Shared\SimpleLogger;
+use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Exceptions\MqttClientException;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt3ProtocolVersion;
@@ -21,7 +22,7 @@ try {
     // Configure the CA file, client certificate and client key in shared/config.php. Peer and hostname
     // verification stay enabled; never disable them for a client-certificate connection in production.
     if (TLS_SERVER_CA_FILE === '' || TLS_CLIENT_CERTIFICATE_FILE === '' || TLS_CLIENT_CERTIFICATE_KEY_FILE === '') {
-        throw new \RuntimeException(
+        throw new ConfigurationInvalidException(
             'Configure TLS_SERVER_CA_FILE, TLS_CLIENT_CERTIFICATE_FILE and TLS_CLIENT_CERTIFICATE_KEY_FILE in examples/shared/config.php.'
         );
     }
@@ -59,7 +60,7 @@ try {
 
     // Gracefully terminate the connection to the broker.
     $client->disconnect();
-} catch (MqttClientException | \RuntimeException $e) {
+} catch (MqttClientException $e) {
     // MqttClientException is the base exception of all exceptions in the library. Catching it will catch all MQTT related exceptions.
     $logger->error('Connecting with TLS or publishing with QoS 0 failed. An exception occurred.', ['exception' => $e]);
 }

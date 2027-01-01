@@ -9,6 +9,7 @@ use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Examples\Shared\SimpleLogger;
 use PhpMqtt\Client\Exceptions\MqttClientException;
+use PhpMqtt\Client\Exceptions\RepositoryException;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\QualityOfService;
@@ -20,16 +21,16 @@ $logger = new SimpleLogger(logLevel: LogLevel::INFO);
 
 try {
     if (!class_exists(\Redis::class)) {
-        throw new \RuntimeException('The ext-redis extension is required to run this example.');
+        throw new RepositoryException('The ext-redis extension is required to run this example.');
     }
 
     $redis = new \Redis();
     try {
         if (!$redis->connect(host: REDIS_HOST, port: REDIS_PORT)) {
-            throw new \RuntimeException('Could not connect to Redis.');
+            throw new RepositoryException('Could not connect to Redis.');
         }
     } catch (\RedisException $e) {
-        throw new \RuntimeException('Could not connect to Redis: ' . $e->getMessage(), 0, $e);
+        throw new RepositoryException('Could not connect to Redis: ' . $e->getMessage(), 0, $e);
     }
 
     // A durable repository binds one client/session namespace to a Redis key prefix. The prefixes keep
@@ -70,7 +71,7 @@ try {
 
     // Gracefully terminate the connection to the broker.
     $client->disconnect();
-} catch (MqttClientException | \RuntimeException $e) {
+} catch (MqttClientException $e) {
     // MqttClientException is the base exception of all exceptions in the library. Catching it will catch all MQTT related exceptions.
     $logger->error('Publishing with the Redis repository failed. An exception occurred.', ['exception' => $e]);
 }

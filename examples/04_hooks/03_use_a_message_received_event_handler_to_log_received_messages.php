@@ -28,7 +28,7 @@ try {
     $client->connect(useCleanSession: true);
 
     // Register an event handler which is called whenever a message is received. In our case, we log every received message.
-    $handler = function (Mqtt3Client $client, string $topic, string $message, int $qualityOfService, bool $retained) use ($logger) {
+    $handler = function (Mqtt3Client $client, string $topic, string $message, int $qualityOfService) use ($logger) {
         $logger->info('Received message on topic [{topic}] with QoS {qos}: {message}', [
             'topic' => $topic,
             'message' => $message,

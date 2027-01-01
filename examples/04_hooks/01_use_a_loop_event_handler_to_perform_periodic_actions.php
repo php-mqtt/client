@@ -38,7 +38,7 @@ try {
         }
 
         // We fetch a random user JSON object as string.
-        $randomUser = file_get_contents('https://random-data-api.com/api/users/random_user');
+        $randomUser = file_get_contents(RANDOM_USER_API_URL);
 
         // Before publishing the details, we make sure the fetching actually worked.
         if ($randomUser === false) {
