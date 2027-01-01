@@ -1026,6 +1026,9 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
                 $this->logger->debug('Received ping response from the broker.');
                 $this->runtime->getPingTimer()->clearPingResponseExpectation();
                 break;
+            default:
+                // Other message types are not relevant for the broker-to-client direction.
+                break;
         }
     }
 
