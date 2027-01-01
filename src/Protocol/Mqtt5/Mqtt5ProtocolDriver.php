@@ -373,13 +373,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $metadata = $repository->getSessionMetadata();
 
         if ($metadata !== null) {
-            $now       = $runtime->currentDateTimeImmutable();
-            $expiresAt = $negotiatedInterval > 0
-                ? UtcTime::fromDateTimeImmutable($now)->plusSeconds($negotiatedInterval)->toDateTimeImmutable()
-                : null;
+            $now = $runtime->currentDateTimeImmutable();
 
+            // The session-expiry interval starts when the network connection ends, not at
+            // CONNACK. While connected, no local expiry deadline exists; disconnect paths
+            // persist the deadline using the effective interval.
             $repository->saveSessionMetadata(
-                $metadata->withLastConnectedAt($now)->withSessionExpiry($negotiatedInterval, $expiresAt)
+                $metadata->withLastConnectedAt($now)->withSessionExpiry($negotiatedInterval, null)
             );
         }
 
@@ -454,27 +454,37 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $runtime->writeToSocket($this->encodeOutboundPacket($this->getSession($session), $packet));
 
         $repository = $this->repository;
-        $metadata   = $repository?->getSessionMetadata();
         $interval   = $options?->sessionExpiryInterval
             ?? $this->negotiatedSessionExpiryInterval
             ?? $connectOptions?->sessionExpiryInterval
             ?? 0;
 
-        if ($repository !== null && $metadata !== null) {
-            $now       = $runtime->currentDateTimeImmutable();
-            $expiresAt = $interval > 0
-                ? UtcTime::fromDateTimeImmutable($now)->plusSeconds($interval)->toDateTimeImmutable()
-                : null;
-
-            $repository->saveSessionMetadata(
-                $metadata->withLastConnectedAt($now)->withSessionExpiry($interval, $expiresAt)
-            );
-        }
+        $this->persistSessionExpiryAfterDisconnect($runtime, $interval);
 
         if ($interval === 0 && $repository !== null) {
             $repository->discardSessionState(true);
             $this->verifiedSubscriptionFilters = [];
         }
+    }
+
+    /**
+     * Persists the local session-expiry deadline when the network connection ends.
+     */
+    private function persistSessionExpiryAfterDisconnect(ClientRuntime $runtime, int $interval): void
+    {
+        $repository = $this->repository;
+        $metadata   = $repository?->getSessionMetadata();
+
+        if ($repository === null || $metadata === null) {
+            return;
+        }
+
+        $now       = $runtime->currentDateTimeImmutable();
+        $expiresAt = $interval > 0
+            ? UtcTime::fromDateTimeImmutable($now)->plusSeconds($interval)->toDateTimeImmutable()
+            : null;
+
+        $repository->saveSessionMetadata($metadata->withSessionExpiry($interval, $expiresAt));
     }
 
     /**
@@ -670,21 +680,20 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             if (!$needsWire) {
+                $isChanged     = $activeRecord !== null && !$matchesActive;
+                $bindNow       = !$isChanged;
                 $priorExists   = $registry->has($filter);
                 $priorCallback = $registry->getCallback($filter);
 
-                $registry->bind($filter, $subscriptionOptions->callback);
+                if ($bindNow) {
+                    $registry->bind($filter, $subscriptionOptions->callback);
+                }
 
                 if (isset($this->pendingSubscriptionBindings[$filter])
                     && $this->pendingSubscriptionBindings[$filter]['record']->matchesRequest($requestedRecord)
                 ) {
                     $this->pendingSubscriptionBindings[$filter]['callback'] = $subscriptionOptions->callback;
-                    $this->pendingSubscriptionBindings[$filter]['bindNow']  = true;
-
-                    if (!$this->pendingSubscriptionBindings[$filter]['priorExists']) {
-                        $this->pendingSubscriptionBindings[$filter]['priorExists']   = $priorExists;
-                        $this->pendingSubscriptionBindings[$filter]['priorCallback'] = $priorCallback;
-                    }
+                    $this->pendingSubscriptionBindings[$filter]['bindNow']  = $bindNow;
                 }
 
                 continue;
@@ -994,6 +1003,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             // A protocol-violating or malformed broker packet makes the connection unusable.
             // Close it locally before reporting the violation so the client cannot continue
             // operating on corrupted protocol state.
+            $interval = $this->negotiatedSessionExpiryInterval
+                ?? $this->connectOptions?->sessionExpiryInterval
+                ?? 0;
+            $this->persistSessionExpiryAfterDisconnect($runtime, $interval);
+
             $this->getSession($session)->markDisconnected();
             $runtime->closeTransport();
 
@@ -1594,6 +1608,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $this->logServerDisconnect(runtime: $runtime, disconnect: $serverDisconnect, when: 'after the connection was established');
 
+        $interval = $packet->sessionExpiryInterval
+            ?? $this->negotiatedSessionExpiryInterval
+            ?? $this->connectOptions?->sessionExpiryInterval
+            ?? 0;
+
+        $this->persistSessionExpiryAfterDisconnect($runtime, $interval);
+
         $session->markDisconnected();
         $runtime->closeTransport();
 
@@ -1628,6 +1649,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
         }
 
+        // Durable state is discarded atomically before runtime handles are settled.
+        $repository->discardSessionState(true, array_keys($pendingUnsubscribeFilters));
+
         $this->settlePendingHandles($message);
 
         $this->pendingPublishQueue         = new \SplQueue();
@@ -1636,12 +1660,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $this->pendingSubscriptionBindings = [];
         $this->pendingUnsubscribes         = [];
         $this->verifiedSubscriptionFilters = [];
-
-        $repository->discardSessionState(true);
-
-        foreach (array_keys($pendingUnsubscribeFilters) as $topicFilter) {
-            $repository->removeSubscription($topicFilter);
-        }
 
         $this->knownSubscriptionIdentifiers = [];
 
@@ -2158,9 +2176,33 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $this->checkPendingPublishCapabilities($session->getConnectionInfo(), $repository);
         $this->rebuildPendingPublishQueue($repository);
-        $this->flushPendingOutgoingMessages($session, $runtime, false);
+
+        // Replay order per RFC §7.2/§8.3: PUBREL-pending publishes first by pubRecSequence,
+        // then all remaining pending outgoing operations in ascending sequence order.
+        $pubRelPending = [];
+        $otherPending  = [];
 
         foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof PendingPublish && $pending->isAwaitingPubComp()) {
+                $pubRelPending[] = $pending;
+            } else {
+                $otherPending[] = $pending;
+            }
+        }
+
+        usort(
+            array: $pubRelPending,
+            callback: static fn (PendingPublish $left, PendingPublish $right): int => ($left->pubRecSequence ?? PHP_INT_MAX)
+                <=> ($right->pubRecSequence ?? PHP_INT_MAX)
+        );
+
+        foreach (array_merge($pubRelPending, $otherPending) as $pending) {
+            if ($pending instanceof PendingPublish) {
+                $this->replayPendingPublishRecord($session, $runtime, $repository, $pending);
+
+                continue;
+            }
+
             if ($pending instanceof PendingSubscribe) {
                 $this->ensurePendingSubscribeOperationFromRecord($pending, $runtime);
                 $encoded = $this->encodeOutboundPacket($session, $this->buildSubscribePacketFromRecord($pending));
@@ -2181,6 +2223,99 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             $runtime->writeToSocket($encoded);
         }
+    }
+
+    /**
+     * Replays one durable pending publish record without reordering across other record kinds.
+     *
+     * @throws ConnectingToBrokerFailedException
+     * @throws DataTransferException
+     */
+    private function replayPendingPublishRecord(
+        Mqtt5Session $session,
+        ClientRuntime $runtime,
+        Repository $repository,
+        PendingPublish $pending,
+    ): void
+    {
+        $packetId = $pending->messageId;
+
+        if ($session->isPublishInFlight($packetId) || !$this->hasPublishCredit($session)) {
+            return;
+        }
+
+        $now       = $runtime->currentDateTimeImmutable();
+        $nowMicros = UtcTime::fromDateTimeImmutable($now)->toMicroseconds();
+
+        if ($pending->isAwaitingPubComp()) {
+            $encoded = $this->encodeOutboundPacket($session, new PubRelPacket($packetId));
+
+            $session->markPublishInFlight($packetId);
+            $repository->recordOutgoingTransmission($packetId, $now);
+            $runtime->writeToSocket($encoded);
+            unset($this->expiringPublishIds[$packetId]);
+
+            return;
+        }
+
+        if ($pending->expiresAt !== null && $this->isPendingPublishExpired($pending, $nowMicros)) {
+            $this->discardExpiredPublish($session, $packetId);
+            unset($this->expiringPublishIds[$packetId]);
+
+            return;
+        }
+
+        $options    = $pending->publishOptions;
+        $properties = $this->buildPublishProperties(
+            options: $options,
+            messageExpiryInterval: $this->effectiveExpiryInterval($pending, $nowMicros),
+            omitTopicAlias: $this->shouldOmitTopicAliasOnReplay($session, $options)
+        );
+
+        $packet = new PublishPacket(
+            topic: $pending->topicName,
+            payload: $pending->payload,
+            qualityOfService: $pending->qualityOfService,
+            duplicate: $pending->hasBeenSent(),
+            retain: $pending->retain,
+            packetId: $packetId,
+            properties: $properties
+        );
+
+        $encoded = $this->codec->encode($packet);
+        $maximum = $session->getConnectionInfo()?->maximumPacketSize;
+
+        if ($maximum !== null && strlen($encoded) > $maximum) {
+            if ($pending->hasBeenSent()) {
+                // Never delete an unacknowledged in-flight record: it remains durable and
+                // recovery aborts rather than silently dropping the QoS exchange.
+                throw new ConnectingToBrokerFailedException(
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    error: sprintf(
+                        'Cannot resume PUBLISH [%d] because it exceeds the maximum packet size [%d] negotiated by the broker.',
+                        $packetId,
+                        $maximum
+                    )
+                );
+            }
+
+            $repository->removePendingOutgoing($packetId, OutgoingKind::PUBLISH, $pending->state);
+            $this->settlePublishHandle(packetId: $packetId, result: new AcknowledgementResult(
+                reasonCode: ReasonCode::PACKET_TOO_LARGE,
+                reasonString: 'The pending message exceeds the maximum packet size negotiated by the broker.',
+                userProperties: [],
+                packetId: $packetId
+            ));
+            unset($this->expiringPublishIds[$packetId]);
+
+            return;
+        }
+
+        $this->registerOutboundTopicAlias($session, $packet);
+        $session->markPublishInFlight($packetId);
+        $repository->recordOutgoingTransmission($packetId, $now);
+        $runtime->writeToSocket($encoded);
+        unset($this->expiringPublishIds[$packetId]);
     }
 
     /**
@@ -2363,6 +2498,17 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $maximum = $session->getConnectionInfo()?->maximumPacketSize;
 
             if ($maximum !== null && strlen($encoded) > $maximum) {
+                if ($pending->hasBeenSent()) {
+                    throw new ConnectingToBrokerFailedException(
+                        code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                        error: sprintf(
+                            'Cannot resume PUBLISH [%d] because it exceeds the maximum packet size [%d] negotiated by the broker.',
+                            $packetId,
+                            $maximum
+                        )
+                    );
+                }
+
                 $repository->removePendingOutgoing($packetId, OutgoingKind::PUBLISH, $pending->state);
                 $this->settlePublishHandle(packetId: $packetId, result: new AcknowledgementResult(
                     reasonCode: ReasonCode::PACKET_TOO_LARGE,
@@ -3001,7 +3147,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $repository    = $this->getRepository();
         $filterResults = [];
         $reasonCodes   = [];
-        $retained      = [];
+        $keepFilters   = [];
 
         foreach ($filters as $index => $topicFilter) {
             $reasonCode          = $packet->reasonCodes[$index];
@@ -3009,19 +3155,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $filterResults[]     = new TopicFilterResult($topicFilter, $reasonCode);
 
             if ($reasonCode->isError() || isset($pending['replaced'][$topicFilter])) {
-                $active = $this->findActiveSubscription($topicFilter);
-
-                if ($active !== null) {
-                    $retained[] = $active;
-                }
+                $keepFilters[] = $topicFilter;
             }
         }
 
-        $repository->completeUnsubscribe($packet->packetId);
-
-        foreach ($retained as $subscriptionRecord) {
-            $repository->upsertSubscription($subscriptionRecord);
-        }
+        // One atomic transition removes the pending request and only the subscriptions the
+        // broker actually removed; rejected or concurrently replaced filters stay intact.
+        $repository->completeUnsubscribe($packet->packetId, $keepFilters);
 
         unset($this->pendingUnsubscribes[$packet->packetId]);
 

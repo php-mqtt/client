@@ -6,6 +6,7 @@ namespace Tests\Unit\Mqtt5;
 
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Endpoint;
+use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\Persistence\PendingIncomingPublish;
@@ -325,6 +326,16 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $this->assertNotNull($handle);
         $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::SUBSCRIBE));
 
+        // Repeating the changed subscribe while pending must not bind the new callback early
+        // or send a duplicate wire request.
+        $repeated = $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions(
+            'events/#',
+            2,
+            callback: $newCallback
+        )));
+        $this->assertNull($repeated);
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::SUBSCRIBE));
+
         // Prior working callback is retained until SUBACK accepts the changed request.
         $peer->sendPublish('events/a', 'before', qos: 0);
         $client->loopOnce(0.0);
@@ -379,7 +390,9 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $this->assertSame(1, $repository->countPendingIncoming());
         $this->assertGreaterThanOrEqual(1, $repository->countPendingOutgoing());
 
-        // Advance past the negotiated 60 second session expiry and reconstruct the client process.
+        // Disconnect cleanly (session expiry starts when the network connection ends), then
+        // advance past the negotiated 60 second session expiry and reconstruct the client process.
+        $client1->disconnectWithOptions();
         $clock->advance(61.0);
         $peer->connackSessionPresent = false;
 
@@ -405,7 +418,105 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $this->assertSame('events/#', $connection2Subscribes[0]->decoded['subscriptions'][0]['filter']);
 
         $metadata = $repository->getSessionMetadata();
-        $this->assertNotNull($metadata?->sessionExpiresAt);
-        $this->assertGreaterThan($clock->now(), (float) $metadata->sessionExpiresAt->format('U.u'));
+        $this->assertNotNull($metadata);
+        $this->assertSame(60, $metadata->sessionExpiryInterval);
+        $this->assertNull($metadata->sessionExpiresAt);
+
+        $client2->disconnectWithOptions();
+        $metadataAfterDisconnect = $repository->getSessionMetadata();
+        $this->assertNotNull($metadataAfterDisconnect?->sessionExpiresAt);
+        $this->assertGreaterThan($clock->now(), (float) $metadataAfterDisconnect->sessionExpiresAt->format('U.u'));
+    }
+
+    public function testConnectedSessionDoesNotExpireWhileConnectionRemainsLive(): void
+    {
+        $peer                        = new ScriptedPeer();
+        $peer->autoAckPublish        = false;
+        $peer->connackSessionPresent = false;
+
+        $clock      = new FakeClock(1_700_000_000.0);
+        $repository = new MemoryRepository();
+        $client     = $this->createClient($peer, $repository, $clock);
+
+        $client->connect($this->settings());
+
+        $handle = $client->publishWithOptions('events/live', 'payload', QualityOfService::AT_LEAST_ONCE);
+        $this->assertNotNull($handle);
+        $this->assertFalse($handle->isSettled());
+
+        // While the connection remained live, the negotiated expiry interval has not started.
+        $clock->advance(61.0);
+        $peer->connackSessionPresent = true;
+        $client->connect($this->settings());
+
+        $connects = $peer->receivedPacketsOfType(Mqtt5Wire::CONNECT);
+        $this->assertCount(2, $connects);
+        $this->assertFalse($connects[1]->decoded['cleanStart']);
+        $this->assertFalse($handle->isSettled());
+        $this->assertSame(1, $repository->countPendingOutgoing());
+    }
+
+    public function testReplayOrdersPendingRecordsBySequenceAfterPubRelPendingRecords(): void
+    {
+        $peer                        = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+
+        $repository = new MemoryRepository();
+        $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $repository->createPendingPublish('events/out', 'payload', QualityOfService::AT_LEAST_ONCE, false);
+
+        $client = $this->createClient($peer, $repository);
+        $peer->clearReceivedPackets();
+        $client->connect($this->settings());
+
+        $this->assertSame(
+            [Mqtt5Wire::CONNECT, Mqtt5Wire::SUBSCRIBE, Mqtt5Wire::PUBLISH],
+            $peer->receivedTypes()
+        );
+    }
+
+    public function testReplaySendsPubRelPendingRecordsBeforeEarlierSequenceRecords(): void
+    {
+        $peer                        = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+
+        $repository = new MemoryRepository();
+        $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $publish = $repository->createPendingPublish('events/q2', 'payload', QualityOfService::EXACTLY_ONCE, false);
+        $time    = new \DateTimeImmutable('@1700000000');
+        $repository->recordOutgoingTransmission($publish->messageId, $time);
+        $repository->markOutgoingPublishReceived($publish->messageId, $time);
+
+        $client = $this->createClient($peer, $repository);
+        $peer->clearReceivedPackets();
+        $client->connect($this->settings());
+
+        $this->assertSame(
+            [Mqtt5Wire::CONNECT, Mqtt5Wire::PUBREL, Mqtt5Wire::SUBSCRIBE],
+            $peer->receivedTypes()
+        );
+    }
+
+    public function testOversizedInFlightReplayAbortsAndKeepsPendingRecord(): void
+    {
+        $peer                        = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+        $peer->connackProperties     = ['maximumPacketSize' => 32];
+
+        $repository = new MemoryRepository();
+        $publish    = $repository->createPendingPublish('events/big', str_repeat('x', 100), QualityOfService::AT_LEAST_ONCE, false);
+        $repository->recordOutgoingTransmission($publish->messageId, new \DateTimeImmutable('@1700000000'));
+
+        $client = $this->createClient($peer, $repository);
+
+        try {
+            $client->connect($this->settings());
+            $this->fail('Expected replay to abort for an oversized already-transmitted publish.');
+        } catch (ConnectingToBrokerFailedException $e) {
+            $this->assertStringContainsString('maximum packet size', $e->getMessage());
+        }
+
+        $this->assertInstanceOf(PendingPublish::class, $repository->getPendingOutgoing($publish->messageId));
+        $this->assertSame(1, $repository->countPendingOutgoing());
     }
 }

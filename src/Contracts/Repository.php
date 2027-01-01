@@ -49,7 +49,13 @@ interface Repository
     /**
      * Persists updated session metadata for the bound session.
      *
+     * The session descriptor must remain identical to the descriptor bound by
+     * {@see self::initializeSession()}. The only permitted descriptor change is a
+     * broker-assigned client identifier on an otherwise empty session (no pending
+     * outgoing/incoming records, no subscriptions and untouched ID/sequence state).
+     *
      * @throws RepositoryException
+     * @throws \PhpMqtt\Client\Exceptions\RepositorySessionMismatchException
      */
     public function saveSessionMetadata(SessionMetadata $metadata): void;
 
@@ -64,9 +70,13 @@ interface Repository
      *
      * Clears pending outgoing and pending incoming records and resets the packet identifier cursor
      * and sequences. When `$keepSubscriptions` is true, active local subscription records are retained
-     * for re-subscription. Session metadata and descriptor are retained.
+     * for re-subscription, except topic filters listed in `$removeTopicFilters` which are removed
+     * atomically in the same transition (used to finish in-flight UNSUBSCRIBE requests before
+     * settling runtime handles). Session metadata and descriptor are retained.
+     *
+     * @param string[] $removeTopicFilters
      */
-    public function discardSessionState(bool $keepSubscriptions): void;
+    public function discardSessionState(bool $keepSubscriptions, array $removeTopicFilters = []): void;
 
     /**
      * Clears only pending incoming QoS 2 state.
@@ -163,9 +173,13 @@ interface Repository
     public function completeSubscribe(int $messageId, array $acceptedSubscriptions): ?PendingSubscribe;
 
     /**
-     * Atomically verifies and deletes a pending UNSUBSCRIBE and removes the matching active subscriptions.
+     * Atomically verifies and deletes a pending UNSUBSCRIBE and removes the matching active subscriptions
+     * except topic filters listed in `$keepTopicFilters` (rejected filters or filters replaced by a newer
+     * SUBSCRIBE while the UNSUBSCRIBE was pending).
+     *
+     * @param string[] $keepTopicFilters
      */
-    public function completeUnsubscribe(int $messageId): ?PendingUnsubscribe;
+    public function completeUnsubscribe(int $messageId, array $keepTopicFilters = []): ?PendingUnsubscribe;
 
     /**
      * Returns the number of pending outgoing records.

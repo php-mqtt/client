@@ -81,7 +81,34 @@ class MemoryRepository implements Repository
      */
     public function saveSessionMetadata(SessionMetadata $metadata): void
     {
+        if ($this->metadata !== null && !$this->metadata->descriptor->equals($metadata->descriptor)) {
+            $existing    = $this->metadata->descriptor;
+            $incoming    = $metadata->descriptor;
+            $sameBinding = $existing->protocolFamily === $incoming->protocolFamily
+                && $existing->protocolVersion === $incoming->protocolVersion
+                && $existing->serverIdentity === $incoming->serverIdentity;
+
+            // MQTT 5 brokers may assign a client identifier during CONNECT. Allow only that
+            // narrow descriptor update, and only while no session-scoped state exists; any
+            // pending state or subscription would otherwise become bound to a foreign session.
+            if (!$sameBinding || !$this->hasEmptySessionState()) {
+                throw new RepositorySessionMismatchException($existing, $incoming);
+            }
+        }
+
         $this->metadata = $metadata;
+    }
+
+    /**
+     * Determines whether no durable wire state has been created in this session.
+     */
+    private function hasEmptySessionState(): bool
+    {
+        return $this->packetIdCursor === 0
+            && $this->nextSequence === 0
+            && $this->pendingOutgoing === []
+            && $this->pendingIncoming === []
+            && $this->subscriptions === [];
     }
 
     /**
@@ -101,7 +128,7 @@ class MemoryRepository implements Repository
     /**
      * {@inheritDoc}
      */
-    public function discardSessionState(bool $keepSubscriptions): void
+    public function discardSessionState(bool $keepSubscriptions, array $removeTopicFilters = []): void
     {
         $this->pendingOutgoing = [];
         $this->pendingIncoming = [];
@@ -113,6 +140,10 @@ class MemoryRepository implements Repository
             $this->nextSequence          = 0;
 
             return;
+        }
+
+        foreach ($removeTopicFilters as $topicFilter) {
+            unset($this->subscriptions[$topicFilter], $this->subscriptionSequences[$topicFilter]);
         }
 
         $sequence = 0;
@@ -355,7 +386,7 @@ class MemoryRepository implements Repository
     /**
      * {@inheritDoc}
      */
-    public function completeUnsubscribe(int $messageId): ?PendingUnsubscribe
+    public function completeUnsubscribe(int $messageId, array $keepTopicFilters = []): ?PendingUnsubscribe
     {
         $record = $this->pendingOutgoing[$messageId] ?? null;
 
@@ -366,6 +397,10 @@ class MemoryRepository implements Repository
         unset($this->pendingOutgoing[$messageId]);
 
         foreach ($record->topicFilters as $topicFilter) {
+            if (in_array($topicFilter, $keepTopicFilters, true)) {
+                continue;
+            }
+
             $this->removeSubscription($topicFilter);
         }
 

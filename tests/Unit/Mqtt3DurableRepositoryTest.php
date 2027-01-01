@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
+use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Message;
 use PhpMqtt\Client\MessageType;
@@ -147,6 +148,16 @@ class Mqtt3DurableRepositoryTest extends TestCase
         $this->assertCount(1, $pending);
         $this->assertSame(1, $pending[0]->subscriptions[0]->qualityOfService);
 
+        // Before SUBACK, the prior callback stays active; repeating the changed subscribe
+        // must not bind the new callback early or send a duplicate request.
+        $transport->written = [];
+        $client->subscribe('events/#', $newCb, 1);
+        $this->assertSame([], $transport->written);
+
+        $delivered = [];
+        $client->receive((new Message(MessageType::PUBLISH, 0))->setTopic('events/a')->setContent('early'));
+        $this->assertSame([['old', 'early']], $delivered);
+
         // Reject the changed subscription: prior record and callback stay in place.
         $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))->setMessageId($pending[0]->messageId)->setAcknowledgedQualityOfServices([128]));
 
@@ -157,6 +168,82 @@ class Mqtt3DurableRepositoryTest extends TestCase
         $delivered = [];
         $client->receive((new Message(MessageType::PUBLISH, 0))->setTopic('events/a')->setContent('value'));
         $this->assertSame([['old', 'value']], $delivered);
+    }
+
+    public function testSessionPresentZeroAcceptedSubAckVerifiesFilterAndPendingQosMismatchSendsRequest(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(false));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect();
+
+        $subscribeRequest = null;
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof \PhpMqtt\Client\Persistence\PendingSubscribe) {
+                $subscribeRequest = $pending;
+            }
+        }
+        $this->assertNotNull($subscribeRequest);
+
+        $transport->written = [];
+        $client->subscribe('events/#', static function (): void {
+        }, 1);
+        $this->assertSame([], $transport->written);
+
+        // After Session Present 0, a successful SUBACK makes the filter verified for this connection.
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($subscribeRequest->messageId)
+            ->setAcknowledgedQualityOfServices([1]));
+
+        $transport->written = [];
+        $client->subscribe('events/#', static function (): void {
+        }, 1);
+        $this->assertSame([], $transport->written);
+
+        // A pending request with a different QoS is not equivalent and must trigger a new request.
+        $client->subscribe('alerts/#', static function (): void {
+        }, 1);
+        $transport->written = [];
+        $client->subscribe('alerts/#', static function (): void {
+        }, 2);
+
+        $this->assertCount(1, $transport->written);
+        $pending = array_values(array_filter(
+            $repository->getPendingOutgoingMessages(),
+            static fn ($record): bool => $record instanceof \PhpMqtt\Client\Persistence\PendingSubscribe
+        ));
+        $this->assertCount(2, $pending);
+    }
+
+    public function testWriteFailureAutoReconnectReplaysPendingPublishExactlyOnce(): void
+    {
+        $repository = new MemoryRepository();
+        $transport  = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(true));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect((new ConnectionSettings())->setReconnectAutomatically(true));
+        $transport->written = [];
+
+        // The first PUBLISH write fails; reconnect recovery replays the pending PUBLISH
+        // with DUP=1. The stale original PUBLISH bytes must not be retried a second time.
+        $this->prepareConnack($transport, $this->connack311(true));
+        $transport->failWriteAttempts = 1;
+
+        $client->publish('events/out', 'payload', QualityOfService::AT_LEAST_ONCE);
+
+        $publishes = array_values(array_filter(
+            $transport->written,
+            static fn (string $packet): bool => (ord($packet[0]) & 0xF0) === 0x30
+        ));
+
+        $this->assertCount(1, $publishes);
+        $this->assertSame(0x3a, ord($publishes[0][0]));
+        $this->assertCount(1, $repository->getPendingOutgoingMessages());
     }
 
     public function testSessionPresentZeroClearsPendingIncomingReplaysOutgoingAndResubscribes(): void

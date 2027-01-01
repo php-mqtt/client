@@ -209,7 +209,10 @@ class Mqtt3Client implements MqttClient
 
         $this->runtime->markConnected();
 
-        $this->pendingSubscribeOperations  = [];
+        if (!$isAutoReconnect) {
+            $this->pendingSubscribeOperations = [];
+        }
+
         $this->verifiedSubscriptionFilters = [];
 
         if (!$useCleanSession) {
@@ -273,6 +276,8 @@ class Mqtt3Client implements MqttClient
      */
     private function replayPendingOutgoing(): void
     {
+        $generation = $this->runtime->getConnectionGeneration();
+
         foreach ($this->repository->getPendingOutgoingMessages() as $pending) {
             $wasQueued = $pending->state === OutgoingState::QUEUED;
             $recorded  = $this->repository->recordOutgoingTransmission($pending->messageId, $this->runtime->currentDateTimeImmutable());
@@ -295,11 +300,16 @@ class Mqtt3Client implements MqttClient
                     );
                 }
             } elseif ($recorded instanceof PendingSubscribe) {
-                $data = $this->messageProcessor->buildSubscribeMessage($recorded->messageId, $recorded->subscriptions, true);
+                $data = $this->messageProcessor->buildSubscribeMessage($recorded->messageId, $recorded->subscriptions, !$wasQueued);
                 $this->writeToSocketWithAutoReconnect($data);
             } elseif ($recorded instanceof PendingUnsubscribe) {
-                $data = $this->messageProcessor->buildUnsubscribeMessage($recorded->messageId, $recorded->topicFilters, true);
+                $data = $this->messageProcessor->buildUnsubscribeMessage($recorded->messageId, $recorded->topicFilters, !$wasQueued);
                 $this->writeToSocketWithAutoReconnect($data);
+            }
+
+            if ($this->runtime->getConnectionGeneration() !== $generation) {
+                // A reconnect during replay already re-entered recovery for the latest state.
+                return;
             }
         }
     }
@@ -310,6 +320,7 @@ class Mqtt3Client implements MqttClient
     private function resubscribeActiveSubscriptions(): void
     {
         $pendingFilters = $this->getPendingSubscriptionFilters();
+        $generation     = $this->runtime->getConnectionGeneration();
 
         foreach ($this->repository->getSubscriptions() as $subscription) {
             if (isset($pendingFilters[$subscription->topicFilter])) {
@@ -325,6 +336,10 @@ class Mqtt3Client implements MqttClient
 
             $data = $this->messageProcessor->buildSubscribeMessage($recorded->messageId, $recorded->subscriptions);
             $this->writeToSocketWithAutoReconnect($data);
+
+            if ($this->runtime->getConnectionGeneration() !== $generation) {
+                return;
+            }
         }
     }
 
@@ -627,7 +642,7 @@ class Mqtt3Client implements MqttClient
         $registry           = $this->runtime->getSubscriptionRegistry();
         $requestedRecord    = new SubscriptionRecord($topicFilter, $qualityOfService);
         $activeRecord       = $this->findActiveSubscription($topicFilter);
-        $pendingSubscribe   = $this->findPendingSubscribeForFilter($topicFilter);
+        $pendingSubscribe   = $this->findEquivalentPendingSubscribeForFilter($topicFilter, $requestedRecord);
         $pendingUnsubscribe = $this->hasPendingUnsubscribeForFilter($topicFilter);
 
         $matchesActive = $activeRecord !== null && $activeRecord->matchesRequest($requestedRecord);
@@ -638,23 +653,28 @@ class Mqtt3Client implements MqttClient
         if ($pendingSubscribe !== null && !$pendingUnsubscribe) {
             $priorExists   = $registry->has($topicFilter);
             $priorCallback = $registry->getCallback($topicFilter);
+            $isNew         = $activeRecord === null;
+            $isChanged     = $activeRecord !== null && !$matchesActive;
+            $bindNow       = !$isChanged;
 
-            $registry->bind($topicFilter, $callback);
+            if ($bindNow) {
+                $registry->bind($topicFilter, $callback);
+            }
 
             if (!isset($this->pendingSubscribeOperations[$pendingSubscribe->messageId][$topicFilter])) {
                 $this->pendingSubscribeOperations[$pendingSubscribe->messageId][$topicFilter] = [
                     'callback' => $callback === null ? null : \Closure::fromCallable($callback),
                     'priorExists' => $priorExists,
                     'priorCallback' => $priorCallback,
-                    'bindNow' => true,
-                    'isNew' => $activeRecord === null,
-                    'isChanged' => $activeRecord !== null && !$matchesActive,
+                    'bindNow' => $bindNow,
+                    'isNew' => $isNew,
+                    'isChanged' => $isChanged,
                 ];
             } else {
                 $operation = &$this->pendingSubscribeOperations[$pendingSubscribe->messageId];
 
                 $operation[$topicFilter]['callback'] = $callback === null ? null : \Closure::fromCallable($callback);
-                $operation[$topicFilter]['bindNow']  = true;
+                $operation[$topicFilter]['bindNow']  = $bindNow;
             }
 
             return;
@@ -712,9 +732,9 @@ class Mqtt3Client implements MqttClient
     }
 
     /**
-     * Finds a pending SUBSCRIBE request containing the exact topic filter.
+     * Finds a pending SUBSCRIBE request containing an equivalent subscription for the exact topic filter.
      */
-    private function findPendingSubscribeForFilter(string $topicFilter): ?PendingSubscribe
+    private function findEquivalentPendingSubscribeForFilter(string $topicFilter, SubscriptionRecord $requested): ?PendingSubscribe
     {
         foreach ($this->repository->getPendingOutgoingMessages() as $pending) {
             if (!$pending instanceof PendingSubscribe) {
@@ -722,7 +742,7 @@ class Mqtt3Client implements MqttClient
             }
 
             foreach ($pending->subscriptions as $subscription) {
-                if ($subscription->topicFilter === $topicFilter) {
+                if ($subscription->topicFilter === $topicFilter && $subscription->matchesRequest($requested)) {
                     return $pending;
                 }
             }
@@ -750,11 +770,7 @@ class Mqtt3Client implements MqttClient
      */
     private function isSubscriptionVerified(string $topicFilter): bool
     {
-        if ($this->sessionPresent === null) {
-            return isset($this->verifiedSubscriptionFilters[$topicFilter]);
-        }
-
-        return $this->sessionPresent === true && isset($this->verifiedSubscriptionFilters[$topicFilter]);
+        return isset($this->verifiedSubscriptionFilters[$topicFilter]);
     }
 
     /**
@@ -1284,10 +1300,11 @@ class Mqtt3Client implements MqttClient
      */
     protected function resendPendingMessages(): void
     {
-        $cutoff   = UtcTime::now($this->runtime->getClock())
+        $cutoff     = UtcTime::now($this->runtime->getClock())
             ->plusSeconds(-$this->runtime->getSettings()->getResendTimeout())
             ->toDateTimeImmutable();
-        $messages = $this->repository->getPendingOutgoingLastSentBefore($cutoff);
+        $messages   = $this->repository->getPendingOutgoingLastSentBefore($cutoff);
+        $generation = $this->runtime->getConnectionGeneration();
 
         foreach ($messages as $pending) {
             $now      = $this->runtime->currentDateTimeImmutable();
@@ -1330,6 +1347,11 @@ class Mqtt3Client implements MqttClient
                 $this->writeToSocketWithAutoReconnect($data);
             } else {
                 throw new InvalidMessageException('Unexpected message type encountered while resending pending messages.');
+            }
+
+            if ($this->runtime->getConnectionGeneration() !== $generation) {
+                // Reconnect recovery replays the complete durable pending set; stop this scan.
+                return;
             }
         }
     }

@@ -44,6 +44,7 @@ class ClientRuntime
     private ?float $lastPingAt                = null;
     private ?float $pingResponseExpectedUntil = null;
     private ?int $connectionKeepAliveInterval = null;
+    private int $connectionGeneration         = 0;
 
     /** @var \Closure(bool): void|null */
     private ?\Closure $reconnectHandler = null;
@@ -545,9 +546,18 @@ class ClientRuntime
                 throw $e;
             }
 
-            // Retry writing to the socket. If this fails again, the exception is thrown as-is.
-            $this->writeToSocket($data, $length);
+            // Do not retry the original bytes after reconnecting. Reconnect recovery rebuilds
+            // and replays durable pending operations from the repository; retrying stale bytes
+            // would duplicate persisted operations or resend obsolete acknowledgements.
         }
+    }
+
+    /**
+     * Returns the monotonically increasing connection generation, incremented after a successful reconnect.
+     */
+    public function getConnectionGeneration(): int
+    {
+        return $this->connectionGeneration;
     }
 
     /**
@@ -657,6 +667,7 @@ class ClientRuntime
         for ($i = 1; $i <= $maxReconnectAttempts; $i++) {
             try {
                 ($this->reconnectHandler)(true);
+                $this->connectionGeneration++;
 
                 return;
             } catch (ConnectingToBrokerFailedException $e) {

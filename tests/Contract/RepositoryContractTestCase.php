@@ -484,4 +484,51 @@ abstract class RepositoryContractTestCase extends TestCase
         $this->assertNull($repository->getSessionMetadata());
         $this->assertSame(0, $repository->countPendingOutgoing());
     }
+
+    public function testC9SessionMetadataDescriptorProtectionAndAtomicRemovalHelpers(): void
+    {
+        $repository = $this->createRepository();
+        $descriptor = $this->descriptor();
+        $repository->initializeSession($descriptor);
+
+        $repository->saveSessionMetadata(new SessionMetadata($descriptor)->withSessionExpiry(30, $this->utc(100)));
+
+        $repository->upsertSubscription(new SubscriptionRecord('a/#', 0));
+        $repository->upsertSubscription(new SubscriptionRecord('b/#', 1));
+
+        try {
+            $repository->saveSessionMetadata(new SessionMetadata($this->descriptor(clientId: 'other-client')));
+            $this->fail('Expected descriptor mismatch to be rejected while durable state exists.');
+        } catch (RepositorySessionMismatchException) {
+            $this->assertTrue($repository->getSessionMetadata()?->descriptor->equals($descriptor));
+        }
+
+        $pending = $repository->createPendingUnsubscribe(['a/#', 'b/#']);
+        $removed = $repository->completeUnsubscribe($pending->messageId, ['b/#']);
+
+        $this->assertInstanceOf(PendingUnsubscribe::class, $removed);
+        $this->assertSame(['b/#'], array_map(static fn (SubscriptionRecord $r) => $r->topicFilter, $repository->getSubscriptions()));
+
+        $repository->upsertSubscription(new SubscriptionRecord('c/#', 2));
+        $repository->discardSessionState(true, ['c/#']);
+        $this->assertSame(['b/#'], array_map(static fn (SubscriptionRecord $r) => $r->topicFilter, $repository->getSubscriptions()));
+
+        // An otherwise empty session may absorb a broker-assigned client identifier, but
+        // a later descriptor change must fail once durable state exists.
+        $fresh = $this->createRepository();
+        $fresh->initializeSession($descriptor);
+
+        $assigned = $this->descriptor(clientId: 'assigned-client');
+        $fresh->saveSessionMetadata(new SessionMetadata($assigned));
+        $this->assertTrue($fresh->getSessionMetadata()?->descriptor->equals($assigned));
+
+        $fresh->createPendingPublish('x/y', 'payload', 1, false);
+
+        try {
+            $fresh->saveSessionMetadata(new SessionMetadata($this->descriptor(clientId: 'third-client')));
+            $this->fail('Expected descriptor mismatch to be rejected after pending state exists.');
+        } catch (RepositorySessionMismatchException) {
+            $this->assertTrue($fresh->getSessionMetadata()?->descriptor->equals($assigned));
+        }
+    }
 }
