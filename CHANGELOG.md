@@ -43,6 +43,7 @@
 
 ### Fixed
 
+- MQTT 3 CONNECT, topic and filter validation now rejects invalid UTF-8, U+0000, oversized length-prefixed strings, passwords without a user name, wildcard or empty topic names/filters, and invalid last-will/credential fields before any wire bytes are written. MQTT 3.1 keeps its documented legacy limits (1–23 character ClientIds, UTF-8 Passwords, and 7-bit ASCII Will Messages without U+0000), while MQTT 3.1.1 allows zero-length ClientIds with Clean Session set and binary passwords and Will Messages. Empty SUBSCRIBE and UNSUBSCRIBE subscription lists are rejected before encoding. Inbound MQTT 3 PUBLISH topics with forbidden characters are rejected as protocol violations and close the network connection. MQTT 3 application payloads remain binary and may contain NUL and arbitrary bytes; the MQTT 3.1.1 processor no longer rejects U+0000 in the payload.
 - Fixed MQTT 5 outbound topic-alias handling so repeated alias-only PUBLISH packets preserve the topic established for the alias on the current connection instead of overwriting it with an empty topic. Queued and replayed QoS 1/2 publishes now keep the full topic for reconnect replay, while empty topics without an established alias are still rejected.
 
 ## Version `v3.0.0` (MQTT 5 support)

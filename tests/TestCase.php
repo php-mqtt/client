@@ -67,10 +67,12 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
 
     /**
      * Generates a unique client identifier so broker-backed tests stay isolated.
+     *
+     * The identifier is kept within the 23 character MQTT 3.1 client identifier limit.
      */
     protected function uniqueClientId(string $prefix = 'test-client'): string
     {
-        return $prefix . '-' . bin2hex(random_bytes(8));
+        return substr($prefix, 0, 15) . bin2hex(random_bytes(4));
     }
 
     /**

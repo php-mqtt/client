@@ -23,8 +23,13 @@ trait TranscodesData
     protected function buildLengthPrefixedString(string $data): string
     {
         $length = strlen($data);
-        $msb    = $length >> 8;
-        $lsb    = $length % 256;
+
+        if ($length > 65_535) {
+            throw new \InvalidArgumentException('A length-prefixed string exceeds the maximum length of 65535 bytes.');
+        }
+
+        $msb = $length >> 8;
+        $lsb = $length % 256;
 
         return chr($msb) . chr($lsb) . $data;
     }

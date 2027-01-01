@@ -34,6 +34,8 @@ use PhpMqtt\Client\Persistence\ProtocolFamily;
 use PhpMqtt\Client\Persistence\SessionDescriptor;
 use PhpMqtt\Client\Persistence\SubscriptionRecord;
 use PhpMqtt\Client\Persistence\UtcTime;
+use PhpMqtt\Client\Protocol\Mqtt3\ConnectValidator;
+use PhpMqtt\Client\Protocol\Mqtt3\Wire as Mqtt3Wire;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\Runtime\SystemClock;
@@ -177,6 +179,8 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
             throw new ConfigurationInvalidException('MQTT 5 connection options cannot be used with the MQTT 3 client.');
         }
 
+        ConnectValidator::validate($this->clientId, $settings, $this->protocol, $useCleanSession);
+
         $this->runtime->setSettings($settings);
 
         // Because a clean session would make reconnects inherently more complex since all subscriptions would need to be replayed after reconnecting,
@@ -228,7 +232,7 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
 
             $this->establishSocketConnection();
             $this->performConnectionHandshake($useCleanSession);
-        } catch (ConnectingToBrokerFailedException $e) {
+        } catch (\Throwable $e) {
             $this->closeSocket();
 
             throw $e;
@@ -636,6 +640,7 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
     public function publish(string $topic, string $message, int $qualityOfService = QualityOfService::AT_MOST_ONCE, bool $retain = false): void
     {
         $this->ensureConnected();
+        Mqtt3Wire::assertTopicName($topic);
         $this->validateQualityOfService($qualityOfService);
 
         $messageId = null;
@@ -704,7 +709,7 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
     {
         $this->ensureConnected();
         $this->validateQualityOfService($qualityOfService);
-        self::validateTopicFilter(field: 'topic filter', topicFilter: $topicFilter);
+        Mqtt3Wire::assertTopicFilter($topicFilter, 'topic filter');
 
         $this->logger->debug(message: 'Subscribing to topic [{topicFilter}] with maximum QoS [{qos}].', context: [
             'topicFilter' => $topicFilter,
@@ -851,6 +856,7 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
     public function unsubscribe(string $topicFilter): void
     {
         $this->ensureConnected();
+        Mqtt3Wire::assertTopicFilter($topicFilter, 'topic filter');
 
         $this->logger->debug(message: 'Unsubscribing from topic [{topicFilter}].', context: ['topicFilter' => $topicFilter]);
 
@@ -909,6 +915,22 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
      * {@inheritDoc}
      */
     public function loopOnce(float $loopStartedAt, bool $allowSleep = false, int $sleepMicroseconds = 100000): void
+    {
+        try {
+            $this->loopOnceInternal($loopStartedAt, $allowSleep, $sleepMicroseconds);
+        } catch (ProtocolViolationException|InvalidMessageException $e) {
+            // A protocol-violating or malformed broker packet makes the connection
+            // unusable. Close it locally before reporting the violation (MQTT-4.8.0-1).
+            $this->closeSocket();
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Performs one loop iteration. Protocol violations are handled by {@see self::loopOnce()}.
+     */
+    private function loopOnceInternal(float $loopStartedAt, bool $allowSleep, int $sleepMicroseconds): void
     {
         $elapsedTime = $this->runtime->now() - $loopStartedAt;
         $this->runLoopEventHandlers($elapsedTime);
