@@ -5,7 +5,7 @@ This folder contains runnable examples for [`php-mqtt/client`](https://github.co
 The examples target `php-mqtt/client` 4.x and require PHP 8.3 or higher. Sections 1–5, 7, and 9 use `Mqtt3Client`; sections 6 and 8 use `Mqtt5Client`.
 
 Upgrading an existing application? See [MIGRATE_2.x_to_4.x.md](../MIGRATE_2.x_to_4.x.md) for the
-combined 2.x/3.x to 4.x migration guide and the `tools/migrate-to-v4.php` helper.
+combined 2.x/3.x to 4.x migration guide.
 
 The examples live in the source repository and are excluded from Composer dist archives. Clone the repository and install the development dependencies to run them.
 

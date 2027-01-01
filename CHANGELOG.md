@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## Version `v4.0.0`
 
 ### Breaking Changes
 
@@ -59,7 +59,7 @@
 
 - Added `Repositories\RedisRepository` implementing the durable wire-state `Repository` contract on top of Redis (`ext-redis`, optional and listed under `suggest` only). It accepts an injected connected `\Redis` client and an explicit session namespace plus configurable key prefix, stores explicit JSON records in per-collection Redis keys under a shared session hash tag with base64 binary fields and UTC microsecond timestamps, validates schema version 1, uses one small atomic Lua script for packet-ID/sequence allocation and `WATCH`/`MULTI`/`EXEC` optimistic transactions for other transitions with bounded contention retries (`RepositoryLockedException`), and raises `RepositoryException` subclasses for storage, schema and corrupt-data failures. Includes shared contract conformance, restart/crash subprocess, contention, failure-injection, corruption/schema and namespace-isolation tests plus broker-backed MQTT 3 and MQTT 5 persistent-session tests (skipping locally when `ext-redis` or Redis is unavailable; CI runs Redis 8 with the extension installed).
 - Added `Repositories\SqliteRepository` implementing the same durable contract on PDO SQLite (`pdo_sqlite`, optional and listed under `suggest` only), with session namespaces, schema v1 forward migrations, `BEGIN IMMEDIATE` write transactions, WAL/busy-timeout/synchronous pragmas, BLOB payloads, UTC microsecond timestamps, atomic packet-ID allocation, guarded state transitions and corrupt-row detection (`RepositorySchemaMismatchException`, `RepositoryLockedException`). Includes contract conformance on in-memory and file databases, restart/crash/subprocess tests, write-ordering and failure-injection tests, and broker-backed MQTT 3/MQTT 5 persistent-session tests.
-- Added `tools/migrate-to-v4.php`, a dependency-free deterministic migration script for the `MqttClient` to `Mqtt3Client` rename, native enum/QoS constant rewrites, `MessageType` enum rewrites and opt-in plain-TCP client constructor rewrites. It does not automate TLS setters, repository implementations, factories, server redirects or other semantic changes. The combined migration guide is [MIGRATE_2.x_to_4.x.md](MIGRATE_2.x_to_4.x.md).
+- Added the combined migration guide [MIGRATE_2.x_to_4.x.md](MIGRATE_2.x_to_4.x.md) covering 2.x to 3.x and 3.x to 4.x changes.
 - Added the manual MQTT 5 request/response pattern to the README. Request/response helpers were evaluated and deferred beyond the initial v4 release.
 
 ### Changed

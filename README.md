@@ -167,8 +167,8 @@ do not negotiate or fall back between MQTT 3 and MQTT 5 automatically.
 
 See [MIGRATE_2.x_to_4.x.md](MIGRATE_2.x_to_4.x.md) for the combined migration guide covering 2.x to
 3.x changes and the 3.x/2.x to 4.x changes: the `MqttClient` to `Mqtt3Client` rename, protocol-version
-enums, QoS constants, endpoint/TLS/WebSocket/proxy configuration, transport factories, repository
-contract changes and the automated migration script.
+enums, QoS constants, endpoint/TLS/WebSocket/proxy configuration, transport factories and repository
+contract changes.
 
 ## Using MQTT 3 and MQTT 5 side by side
 
@@ -1604,7 +1604,7 @@ underneath a wrapper that still instantiates `PhpMqtt\Client\MqttClient` or conf
 `ConnectionSettings`. Laravel applications can also use `Mqtt3Client`/`Mqtt5Client` directly without the
 wrapper.
 
-### Release notes for v4.0.0 (unreleased)
+### Release notes for v4.0.0
 
 - **Breaking version.** Version 4 replaces host/port constructor arguments with an immutable `Endpoint`,
   moves all TLS configuration from `ConnectionSettings` to `TlsSettings`, changes built-in transport
@@ -1622,9 +1622,8 @@ wrapper.
   corrected alias-only publishing, and specification validation fixes. Request/response helpers were
   evaluated and deferred beyond the initial v4 release; the README documents the manual pattern.
 - **Release after CI is green.** Require PHPCS plus the `Unit`, `Feature` and `Mqtt5Feature` suites on
-  PHP 8.3–8.6 (see [Continuous Integration](#continuous-integration)), then move the `Unreleased`
-  section of [CHANGELOG.md](CHANGELOG.md) to `v4.0.0` with the release date and tag the release. Keep
-  the changelog heading `Unreleased` until the final tag.
+  PHP 8.3–8.6 (see [Continuous Integration](#continuous-integration)), then add the release date to
+  the `v4.0.0` section of [CHANGELOG.md](CHANGELOG.md) and tag the release.
 
 ## Developing & Testing
 

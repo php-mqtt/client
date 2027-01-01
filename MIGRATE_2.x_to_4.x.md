@@ -28,9 +28,6 @@ The package requires PHP 8.3 or higher in all supported versions of this guide.
    transition contract described in [Repositories](#repositories-and-durable-session-state).
 5. If you tracked unreleased 3.x master, replace `createWithWebSockets()` with a `ws`/`wss` `Endpoint`.
    `ConnectionSettings::setProxy()` is unchanged.
-6. Run `php tools/migrate-to-v4.php --write --endpoint <paths>` where deterministic rewrites are safe,
-   then review the remaining checklist manually. Do not try to auto-migrate persistence or server
-   redirect handling; neither has a lossless automated migration.
 
 ## Migrating from 2.x to 3.x
 
@@ -329,9 +326,9 @@ transport that needs TLS configuration must accept it in its own constructor.
 
 ### Repositories and durable session state
 
-The repository contract was redesigned in v4. This is not automated by the migration script because it
-is a semantic API change rather than a rename. Custom repositories must implement the new
-`Contracts\Repository` methods using immutable records in `PhpMqtt\Client\Persistence`:
+The repository contract was redesigned in v4. This is a semantic API change rather than a rename, so
+custom repositories must be migrated manually to the new `Contracts\Repository` methods using immutable
+records in `PhpMqtt\Client\Persistence`:
 
 - The old root-level classes `PendingMessage`, `PublishedMessage`, `PendingIncomingPublish`,
   `SubscribeRequest` and `UnsubscribeRequest` were removed. Persistence records are now
@@ -396,36 +393,3 @@ is a semantic API change rather than a rename. Custom repositories must implemen
 - Request/response helpers remain outside the client API: `Response Topic` and `Correlation Data` are
   pass-through properties. The README documents a manual request/response pattern.
 - Server redirection (`Server Reference`) remains unsupported; no automatic redirect migration exists.
-
-## Automated migration script
-
-`tools/migrate-to-v4.php` performs deterministic source rewrites without external dependencies:
-
-```bash
-php tools/migrate-to-v4.php --dry-run src tests
-php tools/migrate-to-v4.php --write --endpoint src
-php tools/migrate-to-v4.php --check src
-```
-
-The default rules cover the lossless renames:
-
-- `PhpMqtt\Client\MqttClient` and its import/type hints to `Mqtt3Client` (the
-  `Contracts\MqttClient` import is preserved).
-- Protocol version constants to `Mqtt3ProtocolVersion` enum cases.
-- QoS constants on `MqttClient`, `Mqtt3Client`, `Mqtt5Client` and `BaseMessageProcessor` to
-  `QualityOfService` constants.
-- `MessageType::CASE()` method calls to `MessageType::CASE` enum cases and simple
-  `$value->equals(MessageType::CASE())` comparisons to strict comparisons.
-- Missing imports for `Mqtt3Client`, `Mqtt3ProtocolVersion`, `QualityOfService` and `Endpoint` when
-  those symbols are introduced.
-
-The opt-in `--endpoint` rule rewrites `Mqtt3Client`/`Mqtt5Client` construction from `host`/`port`
-positional or named arguments to `Endpoint::createTcp(...)`. It assumes plain TCP: applications whose
-client used TLS, WebSocket or proxy endpoints must change `createTcp` to the appropriate
-`Endpoint::createTls()`, `Endpoint::createWebSocket()` or `Endpoint::createSecureWebSocket()` and move
-TLS settings into `TlsSettings` manually.
-
-The script deliberately does not rewrite TLS setter calls on `ConnectionSettings` (no endpoint object
-is in scope at those call sites), persistence/repository implementations, server redirect logic,
-message processor internals, `createWithWebSockets()` factories or custom transport constructors. Treat
-its `--check` output as a starting point and review every change before committing.

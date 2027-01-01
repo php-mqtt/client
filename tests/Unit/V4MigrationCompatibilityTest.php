@@ -25,7 +25,7 @@ use Tests\Fakes\RecordingLogger;
 /**
  * Migration compatibility tests for the v4 constructor and removed 3.x APIs.
  *
- * The positional and named constructor forms from MIGRATE_3.x_to_4.x.md are exercised
+ * The positional and named constructor forms from MIGRATE_2.x_to_4.x.md are exercised
  * for both clients, including the parameter order that stays unchanged after `host` and
  * `port` were replaced by the single `endpoint` argument.
  *
