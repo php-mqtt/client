@@ -97,6 +97,31 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
     private const FIELD_GENERATION_NAME      = '@generation';
     private const MAX_LUA_SAFE_INTEGER       = 9007199254740991;
 
+    private const CORRUPT_PREFIX                    = 'Corrupt Redis repository data: ';
+    private const SCHEMA_METADATA_CONTEXT           = 'schema metadata';
+    private const MESSAGE_CONTEXT_SUFFIX            = ' message';
+    private const NON_NEGATIVE_INTEGER_REGEX        = '/^[1-9][0-9]*$/';
+    private const STATE_FIELD_MALFORMED_FORMAT      = 'Corrupt Redis repository data: state hash field [%s] is malformed.';
+    private const UNKNOWN_STATE_FIELD_FORMAT        = 'Corrupt Redis repository data: unknown state hash field [%s].';
+    private const COUNTERS_INVALID_OR_MISSING       = 'Corrupt Redis repository data: repository counters are invalid or missing.';
+    private const GENERATION_OUT_OF_RANGE           = 'Corrupt Redis repository data: repository generation counter is out of range.';
+    private const SEQUENCE_INDEX_COUNT_OUT_OF_RANGE = 'Corrupt Redis repository data: sequence index count is out of range.';
+
+    private const RESERVED_STATE_FIELDS = [
+        self::FIELD_META,
+        self::FIELD_PACKET_ID_CURSOR,
+        self::FIELD_NEXT_SEQUENCE,
+        self::FIELD_MAX_SEQUENCE,
+        self::FIELD_PENDING_COUNT,
+        self::FIELD_PENDING_COUNT_CHECK,
+        self::FIELD_INCOMING_COUNT,
+        self::FIELD_SUBSCRIPTION_COUNT,
+        self::FIELD_OUT_GENERATION,
+        self::FIELD_IN_GENERATION,
+        self::FIELD_SUB_GENERATION,
+        self::FIELD_SEQUENCE_INDEX_COUNT,
+    ];
+
     /**
      * Atomically allocates a packet identifier and sequence and inserts a pending outgoing record.
      *
@@ -993,7 +1018,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             return null;
         }
 
-        [$core, $json] = $this->readStateRecord('out', (string) $messageId);
+        [, $json] = $this->readStateRecord('out', (string) $messageId);
 
         return $json === null ? null : $this->decodePendingOutgoing($json, $messageId);
     }
@@ -1157,7 +1182,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             }
 
             if ($core['sequenceIndexCount'] < count($seqFields)) {
-                throw new RepositoryException('Corrupt Redis repository data: sequence index count is out of range.');
+                throw new RepositoryException(self::SEQUENCE_INDEX_COUNT_OUT_OF_RANGE);
             }
 
                        $newCore                       = $core;
@@ -1219,60 +1244,17 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             $seqIndexCount  = $core['sequenceIndexCount'];
 
             foreach ($accepted as $subscription) {
-                $filter = $subscription->topicFilter;
-
-                if (!array_key_exists($filter, $existingActive)) {
-                    $raw = $this->hGetValue($this->stateKey, $this->subField($core['subGeneration'], $filter));
-
-                    if ($raw === null || $raw === '') {
-                        $existingActive[$filter] = null;
-                    } else {
-                        $decoded                 = $this->decodeActiveSubscription($filter, $raw);
-                        $existingActive[$filter] = [
-                            'sourceSequence' => $decoded['sourceSequence'],
-                            'sequence'       => $decoded['sequence'],
-                            'provisional'    => $decoded['provisional'],
-                        ];
-                    }
-                }
-
-                $existing = $existingActive[$filter];
-                $source   = $existing !== null ? ($existing['sourceSequence'] ?? 0) : 0;
-
-                // Compare request sequences (not active ordering sequences). A late SUBACK for
-                // an older request must not overwrite a record established by a newer request.
-                if ($source > $record->sequence) {
-                    continue;
-                }
-
-                $nextSequence = $this->incrementSequence($nextSequence);
-                $this->assertSequenceAvailable($core['outGeneration'], $nextSequence);
-                $provisional = $existing !== null && $existing['provisional'];
-
-                if ($existing === null) {
-                    $added++;
-                    $seqIndexCount++;
-                } else {
-                    $oldSeqField = $this->seqField($core['outGeneration'], (int) $existing['sequence']);
-
-                    $seqChanges[$oldSeqField] = '';
-                    $seqIndexCount--;
-                    $seqIndexCount++;
-                }
-
-                $seqChanges[$this->seqField($core['outGeneration'], $nextSequence)] = 's';
-                $encoded                                                            = $this->encodeActiveSubscription(
+                $this->applyAcceptedSubscription(
                     $subscription,
-                    $nextSequence,
                     $record->sequence,
-                    $provisional
+                    $core,
+                    $existingActive,
+                    $nextSequence,
+                    $added,
+                    $seqIndexCount,
+                    $seqChanges,
+                    $updates
                 );
-                $updates[$filter]                                                   = $encoded;
-                $existingActive[$filter]                                            = [
-                    'sourceSequence' => $record->sequence,
-                    'sequence'       => $nextSequence,
-                    'provisional'    => $provisional,
-                ];
             }
 
             if ($core['pendingCount'] < 1 || $core['pendingCountCheck'] < 1) {
@@ -1284,7 +1266,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             $seqIndexCount--;
 
             if ($seqIndexCount < 0) {
-                throw new RepositoryException('Corrupt Redis repository data: sequence index count is out of range.');
+                throw new RepositoryException(self::SEQUENCE_INDEX_COUNT_OUT_OF_RANGE);
             }
 
             $seqChanges[$pendingSeqField] = '';
@@ -1315,6 +1297,82 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         }
 
         return $result;
+    }
+
+    /**
+     * Applies one accepted subscription to a pending SUBSCRIBE transition.
+     *
+     * @param array<string, bool|int> $core
+     * @param array<string, array{sourceSequence: ?int, sequence: int, provisional: bool}|null> $existingActive
+     * @param array<string, string> $seqChanges
+     * @param array<string, string> $updates
+     */
+    private function applyAcceptedSubscription(
+        SubscriptionRecord $subscription,
+        int $requestSequence,
+        array $core,
+        array &$existingActive,
+        int &$nextSequence,
+        int &$added,
+        int &$seqIndexCount,
+        array &$seqChanges,
+        array &$updates
+    ): void
+    {
+        $filter = $subscription->topicFilter;
+
+        if (!array_key_exists($filter, $existingActive)) {
+            $raw = $this->hGetValue($this->stateKey, $this->subField($core['subGeneration'], $filter));
+
+            if ($raw === null || $raw === '') {
+                $existingActive[$filter] = null;
+            } else {
+                $decoded                 = $this->decodeActiveSubscription($filter, $raw);
+                $existingActive[$filter] = [
+                    'sourceSequence' => $decoded['sourceSequence'],
+                    'sequence'       => $decoded['sequence'],
+                    'provisional'    => $decoded['provisional'],
+                ];
+            }
+        }
+
+        $existing = $existingActive[$filter];
+        $source   = $existing !== null ? ($existing['sourceSequence'] ?? 0) : 0;
+
+        // Compare request sequences (not active ordering sequences). A late SUBACK for
+        // an older request must not overwrite a record established by a newer request.
+        if ($source > $requestSequence) {
+            return;
+        }
+
+        $nextSequence = $this->incrementSequence($nextSequence);
+        $this->assertSequenceAvailable($core['outGeneration'], $nextSequence);
+        $provisional = $existing !== null && $existing['provisional'];
+
+        if ($existing === null) {
+            $added++;
+            $seqIndexCount++;
+        } else {
+            $oldSeqField = $this->seqField($core['outGeneration'], (int) $existing['sequence']);
+
+            $seqChanges[$oldSeqField] = '';
+            $seqIndexCount--;
+            $seqIndexCount++;
+        }
+
+        $seqChanges[$this->seqField($core['outGeneration'], $nextSequence)] = 's';
+        $encoded                                                            = $this->encodeActiveSubscription(
+            $subscription,
+            $nextSequence,
+            $requestSequence,
+            $provisional
+        );
+        $updates[$filter]                                                   = $encoded;
+        $existingActive[$filter]                                            = [
+            'sourceSequence' => $requestSequence,
+            'sequence'       => $nextSequence,
+            'provisional'    => $provisional,
+        ];
     }
 
     /**
@@ -1363,7 +1421,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             $seqRemovals     = $removed + 1;
 
             if ($core['sequenceIndexCount'] < $seqRemovals) {
-                throw new RepositoryException('Corrupt Redis repository data: sequence index count is out of range.');
+                throw new RepositoryException(self::SEQUENCE_INDEX_COUNT_OUT_OF_RANGE);
             }
 
             $newCore                       = $core;
@@ -1442,7 +1500,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             return null;
         }
 
-        [$core, $json] = $this->readStateRecord('in', (string) $messageId);
+        [, $json] = $this->readStateRecord('in', (string) $messageId);
 
         return $json === null ? null : $this->decodePendingIncoming($json, $messageId);
     }
@@ -1534,7 +1592,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                     $newCore['subscriptionCount']  = $core['subscriptionCount'] + 1;
                     $newCore['sequenceIndexCount'] = $core['sequenceIndexCount'] + 1;
                 } elseif ($core['sequenceIndexCount'] < 1) {
-                    throw new RepositoryException('Corrupt Redis repository data: sequence index count is out of range.');
+                    throw new RepositoryException(self::SEQUENCE_INDEX_COUNT_OUT_OF_RANGE);
                 }
 
                 $changes = [
@@ -1674,74 +1732,106 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             $raw = $this->getStringValue($this->schemaKey);
 
             if ($raw === null) {
-                if ($this->hasExistingPrefixKeyWithoutSchema()) {
-                    $raw = $this->getStringValue($this->schemaKey);
+                [$completed, $raw] = $this->resolveMissingSchema();
 
-                    if ($raw === null) {
-                        throw new RepositoryException(
-                            'Corrupt Redis repository schema metadata: schema metadata is missing while session data exists.'
-                        );
-                    }
-                } else {
-                    $encoded = $this->encodeJson([
-                        'version'      => self::SCHEMA_VERSION,
-                        'created_with' => self::CREATED_WITH,
-                    ]);
-                    $created = $this->setNxStringValue($this->schemaKey, $encoded);
+                if ($completed) {
+                    return;
+                }
 
-                    if ($created) {
-                        return;
-                    }
-
+                if ($raw === null) {
                     continue;
                 }
             }
 
-            $data    = $this->decodeJsonObject($raw, 'schema metadata');
-            $version = $this->requireFieldInt($data, 'version', 'schema metadata');
-
-            if ($version < 0) {
-                throw new RepositoryException('Corrupt Redis repository schema metadata: schema version must be a non-negative integer.');
+            if ($this->validateOrMigrateSchema($raw)) {
+                return;
             }
-
-            if ($version > self::SCHEMA_VERSION) {
-                throw new RepositorySchemaMismatchException(self::SCHEMA_VERSION, $version);
-            }
-
-            $this->assertAllowedKeys($data, ['version', 'created_with'], 'schema metadata');
-
-            if ($version < self::SCHEMA_VERSION) {
-                $createdWith = array_key_exists('created_with', $data)
-                    ? $this->requireFieldString($data, 'created_with', 'schema metadata')
-                    : self::CREATED_WITH;
-
-                if ($createdWith === '') {
-                    throw new RepositoryException('Corrupt Redis repository schema metadata: created_with must not be empty.');
-                }
-
-                $encoded = $this->encodeJson([
-                    'version'      => self::SCHEMA_VERSION,
-                    'created_with' => self::CREATED_WITH,
-                ]);
-                $updated = $this->evaluateLuaScript(self::COMPARE_AND_SET_LUA, [$this->schemaKey], [$raw, $encoded]);
-
-                if ($updated === 1) {
-                    return;
-                }
-
-                continue;
-            }
-
-            $createdWith = $this->requireFieldString($data, 'created_with', 'schema metadata');
-
-            if ($createdWith === '') {
-                throw new RepositoryException('Corrupt Redis repository schema metadata: created_with must not be empty.');
-            }
-
-            return;
         }
 
         throw new RepositoryException('Could not migrate the Redis repository schema metadata because of concurrent updates.');
+    }
+
+    /**
+     * Creates missing schema metadata when the prefix is unused, or returns existing metadata that appeared concurrently.
+     *
+     * @return array{0: bool, 1: ?string}
+     * @throws RepositoryException
+     */
+    private function resolveMissingSchema(): array
+    {
+        if ($this->hasExistingPrefixKeyWithoutSchema()) {
+            $raw = $this->getStringValue($this->schemaKey);
+
+            if ($raw === null) {
+                throw new RepositoryException(
+                    'Corrupt Redis repository schema metadata: ' . self::SCHEMA_METADATA_CONTEXT . ' is missing while session data exists.'
+                );
+            }
+
+            return [false, $raw];
+        }
+
+        $encoded = $this->encodeJson([
+            'version'      => self::SCHEMA_VERSION,
+            'created_with' => self::CREATED_WITH,
+        ]);
+
+        return [$this->setNxStringValue($this->schemaKey, $encoded), null];
+    }
+
+    /**
+     * Validates stored schema metadata and migrates older versions with compare-and-set.
+     *
+     * @throws RepositoryException
+     */
+    private function validateOrMigrateSchema(string $raw): bool
+    {
+        $data    = $this->decodeJsonObject($raw, self::SCHEMA_METADATA_CONTEXT);
+        $version = $this->requireFieldInt($data, 'version', self::SCHEMA_METADATA_CONTEXT);
+
+        if ($version < 0) {
+            throw new RepositoryException('Corrupt Redis repository schema metadata: schema version must be a non-negative integer.');
+        }
+
+        if ($version > self::SCHEMA_VERSION) {
+            throw new RepositorySchemaMismatchException(self::SCHEMA_VERSION, $version);
+        }
+
+        $this->assertAllowedKeys($data, ['version', 'created_with'], self::SCHEMA_METADATA_CONTEXT);
+
+        if ($version < self::SCHEMA_VERSION) {
+            $this->assertValidCreatedWith($data, allowDefault: true);
+
+            $encoded = $this->encodeJson([
+                'version'      => self::SCHEMA_VERSION,
+                'created_with' => self::CREATED_WITH,
+            ]);
+
+            return $this->evaluateLuaScript(self::COMPARE_AND_SET_LUA, [$this->schemaKey], [$raw, $encoded]) === 1;
+        }
+
+        $this->assertValidCreatedWith($data, allowDefault: false);
+
+        return true;
+    }
+
+    /**
+     * Validates the created_with marker of stored schema metadata.
+     *
+     * @param array<string, mixed> $data
+     * @throws RepositoryException
+     */
+    private function assertValidCreatedWith(array $data, bool $allowDefault): void
+    {
+        if ($allowDefault && !array_key_exists('created_with', $data)) {
+            return;
+        }
+
+        $createdWith = $this->requireFieldString($data, 'created_with', self::SCHEMA_METADATA_CONTEXT);
+
+        if ($createdWith === '') {
+            throw new RepositoryException('Corrupt Redis repository schema metadata: created_with must not be empty.');
+        }
     }
 
     /**
@@ -1814,7 +1904,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         $sequence  = (int) $result[1];
 
         if ($messageId === -1) {
-            throw new RepositoryException('Corrupt Redis repository data: repository counters are invalid or missing.');
+            throw new RepositoryException(self::COUNTERS_INVALID_OR_MISSING);
         }
 
         if ($messageId < 1 || $messageId > self::MAX_PACKET_IDENTIFIER || $sequence < 1) {
@@ -1834,7 +1924,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
     {
         $combined = array_merge(array_values($keys), array_values($arguments));
         $keyCount = count($keys);
-        $sha      = sha1($script);
+        $sha      = sha1($script); // NOSONAR: Redis EVALSHA protocol requires the SHA1 digest of the script.
 
         $result = $this->guardRedisCommand(
             fn (): mixed => $this->connection->evalSha($sha, $combined, $keyCount),
@@ -1911,27 +2001,11 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                     continue;
                 }
 
-                foreach ($execResult as $entry) {
-                    if ($entry === false) {
-                        throw new RepositoryException('Redis repository transaction command failed.');
-                    }
-                }
+                $this->assertTransactionSucceeded($execResult);
 
                 return $result;
             } catch (\Throwable $exception) {
-                if ($inMulti) {
-                    try {
-                        $this->connection->discard();
-                    } catch (\Throwable) {
-                        // The connection state is reset by Redis when the client disconnects.
-                    }
-                } elseif ($watched) {
-                    try {
-                        $this->unwatchKeys();
-                    } catch (\Throwable) {
-                        // Ignore cleanup failures; the original exception is more relevant.
-                    }
-                }
+                $this->releaseTransactionState($inMulti, $watched);
 
                 if ($exception instanceof RepositoryException || $exception instanceof \InvalidArgumentException) {
                     throw $exception;
@@ -1944,6 +2018,47 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         throw new RepositoryLockedException(
             'The Redis repository could not commit because of concurrent writes to the session (watch retries exhausted).'
         );
+    }
+
+    /**
+     * Discards or unwatches the connection after a failed transaction attempt.
+     */
+    private function releaseTransactionState(bool $inMulti, bool $watched): void
+    {
+        if ($inMulti) {
+            try {
+                $this->connection->discard();
+            } catch (\Throwable) {
+                // The connection state is reset by Redis when the client disconnects.
+            }
+
+            return;
+        }
+
+        if (!$watched) {
+            return;
+        }
+
+        try {
+            $this->unwatchKeys();
+        } catch (\Throwable) {
+            // Ignore cleanup failures; the original exception is more relevant.
+        }
+    }
+
+    /**
+     * Rejects transactions whose EXEC replies contain a failed command result.
+     *
+     * @param array<int, mixed> $execResult
+     * @throws RepositoryException
+     */
+    private function assertTransactionSucceeded(array $execResult): void
+    {
+        foreach ($execResult as $entry) {
+            if ($entry === false) {
+                throw new RepositoryException('Redis repository transaction command failed.');
+            }
+        }
     }
 
     /**
@@ -1961,7 +2076,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         }
 
         if (count($result) === 1 && (int) $result[0] === -1) {
-            throw new RepositoryException('Corrupt Redis repository data: repository counters are invalid or missing.');
+            throw new RepositoryException(self::COUNTERS_INVALID_OR_MISSING);
         }
 
         if (count($result) !== 12) {
@@ -1998,7 +2113,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         }
 
         if ($status === -1) {
-            throw new RepositoryException('Corrupt Redis repository data: repository counters are invalid or missing.');
+            throw new RepositoryException(self::COUNTERS_INVALID_OR_MISSING);
         }
 
         if (!in_array($status, [0, 1, 2], true) || count($result) !== 13) {
@@ -2042,7 +2157,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
 
         foreach ($fields as $field) {
             if (!array_key_exists($field, $raw) || !is_string($raw[$field])) {
-                throw new RepositoryException('Corrupt Redis repository data: repository counters are invalid or missing.');
+                throw new RepositoryException(self::COUNTERS_INVALID_OR_MISSING);
             }
 
             $values[] = $raw[$field];
@@ -2088,7 +2203,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
 
         foreach ([$outGeneration, $inGeneration, $subGeneration] as $generation) {
             if ($generation < 1) {
-                throw new RepositoryException('Corrupt Redis repository data: repository generation counter is out of range.');
+                throw new RepositoryException(self::GENERATION_OUT_OF_RANGE);
             }
         }
 
@@ -2180,76 +2295,64 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         $raw = $this->hGetAllValues($this->stateKey);
 
         foreach ($raw as $field => $value) {
-            $field = (string) $field;
-
-            if ($field === self::FIELD_META || in_array($field, [
-                self::FIELD_PACKET_ID_CURSOR,
-                self::FIELD_NEXT_SEQUENCE,
-                self::FIELD_MAX_SEQUENCE,
-                self::FIELD_PENDING_COUNT,
-                self::FIELD_PENDING_COUNT_CHECK,
-                self::FIELD_INCOMING_COUNT,
-                self::FIELD_SUBSCRIPTION_COUNT,
-                self::FIELD_OUT_GENERATION,
-                self::FIELD_IN_GENERATION,
-                self::FIELD_SUB_GENERATION,
-                self::FIELD_SEQUENCE_INDEX_COUNT,
-            ], true)) {
-                continue;
+            if ($this->isLiveStateCollectionField((string) $field, (string) $value, $core)) {
+                return false;
             }
-
-            if ($value === '') {
-                continue;
-            }
-
-            if (str_starts_with($field, 'out:')) {
-                [$generation] = $this->parseCollectionField($field, 'out:');
-
-                if ($generation === $core['outGeneration']) {
-                    return false;
-                }
-
-                continue;
-            }
-
-            if (str_starts_with($field, 'in:')) {
-                [$generation] = $this->parseCollectionField($field, 'in:');
-
-                if ($generation === $core['inGeneration']) {
-                    return false;
-                }
-
-                continue;
-            }
-
-            if (str_starts_with($field, 'seq:')) {
-                [$generation, $seqIdentifier] = $this->parseCollectionField($field, 'seq:');
-
-                if (preg_match('/^[1-9][0-9]*$/', $seqIdentifier) !== 1) {
-                    throw new RepositoryException(sprintf('Corrupt Redis repository data: state hash field [%s] is malformed.', $field));
-                }
-
-                if ($generation === $core['outGeneration']) {
-                    return false;
-                }
-
-                continue;
-            }
-
-            if (str_starts_with($field, 'sub:')) {
-                [$generation] = $this->parseCollectionField($field, 'sub:');
-
-                if ($generation === $core['subGeneration']) {
-                    return false;
-                }
-
-                continue;
-            }
-
-            throw new RepositoryException(sprintf('Corrupt Redis repository data: unknown state hash field [%s].', $field));
         }
 
         return true;
+    }
+
+    /**
+     * Determines whether a state hash field represents a live record or index for the current generations.
+     *
+     * @param array<string, bool|int> $core
+     * @throws RepositoryException
+     */
+    private function isLiveStateCollectionField(string $field, string $value, array $core): bool
+    {
+        if (in_array($field, self::RESERVED_STATE_FIELDS, true) || $value === '') {
+            return false;
+        }
+
+        if (str_starts_with($field, 'out:')) {
+            [$generation] = $this->parseCollectionField($field, 'out:');
+
+            return $generation === $core['outGeneration'];
+        }
+
+        if (str_starts_with($field, 'in:')) {
+            [$generation] = $this->parseCollectionField($field, 'in:');
+
+            return $generation === $core['inGeneration'];
+        }
+
+        if (str_starts_with($field, 'seq:')) {
+            [$generation, $seqIdentifier] = $this->parseCollectionField($field, 'seq:');
+            $this->assertPositiveIntegerIdentifier($seqIdentifier, $field);
+
+            return $generation === $core['outGeneration'];
+        }
+
+        if (str_starts_with($field, 'sub:')) {
+            [$generation] = $this->parseCollectionField($field, 'sub:');
+
+            return $generation === $core['subGeneration'];
+        }
+
+        throw new RepositoryException(sprintf(self::UNKNOWN_STATE_FIELD_FORMAT, $field));
+    }
+
+    /**
+     * Validates a positive integer collection identifier and throws a corruption error when malformed.
+     *
+     * @throws RepositoryException
+     */
+    private function assertPositiveIntegerIdentifier(string $identifier, string $field): void
+    {
+        if (preg_match(self::NON_NEGATIVE_INTEGER_REGEX, $identifier) !== 1) {
+            throw new RepositoryException(sprintf(self::STATE_FIELD_MALFORMED_FORMAT, $field));
+        }
     }
 
     /**
@@ -2260,7 +2363,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
     private function incrementGeneration(int $generation): int
     {
         if ($generation >= self::MAX_LUA_SAFE_INTEGER) {
-            throw new RepositoryException('Corrupt Redis repository data: repository generation counter is out of range.');
+            throw new RepositoryException(self::GENERATION_OUT_OF_RANGE);
         }
 
         return $generation + 1;
@@ -2291,7 +2394,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             return 0;
         }
 
-        if (preg_match('/^[1-9][0-9]*$/', $raw) !== 1
+        if (preg_match(self::NON_NEGATIVE_INTEGER_REGEX, $raw) !== 1
             || strlen($raw) > 19
             || (strlen($raw) === 19 && strcmp($raw, (string) PHP_INT_MAX) > 0)
         ) {
@@ -2366,13 +2469,13 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
     private function parseCollectionField(string $field, string $prefix): array
     {
         if (preg_match('/^' . preg_quote($prefix, '/') . '(\d+):(.*)$/s', $field, $matches) !== 1) {
-            throw new RepositoryException(sprintf('Corrupt Redis repository data: state hash field [%s] is malformed.', $field));
+            throw new RepositoryException(sprintf(self::STATE_FIELD_MALFORMED_FORMAT, $field));
         }
 
         $generation = $this->decodeStoredCounterValue($matches[1], self::FIELD_GENERATION_NAME, self::MAX_LUA_SAFE_INTEGER);
 
         if ($generation < 1) {
-            throw new RepositoryException('Corrupt Redis repository data: repository generation counter is out of range.');
+            throw new RepositoryException(self::GENERATION_OUT_OF_RANGE);
         }
 
         return [$generation, $matches[2]];
@@ -2394,85 +2497,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         $seqCount  = 0;
 
         foreach ($raw as $field => $value) {
-            $field = (string) $field;
-
-            if ($field === self::FIELD_META || in_array($field, [
-                self::FIELD_PACKET_ID_CURSOR,
-                self::FIELD_NEXT_SEQUENCE,
-                self::FIELD_MAX_SEQUENCE,
-                self::FIELD_PENDING_COUNT,
-                self::FIELD_PENDING_COUNT_CHECK,
-                self::FIELD_INCOMING_COUNT,
-                self::FIELD_SUBSCRIPTION_COUNT,
-                self::FIELD_OUT_GENERATION,
-                self::FIELD_IN_GENERATION,
-                self::FIELD_SUB_GENERATION,
-                self::FIELD_SEQUENCE_INDEX_COUNT,
-            ], true)) {
-                continue;
-            }
-
-            if (str_starts_with($field, 'out:')) {
-                [$generation, $identifier] = $this->parseCollectionField($field, 'out:');
-
-                if (preg_match('/^[1-9][0-9]*$/', $identifier) !== 1) {
-                    throw new RepositoryException(sprintf('Corrupt Redis repository data: state hash field [%s] is malformed.', $field));
-                }
-
-                $messageId = (int) $identifier;
-
-                if ($messageId < 1 || $messageId > self::MAX_PACKET_IDENTIFIER) {
-                    throw new RepositoryException('Corrupt Redis repository data: pending outgoing packet identifier is out of range.');
-                }
-
-                if ($generation !== $core['outGeneration'] || $value === '') {
-                    continue;
-                }
-
-                $record = $this->decodePendingOutgoing($value, $messageId);
-
-                if (isset($sequences[$record->sequence])) {
-                    throw new RepositoryException('Corrupt Redis repository data: duplicate pending outgoing sequence.');
-                }
-
-                $sequences[$record->sequence] = true;
-                $records[]                    = $record;
-
-                continue;
-            }
-
-            if (str_starts_with($field, 'seq:')) {
-                [$generation, $seqIdentifier] = $this->parseCollectionField($field, 'seq:');
-
-                if (preg_match('/^[1-9][0-9]*$/', $seqIdentifier) !== 1) {
-                    throw new RepositoryException(sprintf('Corrupt Redis repository data: state hash field [%s] is malformed.', $field));
-                }
-
-                if ((int) $seqIdentifier > self::MAX_LUA_SAFE_INTEGER) {
-                    throw new RepositoryException('Corrupt Redis repository data: sequence index is out of range.');
-                }
-
-                if ($generation !== $core['outGeneration'] || $value === '') {
-                    continue;
-                }
-
-                if (!in_array($value, ['o', 'p', 's'], true)) {
-                    throw new RepositoryException('Corrupt Redis repository data: sequence index value is invalid.');
-                }
-
-                $seqIndex[$seqIdentifier] = $value;
-                $seqCount++;
-
-                continue;
-            }
-
-            if (str_starts_with($field, 'sub:') || str_starts_with($field, 'in:')) {
-                $this->parseCollectionField($field, str_starts_with($field, 'sub:') ? 'sub:' : 'in:');
-
-                continue;
-            }
-
-            throw new RepositoryException(sprintf('Corrupt Redis repository data: unknown state hash field [%s].', $field));
+            $this->collectPendingOutgoingField((string) $field, (string) $value, $core, $records, $sequences, $seqIndex, $seqCount);
         }
 
         if (count($records) !== $core['pendingCount']) {
@@ -2483,6 +2508,143 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             throw new RepositoryException('Corrupt Redis repository data: sequence index count does not match stored indices.');
         }
 
+        $this->assertPendingOutgoingSequenceConsistency($records, $seqIndex, $core);
+
+        usort($records, static function (PendingOutgoing $left, PendingOutgoing $right): int {
+            $comparison = $left->sequence <=> $right->sequence;
+
+            return $comparison !== 0 ? $comparison : $left->messageId <=> $right->messageId;
+        });
+
+        return $records;
+    }
+
+    /**
+     * Processes one state hash field while decoding pending outgoing records and sequence indices.
+     *
+     * @param array<string, bool|int> $core
+     * @param list<PendingOutgoing> $records
+     * @param array<int, bool> $sequences
+     * @param array<string, string> $seqIndex
+     * @throws RepositoryException
+     */
+    private function collectPendingOutgoingField(
+        string $field,
+        string $value,
+        array $core,
+        array &$records,
+        array &$sequences,
+        array &$seqIndex,
+        int &$seqCount
+    ): void
+    {
+        if (in_array($field, self::RESERVED_STATE_FIELDS, true)) {
+            return;
+        }
+
+        if (str_starts_with($field, 'out:')) {
+            $this->collectPendingOutgoingRecordField($field, $value, $core, $records, $sequences);
+
+            return;
+        }
+
+        if (str_starts_with($field, 'seq:')) {
+            $this->decodeSequenceIndexEntry($field, $value, $core['outGeneration'], $seqIndex, $seqCount);
+
+            return;
+        }
+
+        if (str_starts_with($field, 'sub:') || str_starts_with($field, 'in:')) {
+            $this->parseCollectionField($field, str_starts_with($field, 'sub:') ? 'sub:' : 'in:');
+
+            return;
+        }
+
+        throw new RepositoryException(sprintf(self::UNKNOWN_STATE_FIELD_FORMAT, $field));
+    }
+
+    /**
+     * Decodes one pending outgoing record field from a state hash snapshot.
+     *
+     * @param array<string, bool|int> $core
+     * @param list<PendingOutgoing> $records
+     * @param array<int, bool> $sequences
+     * @throws RepositoryException
+     */
+    private function collectPendingOutgoingRecordField(
+        string $field,
+        string $value,
+        array $core,
+        array &$records,
+        array &$sequences
+    ): void
+    {
+        [$generation, $identifier] = $this->parseCollectionField($field, 'out:');
+        $this->assertPositiveIntegerIdentifier($identifier, $field);
+
+        $messageId = (int) $identifier;
+
+        if ($messageId < 1 || $messageId > self::MAX_PACKET_IDENTIFIER) {
+            throw new RepositoryException('Corrupt Redis repository data: pending outgoing packet identifier is out of range.');
+        }
+
+        if ($generation !== $core['outGeneration'] || $value === '') {
+            return;
+        }
+
+        $record = $this->decodePendingOutgoing($value, $messageId);
+
+        if (isset($sequences[$record->sequence])) {
+            throw new RepositoryException('Corrupt Redis repository data: duplicate pending outgoing sequence.');
+        }
+
+        $sequences[$record->sequence] = true;
+        $records[]                    = $record;
+    }
+
+    /**
+     * Decodes one sequence index field and verifies its value and generation.
+     *
+     * @param array<string, string> $seqIndex
+     * @throws RepositoryException
+     */
+    private function decodeSequenceIndexEntry(
+        string $field,
+        string $value,
+        int $generation,
+        array &$seqIndex,
+        int &$seqCount
+    ): void
+    {
+        [$fieldGeneration, $seqIdentifier] = $this->parseCollectionField($field, 'seq:');
+        $this->assertPositiveIntegerIdentifier($seqIdentifier, $field);
+
+        if ((int) $seqIdentifier > self::MAX_LUA_SAFE_INTEGER) {
+            throw new RepositoryException('Corrupt Redis repository data: sequence index is out of range.');
+        }
+
+        if ($fieldGeneration !== $generation || $value === '') {
+            return;
+        }
+
+        if (!in_array($value, ['o', 'p', 's'], true)) {
+            throw new RepositoryException('Corrupt Redis repository data: sequence index value is invalid.');
+        }
+
+        $seqIndex[$seqIdentifier] = $value;
+        $seqCount++;
+    }
+
+    /**
+     * Verifies that pending outgoing sequences and PUBREC sequences match the decoded sequence indices.
+     *
+     * @param list<PendingOutgoing> $records
+     * @param array<string, string> $seqIndex
+     * @param array<string, bool|int> $core
+     * @throws RepositoryException
+     */
+    private function assertPendingOutgoingSequenceConsistency(array $records, array $seqIndex, array $core): void
+    {
         foreach ($records as $record) {
             if ($record->sequence > $core['nextSequence']) {
                 throw new RepositoryException('Corrupt Redis repository data: pending outgoing sequence exceeds the session sequence counter.');
@@ -2496,14 +2658,6 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                 throw new RepositoryException('Corrupt Redis repository data: pending PUBREC sequence index is inconsistent.');
             }
         }
-
-        usort($records, static function (PendingOutgoing $left, PendingOutgoing $right): int {
-            $comparison = $left->sequence <=> $right->sequence;
-
-            return $comparison !== 0 ? $comparison : $left->messageId <=> $right->messageId;
-        });
-
-        return $records;
     }
 
     /**
@@ -2520,91 +2674,9 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         $sequences = [];
         $seqIndex  = [];
         $seqCount  = 0;
-        $subPrefix = 'sub:' . $core['subGeneration'] . ':';
 
         foreach ($raw as $field => $value) {
-            $field = (string) $field;
-
-            if ($field === self::FIELD_META || in_array($field, [
-                self::FIELD_PACKET_ID_CURSOR,
-                self::FIELD_NEXT_SEQUENCE,
-                self::FIELD_MAX_SEQUENCE,
-                self::FIELD_PENDING_COUNT,
-                self::FIELD_PENDING_COUNT_CHECK,
-                self::FIELD_INCOMING_COUNT,
-                self::FIELD_SUBSCRIPTION_COUNT,
-                self::FIELD_OUT_GENERATION,
-                self::FIELD_IN_GENERATION,
-                self::FIELD_SUB_GENERATION,
-                self::FIELD_SEQUENCE_INDEX_COUNT,
-            ], true)) {
-                continue;
-            }
-
-            if (str_starts_with($field, 'sub:')) {
-                [$generation, $topicFilter] = $this->parseCollectionField($field, 'sub:');
-
-                if ($generation !== $core['subGeneration'] || $value === '') {
-                    continue;
-                }
-
-                $decoded = $this->decodeActiveSubscription($topicFilter, $value);
-
-                if (isset($sequences[$decoded['sequence']])) {
-                    throw new RepositoryException('Corrupt Redis repository data: duplicate active subscription sequence.');
-                }
-
-                if ($decoded['sequence'] > $core['nextSequence']
-                    || ($decoded['sourceSequence'] !== null && $decoded['sourceSequence'] > $core['nextSequence'])
-                ) {
-                    throw new RepositoryException(
-                        'Corrupt Redis repository data: active subscription sequence exceeds the session sequence counter.'
-                    );
-                }
-
-                $sequences[$decoded['sequence']] = true;
-                $entries[]                       = [
-                    'record'         => $decoded['record'],
-                    'sequence'       => $decoded['sequence'],
-                    'sourceSequence' => $decoded['sourceSequence'],
-                    'provisional'    => $decoded['provisional'],
-                ];
-
-                continue;
-            }
-
-            if (str_starts_with($field, 'seq:')) {
-                [$generation, $seqIdentifier] = $this->parseCollectionField($field, 'seq:');
-
-                if (preg_match('/^[1-9][0-9]*$/', $seqIdentifier) !== 1) {
-                    throw new RepositoryException(sprintf('Corrupt Redis repository data: state hash field [%s] is malformed.', $field));
-                }
-
-                if ((int) $seqIdentifier > self::MAX_LUA_SAFE_INTEGER) {
-                    throw new RepositoryException('Corrupt Redis repository data: sequence index is out of range.');
-                }
-
-                if ($generation !== $core['outGeneration'] || $value === '') {
-                    continue;
-                }
-
-                if (!in_array($value, ['o', 'p', 's'], true)) {
-                    throw new RepositoryException('Corrupt Redis repository data: sequence index value is invalid.');
-                }
-
-                $seqIndex[$seqIdentifier] = $value;
-                $seqCount++;
-
-                continue;
-            }
-
-            if (str_starts_with($field, 'out:') || str_starts_with($field, 'in:')) {
-                $this->parseCollectionField($field, str_starts_with($field, 'out:') ? 'out:' : 'in:');
-
-                continue;
-            }
-
-            throw new RepositoryException(sprintf('Corrupt Redis repository data: unknown state hash field [%s].', $field));
+            $this->collectSubscriptionField((string) $field, (string) $value, $core, $entries, $sequences, $seqIndex, $seqCount);
         }
 
         if (count($entries) !== $core['subscriptionCount']) {
@@ -2628,6 +2700,95 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         });
 
         return $entries;
+    }
+
+    /**
+     * Processes one state hash field while decoding active subscriptions and sequence indices.
+     *
+     * @param array<string, bool|int> $core
+     * @param list<array{record: SubscriptionRecord, sequence: int, sourceSequence: ?int, provisional: bool}> $entries
+     * @param array<int, bool> $sequences
+     * @param array<string, string> $seqIndex
+     * @throws RepositoryException
+     */
+    private function collectSubscriptionField(
+        string $field,
+        string $value,
+        array $core,
+        array &$entries,
+        array &$sequences,
+        array &$seqIndex,
+        int &$seqCount
+    ): void
+    {
+        if (in_array($field, self::RESERVED_STATE_FIELDS, true)) {
+            return;
+        }
+
+        if (str_starts_with($field, 'sub:')) {
+            $this->collectSubscriptionEntryField($field, $value, $core, $entries, $sequences);
+
+            return;
+        }
+
+        if (str_starts_with($field, 'seq:')) {
+            $this->decodeSequenceIndexEntry($field, $value, $core['outGeneration'], $seqIndex, $seqCount);
+
+            return;
+        }
+
+        if (str_starts_with($field, 'out:') || str_starts_with($field, 'in:')) {
+            $this->parseCollectionField($field, str_starts_with($field, 'out:') ? 'out:' : 'in:');
+
+            return;
+        }
+
+        throw new RepositoryException(sprintf(self::UNKNOWN_STATE_FIELD_FORMAT, $field));
+    }
+
+    /**
+     * Decodes one active subscription field from a state hash snapshot.
+     *
+     * @param array<string, bool|int> $core
+     * @param list<array{record: SubscriptionRecord, sequence: int, sourceSequence: ?int, provisional: bool}> $entries
+     * @param array<int, bool> $sequences
+     * @throws RepositoryException
+     */
+    private function collectSubscriptionEntryField(
+        string $field,
+        string $value,
+        array $core,
+        array &$entries,
+        array &$sequences
+    ): void
+    {
+        [$generation, $topicFilter] = $this->parseCollectionField($field, 'sub:');
+
+        if ($generation !== $core['subGeneration'] || $value === '') {
+            return;
+        }
+
+        $decoded = $this->decodeActiveSubscription($topicFilter, $value);
+
+        if (isset($sequences[$decoded['sequence']])) {
+            throw new RepositoryException('Corrupt Redis repository data: duplicate active subscription sequence.');
+        }
+
+        if ($decoded['sequence'] > $core['nextSequence']
+            || ($decoded['sourceSequence'] !== null && $decoded['sourceSequence'] > $core['nextSequence'])
+        ) {
+            throw new RepositoryException(
+                'Corrupt Redis repository data: active subscription sequence exceeds the session sequence counter.'
+            );
+        }
+
+        $sequences[$decoded['sequence']] = true;
+        $entries[]                       = [
+            'record'         => $decoded['record'],
+            'sequence'       => $decoded['sequence'],
+            'sourceSequence' => $decoded['sourceSequence'],
+            'provisional'    => $decoded['provisional'],
+        ];
     }
 
     /**
@@ -2831,7 +2992,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         } catch (RepositoryException $exception) {
             throw $exception;
         } catch (\Throwable $exception) {
-            throw new RepositoryException('Corrupt Redis repository data: ' . $exception->getMessage(), 0, $exception);
+            throw new RepositoryException(self::CORRUPT_PREFIX . $exception->getMessage(), 0, $exception);
         }
     }
 
@@ -2962,7 +3123,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         } catch (RepositoryException $exception) {
             throw $exception;
         } catch (\Throwable $exception) {
-            throw new RepositoryException('Corrupt Redis repository data: ' . $exception->getMessage(), 0, $exception);
+            throw new RepositoryException(self::CORRUPT_PREFIX . $exception->getMessage(), 0, $exception);
         }
     }
 
@@ -3033,7 +3194,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         } catch (RepositoryException $exception) {
             throw $exception;
         } catch (\Throwable $exception) {
-            throw new RepositoryException('Corrupt Redis repository data: ' . $exception->getMessage(), 0, $exception);
+            throw new RepositoryException(self::CORRUPT_PREFIX . $exception->getMessage(), 0, $exception);
         }
     }
 
@@ -3175,20 +3336,23 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         $this->assertAllowedKeys(
             $messageData,
             ['topic', 'payload', 'qualityOfService', 'duplicate', 'retain', 'packetId', 'properties'],
-            $context . ' message'
+            $context . self::MESSAGE_CONTEXT_SUFFIX
         );
 
-        $propertiesData = $this->requireFieldObject($messageData, 'properties', $context . ' message');
-        $properties     = $this->decodePublishProperties($propertiesData, $context . ' message');
+        $propertiesData = $this->requireFieldObject($messageData, 'properties', $context . self::MESSAGE_CONTEXT_SUFFIX);
+        $properties     = $this->decodePublishProperties($propertiesData, $context . self::MESSAGE_CONTEXT_SUFFIX);
 
         try {
             $message = new ReceivedMessage(
-                topic: $this->requireFieldString($messageData, 'topic', $context . ' message'),
-                payload: $this->decodeBinaryValue($this->requireFieldString($messageData, 'payload', $context . ' message'), $context . ' payload'),
-                qualityOfService: $this->requireFieldInt($messageData, 'qualityOfService', $context . ' message'),
-                duplicate: $this->requireFieldBool($messageData, 'duplicate', $context . ' message'),
-                retain: $this->requireFieldBool($messageData, 'retain', $context . ' message'),
-                packetId: $this->requireNullableFieldInt($messageData, 'packetId', $context . ' message'),
+                topic: $this->requireFieldString($messageData, 'topic', $context . self::MESSAGE_CONTEXT_SUFFIX),
+                payload: $this->decodeBinaryValue(
+                    $this->requireFieldString($messageData, 'payload', $context . self::MESSAGE_CONTEXT_SUFFIX),
+                    $context . ' payload'
+                ),
+                qualityOfService: $this->requireFieldInt($messageData, 'qualityOfService', $context . self::MESSAGE_CONTEXT_SUFFIX),
+                duplicate: $this->requireFieldBool($messageData, 'duplicate', $context . self::MESSAGE_CONTEXT_SUFFIX),
+                retain: $this->requireFieldBool($messageData, 'retain', $context . self::MESSAGE_CONTEXT_SUFFIX),
+                packetId: $this->requireNullableFieldInt($messageData, 'packetId', $context . self::MESSAGE_CONTEXT_SUFFIX),
                 properties: $properties
             );
 
@@ -3212,7 +3376,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         } catch (RepositoryException $exception) {
             throw $exception;
         } catch (\Throwable $exception) {
-            throw new RepositoryException('Corrupt Redis repository data: ' . $exception->getMessage(), 0, $exception);
+            throw new RepositoryException(self::CORRUPT_PREFIX . $exception->getMessage(), 0, $exception);
         }
     }
 
@@ -3276,7 +3440,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         } catch (RepositoryException $exception) {
             throw $exception;
         } catch (\Throwable $exception) {
-            throw new RepositoryException('Corrupt Redis repository data: ' . $exception->getMessage(), 0, $exception);
+            throw new RepositoryException(self::CORRUPT_PREFIX . $exception->getMessage(), 0, $exception);
         }
     }
 
@@ -3337,7 +3501,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         } catch (RepositoryException $exception) {
             throw $exception;
         } catch (\Throwable $exception) {
-            throw new RepositoryException('Corrupt Redis repository data: ' . $exception->getMessage(), 0, $exception);
+            throw new RepositoryException(self::CORRUPT_PREFIX . $exception->getMessage(), 0, $exception);
         }
     }
 

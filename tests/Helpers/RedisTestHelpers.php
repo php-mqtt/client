@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\Helpers;
 
+use PhpMqtt\Client\Exceptions\RepositoryException;
+
 /**
  * Redis availability, connection and key-cleanup helpers for Redis repository tests.
  *
@@ -37,14 +39,14 @@ trait RedisTestHelpers
     protected function createRedisConnection(): object
     {
         if (!extension_loaded('redis')) {
-            throw new \RuntimeException('The redis extension is not loaded.');
+            throw new RepositoryException('The redis extension is not loaded.');
         }
 
         $connection = new \Redis();
         $connected  = $connection->connect($this->redisHost(), $this->redisPort(), 1.0);
 
         if (!$connected) {
-            throw new \RuntimeException(sprintf(
+            throw new RepositoryException(sprintf(
                 'Could not connect to Redis at %s:%d.',
                 $this->redisHost(),
                 $this->redisPort()

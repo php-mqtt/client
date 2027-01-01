@@ -114,22 +114,6 @@ class RedisRepositoryPersistenceTest extends TestCase
     }
 
     /**
-     * Mutates one stored JSON record in a Redis hash field.
-     *
-     * @param callable(array<string, mixed>): array<string, mixed> $mutator
-     */
-    private function mutateRecord(object $connection, string $key, string $field, callable $mutator): void
-    {
-        $json = $connection->hGet($key, $field);
-        $this->assertIsString($json);
-
-        $data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
-        $this->assertIsArray($data);
-
-        $connection->hSet($key, $field, json_encode($mutator($data), JSON_THROW_ON_ERROR));
-    }
-
-    /**
      * Creates a seeded repository and returns its session keys for corruption tests.
      *
      * @return array{repository: RedisRepository, connection: \Redis, keys: array<string, string>}
@@ -253,7 +237,7 @@ class RedisRepositoryPersistenceTest extends TestCase
     }
 
     public function testNewerSchemaVersionWithAdditiveFieldsReportsSchemaMismatch(): void
-{
+    {
         $connection = $this->createRedisConnection();
         $schemaKey  = $this->keyPrefix . 'schema';
 
@@ -460,7 +444,7 @@ class RedisRepositoryPersistenceTest extends TestCase
         $this->assertSame(1, $created->messageId);
 
         // The same session namespace under another key prefix is an independent repository.
-        $otherPrefix = $this->keyPrefix . 'other:';
+        $otherPrefix     = $this->keyPrefix . 'other:';
         $repositoryOther = RedisRepository::create(
             connection: $this->createRedisConnection(),
             sessionId: 'client-a@tcp://broker-a:1883',
@@ -481,10 +465,18 @@ class RedisRepositoryPersistenceTest extends TestCase
      */
     public function corruptRowProvider(): array
     {
+        return array_merge($this->corruptPendingRecordProvider(), $this->corruptCollectionProvider());
+    }
+
+    /**
+     * @return array<string, array{0: callable(\Redis, array<string, string>): void, 1: callable(RedisRepository): mixed}>
+     */
+    private function corruptPendingRecordProvider(): array
+    {
         return [
             'invalid pending kind' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json         = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['kind'] = 'bogus';
                     $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -492,7 +484,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'invalid pending state' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'out:1:3'), true, 512, JSON_THROW_ON_ERROR);
+                    $json          = json_decode((string) $redis->hGet($keys['state'], 'out:1:3'), true, 512, JSON_THROW_ON_ERROR);
                     $json['state'] = 'bogus';
                     $redis->hSet($keys['state'], 'out:1:3', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -500,7 +492,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'qos 1 publish in pubcomp state' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json          = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['state'] = 'awaiting_pubcomp';
                     $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -508,7 +500,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'invalid publish payload base64' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json            = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['payload'] = '!!!not-base64!!!';
                     $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -516,7 +508,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'missing publish option field' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json                   = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['publishOptions'] = ['topicAlias' => 1];
                     $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -524,16 +516,25 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'unexpected field on pending record' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json               = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['unexpected'] = true;
                     $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
                 static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(1),
             ],
+        ];
+    }
+
+    /**
+     * @return array<string, array{0: callable(\Redis, array<string, string>): void, 1: callable(RedisRepository): mixed}>
+     */
+    private function corruptCollectionProvider(): array
+    {
+        return [
             'invalid active subscription retain handling' => [
                 static function (\Redis $redis, array $keys): void {
-                    $field = 'sub:1:active/#';
-                    $json  = json_decode((string) $redis->hGet($keys['state'], $field), true, 512, JSON_THROW_ON_ERROR);
+                    $field                  = 'sub:1:active/#';
+                    $json                   = json_decode((string) $redis->hGet($keys['state'], $field), true, 512, JSON_THROW_ON_ERROR);
                     $json['retainHandling'] = 99;
                     $redis->hSet($keys['state'], $field, json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -547,7 +548,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'invalid incoming subscription identifiers' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
+                    $json                                                     = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
                     $json['message']['properties']['subscriptionIdentifiers'] = ['a' => 1];
                     $redis->hSet($keys['state'], 'in:1:9', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -555,7 +556,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'invalid incoming payload format indicator' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
+                    $json                                                    = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
                     $json['message']['properties']['payloadFormatIndicator'] = 7;
                     $redis->hSet($keys['state'], 'in:1:9', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -563,7 +564,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'invalid incoming payload base64' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
+                    $json                       = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
                     $json['message']['payload'] = '!!!';
                     $redis->hSet($keys['state'], 'in:1:9', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -571,7 +572,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'invalid incoming quality of service' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
+                    $json                                = json_decode((string) $redis->hGet($keys['state'], 'in:1:9'), true, 512, JSON_THROW_ON_ERROR);
                     $json['message']['qualityOfService'] = 5;
                     $redis->hSet($keys['state'], 'in:1:9', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -579,7 +580,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'invalid session protocol family' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'meta'), true, 512, JSON_THROW_ON_ERROR);
+                    $json                   = json_decode((string) $redis->hGet($keys['state'], 'meta'), true, 512, JSON_THROW_ON_ERROR);
                     $json['protocolFamily'] = 'bogus';
                     $redis->hSet($keys['state'], 'meta', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -612,7 +613,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'corrupt pending outgoing sequence above safe integer' => [
                 static function (\Redis $redis, array $keys): void {
-                    $json = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
+                    $json             = json_decode((string) $redis->hGet($keys['state'], 'out:1:1'), true, 512, JSON_THROW_ON_ERROR);
                     $json['sequence'] = 9007199254740992;
                     $redis->hSet($keys['state'], 'out:1:1', json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -620,8 +621,8 @@ class RedisRepositoryPersistenceTest extends TestCase
             ],
             'corrupt active subscription sequence above safe integer' => [
                 static function (\Redis $redis, array $keys): void {
-                    $field = 'sub:1:active/#';
-                    $json  = json_decode((string) $redis->hGet($keys['state'], $field), true, 512, JSON_THROW_ON_ERROR);
+                    $field                  = 'sub:1:active/#';
+                    $json                   = json_decode((string) $redis->hGet($keys['state'], $field), true, 512, JSON_THROW_ON_ERROR);
                     $json['sourceSequence'] = 9007199254740992;
                     $redis->hSet($keys['state'], $field, json_encode($json, JSON_THROW_ON_ERROR));
                 },
@@ -659,7 +660,7 @@ class RedisRepositoryPersistenceTest extends TestCase
 
     public function testContentionRetriesAndEventuallySucceeds(): void
     {
-        $connection = $this->createRedisConnection();
+        $connection  = $this->createRedisConnection();
         $conflicting = new ConflictingRedis();
         $conflicting->connect($this->redisHost(), $this->redisPort(), 1.0);
 
@@ -674,7 +675,7 @@ class RedisRepositoryPersistenceTest extends TestCase
         $repository->initializeSession($this->descriptor());
         $repository->createPendingPublish('events/contention', 'payload', QualityOfService::AT_LEAST_ONCE, false);
 
-        $keys = $this->sessionKeys($connection);
+        $keys       = $this->sessionKeys($connection);
         $pendingKey = $keys['state'] ?? null;
         $this->assertIsString($pendingKey);
 
@@ -693,7 +694,7 @@ class RedisRepositoryPersistenceTest extends TestCase
 
     public function testContentionExhaustionThrowsRepositoryLockedExceptionAndLeavesStateUnchanged(): void
     {
-        $connection = $this->createRedisConnection();
+        $connection  = $this->createRedisConnection();
         $conflicting = new ConflictingRedis();
         $conflicting->connect($this->redisHost(), $this->redisPort(), 1.0);
 
@@ -708,7 +709,7 @@ class RedisRepositoryPersistenceTest extends TestCase
         $repository->initializeSession($this->descriptor());
         $repository->createPendingPublish('events/locked', 'payload', QualityOfService::AT_LEAST_ONCE, false);
 
-        $keys = $this->sessionKeys($connection);
+        $keys       = $this->sessionKeys($connection);
         $pendingKey = $keys['state'] ?? null;
         $this->assertIsString($pendingKey);
 
@@ -730,8 +731,7 @@ class RedisRepositoryPersistenceTest extends TestCase
 
     public function testInjectedFailureBeforeCommitLeavesNoPartialState(): void
     {
-        $connection = $this->createRedisConnection();
-        $failing    = new FailingRedis();
+        $failing = new FailingRedis();
         $failing->connect($this->redisHost(), $this->redisPort(), 1.0);
 
         $repository = RedisRepository::create(
@@ -865,7 +865,7 @@ class RedisRepositoryPersistenceTest extends TestCase
     }
 
     public function testInvalidPersistedCountersRejectAllocationWithoutMutation(): void
-{
+    {
         $repository = $this->createRepository('invalid-counters-session');
         $repository->createPendingPublish('existing/topic', 'payload', QualityOfService::AT_LEAST_ONCE, false);
 
@@ -874,8 +874,8 @@ class RedisRepositoryPersistenceTest extends TestCase
         $pendingKey = $keys['state'] ?? null;
         $this->assertIsString($pendingKey);
 
-        $originalCursor     = $connection->hGet($pendingKey, '@packet_id_cursor');
-        $originalNext       = $connection->hGet($pendingKey, '@next_sequence');
+        $originalCursor = $connection->hGet($pendingKey, '@packet_id_cursor');
+        $originalNext   = $connection->hGet($pendingKey, '@next_sequence');
         $this->assertSame('1', $originalCursor);
         $this->assertSame('1', $originalNext);
 
@@ -922,7 +922,7 @@ class RedisRepositoryPersistenceTest extends TestCase
     }
 
     public function testMissingReservedCountersAreRejectedWithoutReset(): void
-{
+    {
         $repository = $this->createRepository('missing-counters-session');
         $repository->createPendingPublish('first/topic', 'one', QualityOfService::AT_LEAST_ONCE, false);
         $repository->createPendingPublish('second/topic', 'two', QualityOfService::AT_LEAST_ONCE, false);
@@ -1084,8 +1084,8 @@ class RedisRepositoryPersistenceTest extends TestCase
 
     public function testKeyPrefixWithRedisGlobMetacharactersIsHandledLiterally(): void
     {
-        $specialPrefix = 'php-mqtt:test:' . bin2hex(random_bytes(8)) . ':g?[b]:';
-        $previous      = $this->keyPrefix;
+        $specialPrefix   = 'php-mqtt:test:' . bin2hex(random_bytes(8)) . ':g?[b]:';
+        $previous        = $this->keyPrefix;
         $this->keyPrefix = $specialPrefix;
 
         try {
@@ -1187,7 +1187,7 @@ class RedisRepositoryPersistenceTest extends TestCase
             );
             $inner->createPendingPublish('inner/topic', 'payload', QualityOfService::AT_LEAST_ONCE, false);
 
-            $outer = RedisRepository::create(
+            $outer  = RedisRepository::create(
                 connection: $this->createRedisConnection(),
                 sessionId: 'nested-session',
                 keyPrefix: $outerPrefix
@@ -1295,8 +1295,8 @@ class RedisRepositoryPersistenceTest extends TestCase
         $repository->completeSubscribe($subscribe->messageId, [new SubscriptionRecord('events/#', 1)]);
 
         if ($stateKey === null) {
-            $keys       = $this->sessionKeys($connection);
-            $stateKey   = $keys['state'] ?? null;
+            $keys     = $this->sessionKeys($connection);
+            $stateKey = $keys['state'] ?? null;
         }
 
         $this->assertIsString($stateKey);
