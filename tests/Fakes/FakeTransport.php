@@ -7,6 +7,7 @@ namespace Tests\Fakes;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\Transport;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
+use PhpMqtt\Client\Exceptions\DataTransferException;
 
 /**
  * An in-memory transport double for deterministic client and runtime tests.
@@ -27,6 +28,8 @@ class FakeTransport implements Transport
     public array $connectAttempts = [];
 
     public int $failConnectAttempts = 0;
+
+    public int $failWriteAttempts = 0;
 
     public ?bool $readiness = null;
 
@@ -51,6 +54,15 @@ class FakeTransport implements Transport
 
     public function write(string $data, ?int $length = null): int
     {
+        if ($this->failWriteAttempts > 0) {
+            $this->failWriteAttempts--;
+
+            throw new DataTransferException(
+                DataTransferException::EXCEPTION_TX_DATA,
+                'Simulated write failure.'
+            );
+        }
+
         $length = min($length ?? strlen($data), strlen($data));
         $this->written[] = substr($data, 0, $length);
 

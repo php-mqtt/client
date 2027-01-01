@@ -26,6 +26,7 @@ use Tests\Fakes\FakeClock;
 use Tests\Harness\FakePeerTransport;
 use Tests\Harness\Mqtt5Wire;
 use Tests\Harness\ScriptedPeer;
+use Tests\Helpers\RepositoryTestHelpers;
 
 /**
  * Tests MQTT 5 subscription semantics, acknowledgements and inbound message delivery with a fake peer.
@@ -34,6 +35,8 @@ use Tests\Harness\ScriptedPeer;
  */
 class Mqtt5SubscribeTest extends TestCase
 {
+    use RepositoryTestHelpers;
+
     public function testSubscribeSendsAllOptionsPropertiesAndStoresGrantedSubscription(): void
     {
         $peer       = new ScriptedPeer();
@@ -96,19 +99,18 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertSame('events/+/temperature', $results[0]->filterResults[0]->topicFilter);
         $this->assertSame(ReasonCode::GRANTED_QOS_1, $results[0]->filterResults[0]->reasonCode);
         $this->assertSame(1, $repository->countSubscriptions());
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
 
-        $subscription = $repository->getSubscriptionsMatchingTopic('events/room1/temperature')[0];
+        $subscription = $this->subscriptionsMatching($repository, 'events/room1/temperature')[0];
 
-        $this->assertSame('events/+/temperature', $subscription->getTopicFilter());
-        $this->assertSame(1, $subscription->getQualityOfServiceLevel());
-        $this->assertSame(42, $subscription->getSubscriptionIdentifier());
-        $this->assertTrue($subscription->isNoLocal());
-        $this->assertTrue($subscription->isRetainAsPublished());
-        $this->assertSame(RetainHandling::SEND_IF_NEW, $subscription->getRetainHandling());
-        $this->assertSame($callback, $subscription->getCallback());
-        $this->assertCount(1, $subscription->getUserProperties());
-        $this->assertSame('eu', $subscription->getUserProperties()[0]->value);
+        $this->assertSame('events/+/temperature', $subscription->topicFilter);
+        $this->assertSame(1, $subscription->qualityOfService);
+        $this->assertSame(42, $subscription->subscriptionIdentifier);
+        $this->assertTrue($subscription->noLocal);
+        $this->assertTrue($subscription->retainAsPublished);
+        $this->assertSame(RetainHandling::SEND_IF_NEW, $subscription->retainHandling);
+        $this->assertCount(1, $subscription->userProperties);
+        $this->assertSame('eu', $subscription->userProperties[0]->value);
     }
 
     public function testRejectedSubAckDoesNotRemovePendingReplacement(): void
@@ -178,7 +180,7 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertNotNull($handle);
         $this->assertTrue($handle->isSettled());
         $this->assertSame(ReasonCode::GRANTED_QOS_1, $handle->getResult()?->reasonCode);
-        $this->assertSame(1, $repository->getSubscriptionsMatchingTopic('events/temp')[0]->getQualityOfServiceLevel());
+        $this->assertSame(1, $this->subscriptionsMatching($repository, 'events/temp')[0]->qualityOfService);
     }
 
     public function testBulkSubscribeReportsPerFilterReasonCodesAndSkipsRejectedFilters(): void
@@ -232,9 +234,9 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertSame(ReasonCode::NOT_AUTHORIZED, $result->getFilterResult('b/+')?->reasonCode);
         $this->assertNull($result->getFilterResult('missing'));
         $this->assertSame(2, $repository->countSubscriptions());
-        $this->assertSame([], $repository->getSubscriptionsMatchingTopic('b/value'));
-        $this->assertCount(1, $repository->getSubscriptionsMatchingTopic('c/d'));
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame([], $this->subscriptionsMatching($repository, 'b/value'));
+        $this->assertCount(1, $this->subscriptionsMatching($repository, 'c/d'));
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testSubscriptionsWithDifferentIdentifiersAreSplitIntoPacketsAndAggregated(): void
@@ -280,7 +282,7 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertSame('a/#', $result->filterResults[0]->topicFilter);
         $this->assertSame('b/#', $result->filterResults[1]->topicFilter);
         $this->assertSame('c/#', $result->filterResults[2]->topicFilter);
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testSubAckWithMismatchedReasonCodeCountIsProtocolViolation(): void
@@ -305,7 +307,7 @@ class Mqtt5SubscribeTest extends TestCase
             $this->assertNotNull($handle);
             $this->assertFalse($handle->isSettled());
             $this->assertSame(0, $repository->countSubscriptions());
-            $this->assertSame(1, $repository->countPendingOutgoingMessages());
+            $this->assertSame(1, $repository->countPendingOutgoing());
         }
     }
 
@@ -321,9 +323,9 @@ class Mqtt5SubscribeTest extends TestCase
         $peer->unsubackProperties = ['reasonString' => 'unsubscribe mixed'];
 
         $repository = new MemoryRepository();
-        $repository->addSubscription(new Subscription('a/#', 0));
-        $repository->addSubscription(new Subscription('b/#', 0));
-        $repository->addSubscription(new Subscription('c/#', 0));
+        $repository->upsertSubscription((new Subscription('a/#', 0))->toRecord());
+        $repository->upsertSubscription((new Subscription('b/#', 0))->toRecord());
+        $repository->upsertSubscription((new Subscription('c/#', 0))->toRecord());
 
         $client = $this->createClient($peer, $repository);
         $client->connect();
@@ -358,10 +360,10 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertSame(ReasonCode::NO_SUBSCRIPTION_EXISTED, $result->filterResults[2]->reasonCode);
         $this->assertTrue($result->filterResults[2]->isSuccess());
         $this->assertSame(1, $repository->countSubscriptions());
-        $this->assertCount(1, $repository->getSubscriptionsMatchingTopic('b/topic'));
-        $this->assertSame([], $repository->getSubscriptionsMatchingTopic('a/topic'));
-        $this->assertSame([], $repository->getSubscriptionsMatchingTopic('c/topic'));
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertCount(1, $this->subscriptionsMatching($repository, 'b/topic'));
+        $this->assertSame([], $this->subscriptionsMatching($repository, 'a/topic'));
+        $this->assertSame([], $this->subscriptionsMatching($repository, 'c/topic'));
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testUnsubAckWithMismatchedReasonCodeCountIsProtocolViolation(): void
@@ -369,8 +371,8 @@ class Mqtt5SubscribeTest extends TestCase
         $peer                         = new ScriptedPeer();
         $peer->unsubscribeReasonCodes = [ReasonCode::SUCCESS->value];
         $repository                   = new MemoryRepository();
-        $repository->addSubscription(new Subscription('a/#', 0));
-        $repository->addSubscription(new Subscription('b/#', 0));
+        $repository->upsertSubscription((new Subscription('a/#', 0))->toRecord());
+        $repository->upsertSubscription((new Subscription('b/#', 0))->toRecord());
 
         $client = $this->createClient($peer, $repository);
         $client->connect();
@@ -385,7 +387,7 @@ class Mqtt5SubscribeTest extends TestCase
             $this->assertNotNull($handle);
             $this->assertFalse($handle->isSettled());
             $this->assertSame(2, $repository->countSubscriptions());
-            $this->assertSame(1, $repository->countPendingOutgoingMessages());
+            $this->assertSame(1, $repository->countPendingOutgoing());
         }
     }
 
@@ -483,6 +485,7 @@ class Mqtt5SubscribeTest extends TestCase
         $client->connect();
 
         $client->subscribeWithOptions(SubscribeOptions::single(new SubscriptionOptions('events/#', 0)));
+        $client->loopOnce(0.0);
 
         try {
             $client->publishWithOptions('events/topic', 'retained', 0, true);
@@ -518,7 +521,7 @@ class Mqtt5SubscribeTest extends TestCase
 
         $deliveries = [];
 
-        $repository->addSubscription(new Subscription(
+        $this->seedSubscription($client, $repository, new Subscription(
             'events/+',
             1,
             static function (
@@ -547,7 +550,7 @@ class Mqtt5SubscribeTest extends TestCase
 
         $legacyDeliveries = [];
 
-        $repository->addSubscription(new Subscription(
+        $this->seedSubscription($client, $repository, new Subscription(
             'events/#',
             1,
             static function (
@@ -639,7 +642,7 @@ class Mqtt5SubscribeTest extends TestCase
 
         $identifiersByFilter = [];
 
-        $repository->addSubscription(new Subscription(
+        $this->seedSubscription($client, $repository, new Subscription(
             'events/+',
             0,
             static function (string $topic, string $message, bool $retained, array $wildcards, MessageContext $context) use (&$identifiersByFilter): void {
@@ -647,7 +650,7 @@ class Mqtt5SubscribeTest extends TestCase
             }
         ));
 
-        $repository->addSubscription(new Subscription(
+        $this->seedSubscription($client, $repository, new Subscription(
             'events/#',
             0,
             static function (string $topic, string $message, bool $retained, array $wildcards, MessageContext $context) use (&$identifiersByFilter): void {
@@ -685,7 +688,7 @@ class Mqtt5SubscribeTest extends TestCase
 
         $contexts = [];
 
-        $repository->addSubscription(new Subscription(
+        $this->seedSubscription($client, $repository, new Subscription(
             'retained/+',
             0,
             static function (string $topic, string $message, bool $retained, array $wildcards, MessageContext $context) use (&$contexts): void {
@@ -698,7 +701,7 @@ class Mqtt5SubscribeTest extends TestCase
             RetainHandling::SEND_ALWAYS
         ));
 
-        $repository->addSubscription(new Subscription(
+        $this->seedSubscription($client, $repository, new Subscription(
             'retained/#',
             0,
             static function (string $topic, string $message, bool $retained, array $wildcards, MessageContext $context) use (&$contexts): void {
@@ -743,11 +746,11 @@ class Mqtt5SubscribeTest extends TestCase
 
         $delivered = [];
 
-        $repository->addSubscription(new Subscription('events/+', 1, static function (): void {
+        $this->seedSubscription($client, $repository, new Subscription('events/+', 1, static function (): void {
             throw new \RuntimeException('subscriber failure'); // NOSONAR
         }));
 
-        $repository->addSubscription(new Subscription(
+        $this->seedSubscription($client, $repository, new Subscription(
             'events/#',
             1,
             static function (string $topic, string $message) use (&$delivered): void {
@@ -810,7 +813,7 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertTrue($handle->isSettled());
         $this->assertSame(ReasonCode::GRANTED_QOS_1, $handle->getResult()?->reasonCode);
         $this->assertSame(1, $repository->countSubscriptions());
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testPendingUnsubscribeIsReplayedOnReconnectAndSettledByUnsubAck(): void
@@ -822,7 +825,7 @@ class Mqtt5SubscribeTest extends TestCase
         });
 
         $repository = new MemoryRepository();
-        $repository->addSubscription(new Subscription('events/#', 0));
+        $repository->upsertSubscription((new Subscription('events/#', 0))->toRecord());
         $client = $this->createClient($peer, $repository);
 
         $settings = (new ConnectionSettings())
@@ -857,7 +860,7 @@ class Mqtt5SubscribeTest extends TestCase
         $this->assertTrue($handle->isSettled());
         $this->assertSame(ReasonCode::SUCCESS, $handle->getResult()?->reasonCode);
         $this->assertSame(0, $repository->countSubscriptions());
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testCoalescedPublishBurstInSingleReadIsDeliveredInOrder(): void

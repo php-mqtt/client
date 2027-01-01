@@ -24,6 +24,9 @@ use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Protocol\Mqtt5\Mqtt5ProtocolDriver;
 use PhpMqtt\Client\Protocol\ProtocolDriver;
 use PhpMqtt\Client\Protocol\Session;
+use PhpMqtt\Client\Persistence\ProtocolFamily;
+use PhpMqtt\Client\Persistence\SessionDescriptor;
+use PhpMqtt\Client\Persistence\UtcTime;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\Runtime\SystemClock;
@@ -115,6 +118,31 @@ class Mqtt5Client implements MqttClient
         $this->runtime->setReconnectHandler(function (bool $isAutoReconnect): void {
             $this->connectInternal($isAutoReconnect);
         });
+        $this->runtime->setConnectionClosedHandler(function (): void {
+            $this->recordSessionExpiryOnConnectionClosed();
+        });
+    }
+
+    /**
+     * Persists the local MQTT 5 session-expiry deadline when a live connection ends.
+     */
+    private function recordSessionExpiryOnConnectionClosed(): void
+    {
+        $metadata = $this->repository->getSessionMetadata();
+
+        if ($metadata === null
+            || $metadata->sessionExpiresAt !== null
+            || ($metadata->sessionExpiryInterval ?? 0) <= 0
+        ) {
+            return;
+        }
+
+        $interval  = $metadata->sessionExpiryInterval;
+        $expiresAt = UtcTime::now($this->runtime->getClock())
+            ->plusSeconds($interval)
+            ->toDateTimeImmutable();
+
+        $this->repository->saveSessionMetadata($metadata->withSessionExpiry($interval, $expiresAt));
     }
 
     /**
@@ -176,6 +204,7 @@ class Mqtt5Client implements MqttClient
         // outgoing messages. Automatic reconnects bypass this path so pending state can be replayed.
         if ($options->cleanStart) {
             $this->repository->reset();
+            $this->runtime->getSubscriptionRegistry()->clear();
         }
 
         $this->runtime->setSettings($settings);
@@ -204,6 +233,27 @@ class Mqtt5Client implements MqttClient
             $options = $options->forReconnect($this->reconnectSessionExpiry);
         }
 
+        $descriptor = new SessionDescriptor(
+            protocolFamily: ProtocolFamily::MQTT5,
+            protocolVersion: $this->protocol->value,
+            clientId: $this->clientId,
+            serverIdentity: $this->buildServerIdentity()
+        );
+
+        $metadata = $this->repository->initializeSession($descriptor);
+
+        // Local session expiry reconciliation: an expired or ended (interval 0) session discards
+        // wire state while keeping local desired subscriptions, and forces a clean start.
+        $now          = UtcTime::now($runtime->getClock());
+        $sessionEnded = ($metadata->sessionExpiresAt !== null
+                && UtcTime::fromDateTimeImmutable($metadata->sessionExpiresAt)->isAtOrBefore($now))
+            || ($metadata->sessionExpiryInterval === 0 && $metadata->lastConnectedAt !== null);
+
+        if ($sessionEnded) {
+            $this->repository->discardSessionState(true);
+            $options = $options->withCleanStart(true);
+        }
+
         $runtime->openTransport();
 
         try {
@@ -221,6 +271,24 @@ class Mqtt5Client implements MqttClient
 
         if ($assignedClientIdentifier !== null) {
             $this->clientId = $assignedClientIdentifier;
+
+            $storedMetadata = $this->repository->getSessionMetadata();
+
+            if ($storedMetadata !== null && $storedMetadata->descriptor->clientId !== $assignedClientIdentifier) {
+                $storedDescriptor = $storedMetadata->descriptor;
+
+                $this->repository->saveSessionMetadata(new \PhpMqtt\Client\Persistence\SessionMetadata(
+                    descriptor: new SessionDescriptor(
+                        protocolFamily: $storedDescriptor->protocolFamily,
+                        protocolVersion: $storedDescriptor->protocolVersion,
+                        clientId: $assignedClientIdentifier,
+                        serverIdentity: $storedDescriptor->serverIdentity
+                    ),
+                    sessionExpiryInterval: $storedMetadata->sessionExpiryInterval,
+                    sessionExpiresAt: $storedMetadata->sessionExpiresAt,
+                    lastConnectedAt: $storedMetadata->lastConnectedAt
+                ));
+            }
         }
 
         $runtime->markConnected();
@@ -442,8 +510,13 @@ class Mqtt5Client implements MqttClient
      * as fifth argument with typed properties, subscription identifiers and per-subscription
      * retain metadata.
      *
-     * The acknowledgement result contains one {@see TopicFilterResult} per topic filter in
-     * request order, including negative SUBACK reason codes.
+     * The call is declarative and idempotent: callbacks are bound in the process-local registry for
+     * every filter, while only filters whose durable subscription record differs from the request or
+     * whose broker subscription is not known synchronized are sent in a SUBSCRIBE packet. Filters
+     * already synchronized are omitted from the wire request. When no filter needs a wire request,
+     * no acknowledgement handle is created, null is returned and `onAcknowledged` is not invoked.
+     * Acknowledgement results contain one {@see TopicFilterResult} per filter that was actually sent,
+     * in request order, including negative SUBACK reason codes.
      *
      * @param callable(AcknowledgementResult): void|null $onAcknowledged
      * @throws DataTransferException
@@ -605,8 +678,22 @@ class Mqtt5Client implements MqttClient
      */
     protected function allQueuesAreEmpty(): bool
     {
-        return $this->repository->countPendingOutgoingMessages() === 0
-            && $this->repository->countPendingIncomingMessages() === 0;
+        return $this->repository->countPendingOutgoing() === 0
+            && $this->repository->countPendingIncoming() === 0;
+    }
+
+    /**
+     * Returns the canonical endpoint identity used in the durable session descriptor.
+     */
+    private function buildServerIdentity(): string
+    {
+        $host = $this->endpoint->getHost();
+
+        if (str_contains($host, ':') && !str_starts_with($host, '[')) {
+            $host = '[' . $host . ']';
+        }
+
+        return $this->endpoint->getScheme()->value . '://' . $host . ':' . $this->endpoint->getPort();
     }
 
     /**

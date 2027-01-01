@@ -74,7 +74,7 @@ class Mqtt5ClientConnectionTest extends TestCase
         $first->disconnect();
 
         $repository = new \PhpMqtt\Client\Repositories\MemoryRepository();
-        $repository->addSubscription(new \PhpMqtt\Client\Subscription('session/#'));
+        $repository->upsertSubscription(new \PhpMqtt\Client\Persistence\SubscriptionRecord('session/#', 0));
 
         $second = new Mqtt5Client(
             Endpoint::createTcp($this->mqttBrokerHost, $this->mqttBrokerPort),

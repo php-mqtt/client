@@ -25,6 +25,22 @@ class Mqtt311MessageProcessor extends Mqtt31MessageProcessor
     }
 
     /**
+     * MQTT 3.1.1 reserves the SUBSCRIBE DUP flag and requires zero in the fixed header.
+     */
+    public function buildSubscribeMessage(int $messageId, array $subscriptions, bool $isDuplicate = false): string
+    {
+        return parent::buildSubscribeMessage($messageId, $subscriptions, false);
+    }
+
+    /**
+     * MQTT 3.1.1 fixes PUBREL flags to 0010; the DUP flag is not used for retransmission.
+     */
+    public function buildPublishReleaseMessage(int $messageId, bool $isDuplicate = false): string
+    {
+        return parent::buildPublishReleaseMessage($messageId, false);
+    }
+
+    /**
      * {@inheritDoc}
      */
     protected function getEncodedProtocolNameAndVersion(): string

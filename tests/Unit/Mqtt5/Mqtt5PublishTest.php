@@ -12,8 +12,9 @@ use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\PayloadFormatIndicator;
-use PhpMqtt\Client\PendingIncomingPublish;
-use PhpMqtt\Client\PublishedMessage;
+use PhpMqtt\Client\Persistence\OutgoingState;
+use PhpMqtt\Client\Persistence\PendingIncomingPublish;
+use PhpMqtt\Client\Persistence\PendingPublish;
 use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\Repositories\MemoryRepository;
@@ -24,6 +25,7 @@ use Tests\Fakes\FakeClock;
 use Tests\Harness\FakePeerTransport;
 use Tests\Harness\Mqtt5Wire;
 use Tests\Harness\ScriptedPeer;
+use Tests\Helpers\RepositoryTestHelpers;
 
 /**
  * Tests MQTT 5 publishing, acknowledgement handling and QoS 0/1/2 state transitions with a fake peer.
@@ -32,6 +34,8 @@ use Tests\Harness\ScriptedPeer;
  */
 class Mqtt5PublishTest extends TestCase
 {
+    use RepositoryTestHelpers;
+
     public function testQoS0PublishSendsAllPropertiesAndReturnsNoHandle(): void
     {
         $peer = new ScriptedPeer();
@@ -55,7 +59,7 @@ class Mqtt5PublishTest extends TestCase
         $handle = $client->publishWithOptions('sensors/temp', '21.5', 0, true, $options);
 
         $this->assertNull($handle);
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
 
         $publish = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH)[0]->decoded;
 
@@ -111,7 +115,7 @@ class Mqtt5PublishTest extends TestCase
         $this->assertSame(MessageType::PUBLISH_ACKNOWLEDGEMENT, $handle->messageType);
         $this->assertFalse($handle->isSettled());
         $this->assertSame([['events/temp', '21.5', 1, 1, false]], $publishHooks);
-        $this->assertSame(1, $repository->countPendingOutgoingMessages());
+        $this->assertSame(1, $repository->countPendingOutgoing());
 
         $publish = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH)[0]->decoded;
 
@@ -128,7 +132,7 @@ class Mqtt5PublishTest extends TestCase
         $this->assertNull($results[0]->reasonString);
         $this->assertSame(1, $results[0]->packetId);
         $this->assertSame([], $results[0]->userProperties);
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testQoS1PublishAcceptsFullPubAckWithSuccessReasonCodeAndProperties(): void
@@ -193,7 +197,7 @@ class Mqtt5PublishTest extends TestCase
         $this->assertTrue($result->isError());
         $this->assertFalse($result->isSuccess());
         $this->assertSame('denied', $result->reasonString);
-        $this->assertSame([], $repository->getPendingOutgoingMessagesLastSentBefore());
+        $this->assertSame([], $repository->getPendingOutgoingMessages());
         $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
 
         $clock->advance(30);
@@ -224,7 +228,7 @@ class Mqtt5PublishTest extends TestCase
         $client->loopOnce(0.0);
 
         $this->assertFalse($handle->isSettled());
-        $this->assertSame(1, $repository->countPendingOutgoingMessages());
+        $this->assertSame(1, $repository->countPendingOutgoing());
         $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH));
 
         $peer->sendPubAck(1);
@@ -232,7 +236,7 @@ class Mqtt5PublishTest extends TestCase
 
         $this->assertTrue($handle->isSettled());
         $this->assertSame(ReasonCode::SUCCESS, $handle->getResult()?->reasonCode);
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testQoS2PublishCompletesPubRecPubRelPubCompFlow(): void
@@ -267,11 +271,11 @@ class Mqtt5PublishTest extends TestCase
         $this->assertCount(1, $pubrel);
         $this->assertSame(1, $pubrel[0]->decoded['packetId']);
         $this->assertFalse($handle->isSettled());
-        $this->assertSame(1, $repository->countPendingOutgoingMessages());
+        $this->assertSame(1, $repository->countPendingOutgoing());
 
-        $pending = $repository->getPendingOutgoingMessage(1);
-        $this->assertInstanceOf(PublishedMessage::class, $pending);
-        $this->assertTrue($pending->hasBeenReceived());
+        $pending = $repository->getPendingOutgoing(1);
+        $this->assertInstanceOf(PendingPublish::class, $pending);
+        $this->assertSame(OutgoingState::AWAITING_PUBCOMP, $pending->state);
 
         $peer->sendPubComp(1, 0x00, [
             'reasonString' => 'done',
@@ -289,7 +293,7 @@ class Mqtt5PublishTest extends TestCase
             static fn (UserProperty $property): array => [$property->name, $property->value],
             $result->userProperties
         ));
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testNegativePubRecSettlesAsErrorRemovesPendingStateAndDoesNotSendPubRel(): void
@@ -317,7 +321,7 @@ class Mqtt5PublishTest extends TestCase
         $this->assertSame(ReasonCode::NOT_AUTHORIZED, $result->reasonCode);
         $this->assertTrue($result->isError());
         $this->assertSame('denied', $result->reasonString);
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
         $this->assertSame([], $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL));
         $this->assertSame([Mqtt5Wire::CONNECT, Mqtt5Wire::PUBLISH], $peer->receivedTypes());
     }
@@ -345,7 +349,7 @@ class Mqtt5PublishTest extends TestCase
             $this->fail('Expected a protocol violation exception.');
         } catch (ProtocolViolationException) {
             $this->assertFalse($handle->isSettled());
-            $this->assertSame(1, $repository->countPendingOutgoingMessages());
+            $this->assertSame(1, $repository->countPendingOutgoing());
         }
     }
 
@@ -410,7 +414,7 @@ class Mqtt5PublishTest extends TestCase
 
         $this->assertTrue($firstHandle->isSettled());
         $this->assertTrue($secondHandle->isSettled());
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testReconnectAfterPubRecReplaysPubRelInsteadOfPublish(): void
@@ -440,9 +444,9 @@ class Mqtt5PublishTest extends TestCase
 
         $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL));
 
-        $pending = $repository->getPendingOutgoingMessage($handle->packetIdentifier);
-        $this->assertInstanceOf(PublishedMessage::class, $pending);
-        $this->assertTrue($pending->hasBeenReceived());
+        $pending = $repository->getPendingOutgoing($handle->packetIdentifier);
+        $this->assertInstanceOf(PendingPublish::class, $pending);
+        $this->assertSame(OutgoingState::AWAITING_PUBCOMP, $pending->state);
 
         $peer->dropConnection();
 
@@ -468,7 +472,7 @@ class Mqtt5PublishTest extends TestCase
 
         $this->assertTrue($handle->isSettled());
         $this->assertSame(ReasonCode::SUCCESS, $handle->getResult()?->reasonCode);
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testIncomingQoS1PublishIsDeliveredBeforePubAck(): void
@@ -481,7 +485,7 @@ class Mqtt5PublishTest extends TestCase
 
         $events = [];
 
-        $repository->addSubscription(new Subscription('events/+', 1, static function (
+        $this->seedSubscription($client, $repository, new Subscription('events/+', 1, static function (
             string $topic,
             string $message,
             bool $retained,
@@ -524,7 +528,7 @@ class Mqtt5PublishTest extends TestCase
 
         $delivered = [];
 
-        $repository->addSubscription(new Subscription('events/#', 2, static function (
+        $this->seedSubscription($client, $repository, new Subscription('events/#', 2, static function (
             string $topic,
             string $message,
             bool $retained,
@@ -537,11 +541,11 @@ class Mqtt5PublishTest extends TestCase
         $client->loopOnce(0.0);
 
         $this->assertSame([], $delivered);
-        $this->assertSame(1, $repository->countPendingIncomingMessages());
+        $this->assertSame(1, $repository->countPendingIncoming());
 
-        $pending = $repository->getPendingIncomingMessage(9);
+        $pending = $repository->getPendingIncoming(9);
         $this->assertInstanceOf(PendingIncomingPublish::class, $pending);
-        $this->assertSame('text/plain', $pending->getMessage()->properties->contentType);
+        $this->assertSame('text/plain', $pending->message->properties->contentType);
 
         $pubrecs = $peer->receivedPacketsOfType(Mqtt5Wire::PUBREC);
         $this->assertCount(1, $pubrecs);
@@ -553,14 +557,14 @@ class Mqtt5PublishTest extends TestCase
         $client->loopOnce(0.0);
 
         $this->assertSame([], $delivered);
-        $this->assertSame(1, $repository->countPendingIncomingMessages());
+        $this->assertSame(1, $repository->countPendingIncoming());
         $this->assertCount(2, $peer->receivedPacketsOfType(Mqtt5Wire::PUBREC));
 
         $peer->sendPubRel(9);
         $client->loopOnce(0.0);
 
         $this->assertSame([['events/temp', '21.5', false, ['temp']]], $delivered);
-        $this->assertSame(0, $repository->countPendingIncomingMessages());
+        $this->assertSame(0, $repository->countPendingIncoming());
 
         $pubcomps = $peer->receivedPacketsOfType(Mqtt5Wire::PUBCOMP);
         $this->assertCount(1, $pubcomps);

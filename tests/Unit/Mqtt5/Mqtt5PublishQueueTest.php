@@ -67,7 +67,7 @@ class Mqtt5PublishQueueTest extends TestCase
 
         $this->assertTrue($second->isSettled());
         $this->assertSame(0, $repository->pendingOutgoingSnapshotReads);
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testQueuedPublishesAreSentInFifoOrderAsCreditsAreReleased(): void

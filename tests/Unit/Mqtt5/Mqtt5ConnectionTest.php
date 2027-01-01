@@ -261,7 +261,7 @@ class Mqtt5ConnectionTest extends TestCase
         $repository = new MemoryRepository();
 
         if ($sessionPresent) {
-            $repository->addSubscription(new Subscription('session/#'));
+            $repository->upsertSubscription(new \PhpMqtt\Client\Persistence\SubscriptionRecord('session/#', 0));
         }
 
         $client   = $this->createClient($peer, 'session-client', repository: $repository);

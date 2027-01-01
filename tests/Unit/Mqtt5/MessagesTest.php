@@ -10,7 +10,8 @@ use PhpMqtt\Client\ConnectionInfo;
 use PhpMqtt\Client\MessageContext;
 use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\PayloadFormatIndicator;
-use PhpMqtt\Client\PendingIncomingPublish;
+use PhpMqtt\Client\Persistence\PendingIncomingPublish;
+use PhpMqtt\Client\Persistence\UtcTime;
 use PhpMqtt\Client\PublishProperties;
 use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\ReasonCode;
@@ -347,15 +348,15 @@ class MessagesTest extends TestCase
         $message = new ReceivedMessage('events/temp', '21.5', QualityOfService::AT_LEAST_ONCE, packetId: 7);
         $pending = new PendingIncomingPublish(7, $message);
 
-        $this->assertNull($pending->getExpiresAt());
-        $this->assertFalse($pending->isExpiredAt(10.0));
+        $this->assertNull($pending->expiresAt);
+        $this->assertFalse($pending->isExpiredAt(UtcTime::fromUnixTimestamp(10.0)->toDateTimeImmutable()));
 
-        $pending->setExpiresAt(10.5);
+        $pending = new PendingIncomingPublish(7, $message, UtcTime::fromUnixTimestamp(10.5)->toDateTimeImmutable());
 
-        $this->assertSame(10.5, $pending->getExpiresAt());
-        $this->assertFalse($pending->isExpiredAt(10.4));
-        $this->assertTrue($pending->isExpiredAt(10.5));
-        $this->assertTrue($pending->isExpiredAt(10.6));
+        $this->assertNotNull($pending->expiresAt);
+        $this->assertFalse($pending->isExpiredAt(UtcTime::fromUnixTimestamp(10.4)->toDateTimeImmutable()));
+        $this->assertTrue($pending->isExpiredAt(UtcTime::fromUnixTimestamp(10.5)->toDateTimeImmutable()));
+        $this->assertTrue($pending->isExpiredAt(UtcTime::fromUnixTimestamp(10.6)->toDateTimeImmutable()));
     }
 
     public function testAcknowledgementHandleInvokesCallbacksBeforeAndAfterSettlement(): void

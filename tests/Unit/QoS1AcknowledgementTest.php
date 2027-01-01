@@ -59,7 +59,7 @@ class QoS1AcknowledgementTest extends TestCase
         }
 
         $this->assertSame([], $this->client->events);
-        $this->assertSame(0, $this->repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $this->repository->countPendingOutgoing());
     }
 
     public function testPublishBeforeSubackReachesThePendingSubscriptionBeforePuback(): void
@@ -82,7 +82,7 @@ class QoS1AcknowledgementTest extends TestCase
     public function testPendingSubscriptionDoesNotDuplicateAnActiveMatchOrSurviveRejection(): void
     {
         $client = $this->client;
-        $this->repository->addSubscription(new Subscription('events/data', 1, function () use ($client): void {
+        $this->client->seedSubscription(new Subscription('events/data', 1, function () use ($client): void {
             $client->events[] = 'active';
         }));
         $client->subscribe('events/#', function () use ($client): void {
@@ -101,10 +101,10 @@ class QoS1AcknowledgementTest extends TestCase
     {
         $client = $this->client;
 
-        $this->repository->addSubscription(new Subscription('events/+', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+        $this->client->seedSubscription(new Subscription('events/+', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
             $client->events[] = ['subscription-1', $topic, $message, $retained, $wildcards];
         }));
-        $this->repository->addSubscription(new Subscription('events/#', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+        $this->client->seedSubscription(new Subscription('events/#', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
             $client->events[] = ['subscription-2', $topic, $message, $retained, $wildcards];
         }));
         $client->registerMessageReceivedEventHandler(function (Mqtt3Client $mqtt, string $topic, string $message, int $qualityOfService, bool $retained) use ($client): void {
@@ -126,12 +126,12 @@ class QoS1AcknowledgementTest extends TestCase
     {
         $client = $this->client;
 
-        $this->repository->addSubscription(new Subscription('events/+', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+        $this->client->seedSubscription(new Subscription('events/+', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
             $client->events[] = 'subscription-1';
 
             throw new \RuntimeException('Unable to process message.');
         }));
-        $this->repository->addSubscription(new Subscription('events/#', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+        $this->client->seedSubscription(new Subscription('events/#', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
             $client->events[] = 'subscription-2';
         }));
 
@@ -145,7 +145,7 @@ class QoS1AcknowledgementTest extends TestCase
     {
         $client = $this->client;
 
-        $this->repository->addSubscription(new Subscription('events', 0, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+        $this->client->seedSubscription(new Subscription('events', 0, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
             $client->events[] = 'subscriber';
         }));
 
@@ -158,7 +158,7 @@ class QoS1AcknowledgementTest extends TestCase
     public function testQoS2KeepsRecipientsAcrossUnsubscribeAndDuplicatePackets(): void
     {
         $client = $this->client;
-        $this->repository->addSubscription(new Subscription('events', 2, static function () use ($client): void {
+        $this->client->seedSubscription(new Subscription('events', 2, static function () use ($client): void {
             $client->events[] = 'original';
         }));
 
@@ -175,19 +175,19 @@ class QoS1AcknowledgementTest extends TestCase
         $this->assertSame(['5002002a', 'original', '7002002a', '7002002a'], $client->events);
     }
 
-    public function testQoS2DoesNotDeliverToAReplacementCallback(): void
+    public function testQoS2DeliversToCurrentlyBoundCallbackForSnapshotFilter(): void
     {
         $client = $this->client;
-        $this->repository->addSubscription(new Subscription('events', 2, static function () use ($client): void {
+        $this->client->seedSubscription(new Subscription('events', 2, static function () use ($client): void {
             $client->events[] = 'original';
         }));
         $client->receivePublish((new Message(MessageType::PUBLISH, 2))->setMessageId(42)->setTopic('events')->setContent('value'));
-        $this->repository->addSubscription(new Subscription('events', 2, static function () use ($client): void {
+        $this->client->seedSubscription(new Subscription('events', 2, static function () use ($client): void {
             $client->events[] = 'replacement';
         }));
         $client->receivePublish((new Message(MessageType::PUBLISH_RELEASE))->setMessageId(42));
 
-        $this->assertSame(['5002002a', 'original', '7002002a'], $client->events);
+        $this->assertSame(['5002002a', 'replacement', '7002002a'], $client->events);
     }
 
     private function qos1Publish(int $messageId, string $topic, string $content): Message
@@ -207,9 +207,12 @@ class QoS1AcknowledgementTestClient extends Mqtt3Client
     public array $events = [];
     public FakeTransport $transport;
 
+    public MemoryRepository $testRepository;
+
     public function __construct(MemoryRepository $repository)
     {
-        $this->transport = new FakeTransport();
+        $this->testRepository = $repository;
+        $this->transport      = new FakeTransport();
 
         parent::__construct(
             Endpoint::createTcp('localhost', 1883),
@@ -236,6 +239,15 @@ class QoS1AcknowledgementTestClient extends Mqtt3Client
     public function receivePublish(Message $message): void
     {
         $this->handleMessage($message);
+    }
+
+    /**
+     * Seeds a durable active subscription record and its process-local callback.
+     */
+    public function seedSubscription(Subscription $subscription): void
+    {
+        $this->testRepository->upsertSubscription($subscription->toRecord());
+        $this->getRuntime()->getSubscriptionRegistry()->bind($subscription->getTopicFilter(), $subscription->getCallback());
     }
 
     public function closeTestSocket(): void

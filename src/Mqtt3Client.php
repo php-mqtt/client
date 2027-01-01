@@ -7,6 +7,7 @@ namespace PhpMqtt\Client;
 use PhpMqtt\Client\Concerns\GeneratesRandomClientIds;
 use PhpMqtt\Client\Concerns\OffersHooks;
 use PhpMqtt\Client\Concerns\ValidatesConfiguration;
+use PhpMqtt\Client\Concerns\ValidatesMqtt5Options;
 use PhpMqtt\Client\Contracts\Clock;
 use PhpMqtt\Client\Contracts\MqttClient;
 use PhpMqtt\Client\Contracts\MessageProcessor;
@@ -19,11 +20,20 @@ use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\MqttClientException;
-use PhpMqtt\Client\Exceptions\PendingMessageAlreadyExistsException;
-use PhpMqtt\Client\Exceptions\PendingMessageNotFoundException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\MessageProcessors\Mqtt311MessageProcessor;
 use PhpMqtt\Client\MessageProcessors\Mqtt31MessageProcessor;
+use PhpMqtt\Client\Persistence\OutgoingKind;
+use PhpMqtt\Client\Persistence\OutgoingState;
+use PhpMqtt\Client\Persistence\PendingIncomingPublish;
+use PhpMqtt\Client\Persistence\PendingOutgoing;
+use PhpMqtt\Client\Persistence\PendingPublish;
+use PhpMqtt\Client\Persistence\PendingSubscribe;
+use PhpMqtt\Client\Persistence\PendingUnsubscribe;
+use PhpMqtt\Client\Persistence\ProtocolFamily;
+use PhpMqtt\Client\Persistence\SessionDescriptor;
+use PhpMqtt\Client\Persistence\SubscriptionRecord;
+use PhpMqtt\Client\Persistence\UtcTime;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\Runtime\SystemClock;
@@ -43,19 +53,42 @@ class Mqtt3Client implements MqttClient
     use GeneratesRandomClientIds;
     use OffersHooks;
     use ValidatesConfiguration;
+    use ValidatesMqtt5Options;
 
     private Endpoint $endpoint;
     private string $clientId;
+    private Mqtt3ProtocolVersion $protocol;
     private MessageProcessor $messageProcessor;
     private Repository $repository;
     private LoggerInterface $logger;
     private ClientRuntime $runtime;
     private ?bool $sessionPresent = null;
 
-    /** @var array<int, Subscription[]> Local recipients of incoming QoS 2 messages awaiting PUBREL. */
-    private array $pendingRecipients = [];
+    /**
+     * Runtime-only pending subscribe bookkeeping used for declarative subscribe reconciliation and SUBACK rollback.
+     *
+     * @var array<int, array<string, array{
+     *     callback: ?\Closure,
+     *     priorExists: bool,
+     *     priorCallback: ?\Closure,
+     *     bindNow: bool,
+     *     isNew: bool,
+     *     isChanged: bool,
+     * }>>
+     */
+    private array $pendingSubscribeOperations = [];
 
-    private ?int $releasingMessageId = null;
+    /**
+     * Topic filters whose broker subscription is known to be synchronized on the current connection.
+     *
+     * @var array<string, true>
+     */
+    private array $verifiedSubscriptionFilters = [];
+
+    /**
+     * Whether the current connection was opened with the Clean Session flag set.
+     */
+    private bool $cleanSessionActive = false;
 
     /**
      * Constructs a new MQTT 3 client which subsequently supports publishing and subscribing.
@@ -84,6 +117,7 @@ class Mqtt3Client implements MqttClient
     {
         $this->endpoint   = $endpoint;
         $this->clientId   = $clientId ?? $this->generateRandomClientId();
+        $this->protocol   = $protocol;
         $this->repository = $repository ?? new MemoryRepository();
         $this->logger     = new Logger($endpoint->getHost(), $endpoint->getPort(), $this->clientId, $logger);
 
@@ -98,6 +132,11 @@ class Mqtt3Client implements MqttClient
         $this->runtime = new ClientRuntime($transport, $clock, $this->logger);
         $this->runtime->setReconnectHandler(function (bool $isAutoReconnect): void {
             $this->connectInternal(false, $isAutoReconnect);
+        });
+        $this->runtime->setConnectionClosedHandler(function (): void {
+            if ($this->cleanSessionActive) {
+                $this->resetCleanSessionState();
+            }
         });
 
         $this->messageProcessor = match ($protocol) {
@@ -123,6 +162,10 @@ class Mqtt3Client implements MqttClient
         // The caller should make sure this does not happen.
         $this->closeSocket();
 
+        if ($this->cleanSessionActive) {
+            $this->resetCleanSessionState();
+        }
+
         $this->logger->debug('Connecting to broker.');
 
         $settings = $settings ?? new ConnectionSettings();
@@ -144,11 +187,26 @@ class Mqtt3Client implements MqttClient
 
         // When a clean session is requested, we have to reset the repository to forget about persisted states.
         if ($useCleanSession) {
-            $this->repository->reset();
-            $this->pendingRecipients = [];
+            $this->resetCleanSessionState();
         }
 
         $this->connectInternal($useCleanSession);
+
+        // Clean Session state MUST NOT be reused in a subsequent Session (MQTT-3.1.2-6).
+        // Mark the session after a successful connect so disconnect and connection loss discard it.
+        $this->cleanSessionActive = $useCleanSession;
+    }
+
+    /**
+     * Discards all durable and runtime session state after a Clean Session connection ends.
+     */
+    private function resetCleanSessionState(): void
+    {
+        $this->cleanSessionActive = false;
+        $this->repository->reset();
+        $this->runtime->getSubscriptionRegistry()->clear();
+        $this->pendingSubscribeOperations  = [];
+        $this->verifiedSubscriptionFilters = [];
     }
 
     /**
@@ -159,6 +217,15 @@ class Mqtt3Client implements MqttClient
     protected function connectInternal(bool $useCleanSession = false, bool $isAutoReconnect = false): void
     {
         try {
+            $descriptor = new SessionDescriptor(
+                protocolFamily: ProtocolFamily::MQTT3,
+                protocolVersion: $this->protocol->value,
+                clientId: $this->clientId,
+                serverIdentity: $this->buildServerIdentity()
+            );
+
+            $metadata = $this->repository->initializeSession($descriptor);
+
             $this->establishSocketConnection();
             $this->performConnectionHandshake($useCleanSession);
         } catch (ConnectingToBrokerFailedException $e) {
@@ -169,7 +236,207 @@ class Mqtt3Client implements MqttClient
 
         $this->runtime->markConnected();
 
+        if (!$isAutoReconnect) {
+            $this->pendingSubscribeOperations = [];
+        }
+
+        $this->verifiedSubscriptionFilters = [];
+
+        if (!$useCleanSession) {
+            $this->recoverSessionAfterConnect();
+        }
+
+        $this->repository->saveSessionMetadata(
+            ($this->repository->getSessionMetadata() ?? $metadata)
+                ->withLastConnectedAt($this->runtime->currentDateTimeImmutable())
+        );
+
         $this->runConnectedEventHandlers($isAutoReconnect);
+    }
+
+    /**
+     * Returns the canonical endpoint identity used in the durable session descriptor.
+     */
+    private function buildServerIdentity(): string
+    {
+        $host = $this->endpoint->getHost();
+
+        if (str_contains($host, ':') && !str_starts_with($host, '[')) {
+            $host = '[' . $host . ']';
+        }
+
+        return $this->endpoint->getScheme()->value . '://' . $host . ':' . $this->endpoint->getPort();
+    }
+
+    /**
+     * Applies MQTT 3 session recovery rules after CONNACK has been received.
+     */
+    private function recoverSessionAfterConnect(): void
+    {
+        if ($this->sessionPresent === true) {
+            foreach ($this->repository->getSubscriptions() as $subscription) {
+                $this->verifiedSubscriptionFilters[$subscription->topicFilter] = true;
+            }
+
+            $this->replayPendingOutgoing();
+
+            return;
+        }
+
+        if ($this->sessionPresent === false) {
+            // The broker has no session state: stale inbound QoS 2 exchanges must never be released.
+            $this->repository->clearPendingIncoming();
+
+            $this->replayPendingOutgoing();
+            $this->resubscribeActiveSubscriptions();
+
+            return;
+        }
+
+        // MQTT 3.1 has no Session Present flag. Durable active subscriptions stay unverified
+        // until subscribe() reconciles them or a SUBACK confirms them.
+        $this->replayPendingOutgoing();
+    }
+
+    /**
+     * Replays pending outgoing operations in ascending FIFO sequence order immediately after connecting.
+     */
+    private function replayPendingOutgoing(): void
+    {
+        $generation = $this->runtime->getConnectionGeneration();
+
+        foreach ($this->orderPendingOutgoingForReplay($this->repository->getPendingOutgoingMessages()) as $pending) {
+            $wasQueued = $pending->state === OutgoingState::QUEUED;
+            $recorded  = $this->repository->recordOutgoingTransmission($pending->messageId, $this->runtime->currentDateTimeImmutable());
+
+            if ($recorded === null) {
+                continue;
+            }
+
+            if ($recorded instanceof PendingPublish) {
+                if ($recorded->isAwaitingPubComp()) {
+                    $this->sendPublishRelease($recorded->messageId, !$wasQueued);
+                } else {
+                    $this->publishMessage(
+                        topic: $recorded->topicName,
+                        message: $recorded->payload,
+                        qualityOfService: $recorded->qualityOfService,
+                        retain: $recorded->retain,
+                        messageId: $recorded->messageId,
+                        isDuplicate: !$wasQueued
+                    );
+                }
+            } elseif ($recorded instanceof PendingSubscribe) {
+                $data = $this->messageProcessor->buildSubscribeMessage($recorded->messageId, $recorded->subscriptions, !$wasQueued);
+                $this->writeToSocketWithAutoReconnect($data);
+            } elseif ($recorded instanceof PendingUnsubscribe) {
+                $data = $this->messageProcessor->buildUnsubscribeMessage($recorded->messageId, $recorded->topicFilters, !$wasQueued);
+                $this->writeToSocketWithAutoReconnect($data);
+            }
+
+            if ($this->runtime->getConnectionGeneration() !== $generation) {
+                // A reconnect during replay already re-entered recovery for the latest state.
+                return;
+            }
+        }
+    }
+
+    /**
+     * Orders pending records for replay/retry.
+     *
+     * MQTT 3.1.1 requires PUBREL packets to be sent in the order their PUBREC packets were
+     * received [MQTT-4.6.0-4]. PUBLISH retransmission order remains the original PUBLISH order.
+     * The other protocol versions keep their original sequence order.
+     *
+     * @param PendingOutgoing[] $pending
+     *
+     * @return PendingOutgoing[]
+     */
+    private function orderPendingOutgoingForReplay(array $pending): array
+    {
+        if ($this->protocol !== Mqtt3ProtocolVersion::MQTT_3_1_1) {
+            return $pending;
+        }
+
+        $pubRelPositions = [];
+        $pubRelRecords   = [];
+
+        foreach ($pending as $index => $record) {
+            if ($record instanceof PendingPublish && $record->isAwaitingPubComp()) {
+                $pubRelPositions[] = $index;
+                $pubRelRecords[]   = $record;
+            }
+        }
+
+        if (count($pubRelRecords) < 2) {
+            return $pending;
+        }
+
+        usort(
+            $pubRelRecords,
+            static fn (PendingPublish $left, PendingPublish $right): int => ($left->pubRecSequence ?? PHP_INT_MAX)
+                    <=> ($right->pubRecSequence ?? PHP_INT_MAX)
+                ?: $left->messageId <=> $right->messageId
+        );
+
+        foreach ($pubRelPositions as $position => $index) {
+            $pending[$index] = $pubRelRecords[$position];
+        }
+
+        return $pending;
+    }
+
+    /**
+     * Re-subscribes local active subscription records after the broker reported that no session is present.
+     */
+    private function resubscribeActiveSubscriptions(): void
+    {
+        $pendingFilters = $this->getPendingSubscriptionFilters();
+        $generation     = $this->runtime->getConnectionGeneration();
+
+        foreach ($this->repository->getSubscriptions() as $subscription) {
+            if (isset($pendingFilters[$subscription->topicFilter])) {
+                continue;
+            }
+
+            $pending  = $this->repository->createPendingSubscribe([$subscription]);
+            $recorded = $this->repository->recordOutgoingTransmission($pending->messageId, $this->runtime->currentDateTimeImmutable());
+
+            if ($recorded === null) {
+                continue;
+            }
+
+            $data = $this->messageProcessor->buildSubscribeMessage($recorded->messageId, $recorded->subscriptions);
+            $this->writeToSocketWithAutoReconnect($data);
+
+            if ($this->runtime->getConnectionGeneration() !== $generation) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Returns topic filters already covered by a pending SUBSCRIBE or UNSUBSCRIBE request.
+     *
+     * @return array<string, true>
+     */
+    private function getPendingSubscriptionFilters(): array
+    {
+        $filters = [];
+
+        foreach ($this->repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof PendingSubscribe) {
+                foreach ($pending->subscriptions as $subscription) {
+                    $filters[$subscription->topicFilter] = true;
+                }
+            } elseif ($pending instanceof PendingUnsubscribe) {
+                foreach ($pending->topicFilters as $filter) {
+                    $filters[$filter] = true;
+                }
+            }
+        }
+
+        return $filters;
     }
 
     /**
@@ -374,10 +641,9 @@ class Mqtt3Client implements MqttClient
         $messageId = null;
 
         if ($qualityOfService > QualityOfService::AT_MOST_ONCE) {
-            $messageId = $this->repository->newMessageId();
-
-            $pendingMessage = new PublishedMessage($messageId, $topic, $message, $qualityOfService, $retain);
-            $this->repository->addPendingOutgoingMessage($pendingMessage);
+            $pending   = $this->repository->createPendingPublish($topic, $message, $qualityOfService, $retain);
+            $recorded  = $this->repository->recordOutgoingTransmission($pending->messageId, $this->runtime->currentDateTimeImmutable());
+            $messageId = $recorded?->messageId ?? $pending->messageId;
         }
 
         $this->publishMessage(
@@ -438,23 +704,145 @@ class Mqtt3Client implements MqttClient
     {
         $this->ensureConnected();
         $this->validateQualityOfService($qualityOfService);
+        self::validateTopicFilter(field: 'topic filter', topicFilter: $topicFilter);
 
         $this->logger->debug(message: 'Subscribing to topic [{topicFilter}] with maximum QoS [{qos}].', context: [
             'topicFilter' => $topicFilter,
             'qos' => $qualityOfService,
         ]);
 
-        $messageId = $this->repository->newMessageId();
+        $registry           = $this->runtime->getSubscriptionRegistry();
+        $requestedRecord    = new SubscriptionRecord($topicFilter, $qualityOfService);
+        $activeRecord       = $this->findActiveSubscription($topicFilter);
+        $pendingSubscribe   = $this->findEquivalentPendingSubscribeForFilter($topicFilter, $requestedRecord);
+        $pendingUnsubscribe = $this->hasPendingUnsubscribeForFilter($topicFilter);
 
-        // Create the subscription representation now, but it will become an
-        // actual subscription only upon acknowledgement from the broker.
-        $subscriptions = [new Subscription($topicFilter, $qualityOfService, $callback)];
+        $matchesActive = $activeRecord !== null && $activeRecord->matchesRequest($requestedRecord);
 
-        $pendingMessage = new SubscribeRequest($messageId, $subscriptions);
-        $this->repository->addPendingOutgoingMessage($pendingMessage);
+        // When an equivalent pending SUBSCRIBE already exists (for example an automatic
+        // re-subscribe after session loss or a restored request after restart), bind the
+        // callback and let the existing request complete without sending a duplicate packet.
+        if ($pendingSubscribe !== null && !$pendingUnsubscribe) {
+            $priorExists   = $registry->has($topicFilter);
+            $priorCallback = $registry->getCallback($topicFilter);
+            $isNew         = $activeRecord === null;
+            $isChanged     = $activeRecord !== null && !$matchesActive;
+            $bindNow       = !$isChanged;
 
-        $data = $this->messageProcessor->buildSubscribeMessage($messageId, $subscriptions);
+            if ($bindNow) {
+                $registry->bind($topicFilter, $callback);
+            }
+
+            if (!isset($this->pendingSubscribeOperations[$pendingSubscribe->messageId][$topicFilter])) {
+                $this->pendingSubscribeOperations[$pendingSubscribe->messageId][$topicFilter] = [
+                    'callback' => $callback === null ? null : \Closure::fromCallable($callback),
+                    'priorExists' => $priorExists,
+                    'priorCallback' => $priorCallback,
+                    'bindNow' => $bindNow,
+                    'isNew' => $isNew,
+                    'isChanged' => $isChanged,
+                ];
+            } else {
+                $operation = &$this->pendingSubscribeOperations[$pendingSubscribe->messageId];
+
+                $operation[$topicFilter]['callback'] = $callback === null ? null : \Closure::fromCallable($callback);
+                $operation[$topicFilter]['bindNow']  = $bindNow;
+            }
+
+            return;
+        }
+
+        if ($matchesActive && !$pendingUnsubscribe && $this->isSubscriptionVerified($topicFilter)) {
+            $registry->bind($topicFilter, $callback);
+
+            return;
+        }
+
+        $priorExists   = $registry->has($topicFilter);
+        $priorCallback = $registry->getCallback($topicFilter);
+
+        $isNew     = $activeRecord === null;
+        $isChanged = $activeRecord !== null && !$matchesActive;
+        $bindNow   = !$isChanged;
+
+        $pending  = $this->repository->createPendingSubscribe([$requestedRecord]);
+        $recorded = $this->repository->recordOutgoingTransmission($pending->messageId, $this->runtime->currentDateTimeImmutable());
+
+        if ($recorded === null) {
+            return;
+        }
+
+        if ($bindNow) {
+            $registry->bind($topicFilter, $callback);
+        }
+
+        $this->pendingSubscribeOperations[$recorded->messageId][$topicFilter] = [
+            'callback' => $callback === null ? null : \Closure::fromCallable($callback),
+            'priorExists' => $priorExists,
+            'priorCallback' => $priorCallback,
+            'bindNow' => $bindNow,
+            'isNew' => $isNew,
+            'isChanged' => $isChanged,
+        ];
+
+        $data = $this->messageProcessor->buildSubscribeMessage($recorded->messageId, $recorded->subscriptions);
         $this->writeToSocketWithAutoReconnect($data);
+    }
+
+    /**
+     * Finds an active durable subscription record for the exact topic filter.
+     */
+    private function findActiveSubscription(string $topicFilter): ?SubscriptionRecord
+    {
+        foreach ($this->repository->getSubscriptions() as $subscription) {
+            if ($subscription->topicFilter === $topicFilter) {
+                return $subscription;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Finds a pending SUBSCRIBE request containing an equivalent subscription for the exact topic filter.
+     */
+    private function findEquivalentPendingSubscribeForFilter(string $topicFilter, SubscriptionRecord $requested): ?PendingSubscribe
+    {
+        foreach ($this->repository->getPendingOutgoingMessages() as $pending) {
+            if (!$pending instanceof PendingSubscribe) {
+                continue;
+            }
+
+            foreach ($pending->subscriptions as $subscription) {
+                if ($subscription->topicFilter === $topicFilter && $subscription->matchesRequest($requested)) {
+                    return $pending;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Determines whether a pending UNSUBSCRIBE request contains the exact topic filter.
+     */
+    private function hasPendingUnsubscribeForFilter(string $topicFilter): bool
+    {
+        foreach ($this->repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof PendingUnsubscribe && in_array($topicFilter, $pending->topicFilters, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Determines whether the broker subscription for the filter is known synchronized on this connection.
+     */
+    private function isSubscriptionVerified(string $topicFilter): bool
+    {
+        return isset($this->verifiedSubscriptionFilters[$topicFilter]);
     }
 
     /**
@@ -466,13 +854,14 @@ class Mqtt3Client implements MqttClient
 
         $this->logger->debug(message: 'Unsubscribing from topic [{topicFilter}].', context: ['topicFilter' => $topicFilter]);
 
-        $messageId    = $this->repository->newMessageId();
-        $topicFilters = [$topicFilter];
+        $pending  = $this->repository->createPendingUnsubscribe([$topicFilter]);
+        $recorded = $this->repository->recordOutgoingTransmission($pending->messageId, $this->runtime->currentDateTimeImmutable());
 
-        $pendingMessage = new UnsubscribeRequest($messageId, $topicFilters);
-        $this->repository->addPendingOutgoingMessage($pendingMessage);
+        if ($recorded === null) {
+            return;
+        }
 
-        $data = $this->messageProcessor->buildUnsubscribeMessage($messageId, $topicFilters);
+        $data = $this->messageProcessor->buildUnsubscribeMessage($recorded->messageId, $recorded->topicFilters);
         $this->writeToSocketWithAutoReconnect($data);
     }
 
@@ -608,38 +997,7 @@ class Mqtt3Client implements MqttClient
     {
         // PUBLISH (incoming)
         if ($message->getType() === MessageType::PUBLISH) {
-            if ($message->getQualityOfService() === QualityOfService::EXACTLY_ONCE) {
-                // QoS 2, part 1.
-                try {
-                    $pendingMessage = new PublishedMessage(
-                        messageId: $message->getMessageId(),
-                        topicName: $message->getTopic(),
-                        message: $message->getContent(),
-                        qualityOfService: QualityOfService::EXACTLY_ONCE,
-                        retain: $message->getRetained()
-                    );
-                    $this->repository->addPendingIncomingMessage($pendingMessage);
-                    // Subscriptions may change between PUBLISH and PUBREL. A duplicate PUBLISH
-                    // must not replace the original recipients.
-                    $this->pendingRecipients[$message->getMessageId()] = $this->matchingSubscriptions($message->getTopic());
-                } catch (PendingMessageAlreadyExistsException) {
-                    // We already received and processed this message.
-                }
-
-                // Always acknowledge, even if we received it multiple times.
-                $this->sendPublishReceived($message->getMessageId());
-
-                // We only deliver this published message as soon as we receive a publish complete.
-                return;
-            }
-
-            // For QoS 0 and QoS 1 we can deliver right away.
-            $this->deliverPublishedMessage($message->getTopic(), $message->getContent(), $message->getQualityOfService(), $message->getRetained());
-
-            if ($message->getQualityOfService() === QualityOfService::AT_LEAST_ONCE) {
-                // Acknowledge only after all matching callbacks and hooks had the chance to process the message.
-                $this->sendPublishAcknowledgement($message->getMessageId());
-            }
+            $this->handleIncomingPublish($message);
 
             return;
         }
@@ -647,65 +1005,70 @@ class Mqtt3Client implements MqttClient
         // PUBACK (outgoing, QoS 1)
         // Receiving an acknowledgement allows us to remove the published message from the retry queue.
         if ($message->getType() === MessageType::PUBLISH_ACKNOWLEDGEMENT) {
-            $result = $this->repository->removePendingOutgoingMessage($message->getMessageId());
-            if ($result === false) {
+            $removed = $this->repository->removePendingOutgoing(
+                (int) $message->getMessageId(),
+                OutgoingKind::PUBLISH,
+                OutgoingState::AWAITING_ACK
+            );
+
+            if ($removed === null) {
                 $this->logger->notice(message: 'Received publish acknowledgement from the broker for already acknowledged message.', context: [
                     'messageId' => $message->getMessageId()
                 ]);
             }
+
             return;
         }
 
         // PUBREC (outgoing, QoS 2, part 1)
         // Receiving a receipt allows us to mark the published message as received.
         if ($message->getType() === MessageType::PUBLISH_RECEIPT) {
-            try {
-                $result = $this->repository->markPendingOutgoingPublishedMessageAsReceived($message->getMessageId());
-            } catch (PendingMessageNotFoundException) {
-                // This should never happen as we should have received all PUBREC messages before we see the first
-                // PUBCOMP which actually remove the message. So we do this for safety only.
-                $result = false;
-            }
-            if ($result === false) {
+            $messageId         = (int) $message->getMessageId();
+            $pendingRecord     = $this->repository->getPendingOutgoing($messageId);
+            $isDuplicatePubRel = !$pendingRecord instanceof PendingPublish || $pendingRecord->isAwaitingPubComp();
+            $now               = $this->runtime->currentDateTimeImmutable();
+            $updated           = $this->repository->markOutgoingPublishReceived($messageId, $now);
+
+            if ($updated === null) {
                 $this->logger->notice(message: 'Received publish receipt from the broker for already acknowledged message.', context: [
                     'messageId' => $message->getMessageId()
                 ]);
+            } else {
+                $this->repository->recordOutgoingTransmission($updated->messageId, $now);
             }
 
-            // We always reply blindly to keep the flow moving.
-            $this->sendPublishRelease($message->getMessageId());
+            // We always reply blindly to keep the flow moving. A PUBREC for an exchange that
+            // is already awaiting PUBCOMP is a retransmission and requires DUP on MQTT 3.1.
+            $this->sendPublishRelease($messageId, $isDuplicatePubRel);
+
             return;
         }
 
         // PUBREL (incoming, QoS 2, part 2)
         // When the broker tells us we can release the received published message, we deliver it to subscribed callbacks.
         if ($message->getType() === MessageType::PUBLISH_RELEASE) {
-            $pendingMessage = $this->repository->getPendingIncomingMessage($message->getMessageId());
-            if (!$pendingMessage || !$pendingMessage instanceof PublishedMessage) {
+            $messageId      = (int) $message->getMessageId();
+            $pendingMessage = $this->repository->getPendingIncoming($messageId);
+
+            if ($pendingMessage === null) {
                 $this->logger->notice(message: 'Received publish release from the broker for already released message.', context: [
-                    'messageId' => $message->getMessageId(),
+                    'messageId' => $messageId,
                 ]);
             } else {
-                $previousId               = $this->releasingMessageId;
-                $this->releasingMessageId = $message->getMessageId();
-                try {
-                    $this->deliverPublishedMessage(
-                        topic: $pendingMessage->getTopicName(),
-                        message: $pendingMessage->getMessage(),
-                        qualityOfServiceLevel: $pendingMessage->getQualityOfServiceLevel(),
-                        retained: $pendingMessage->wantsToBeRetained()
-                    );
-                } finally {
-                    $this->releasingMessageId = $previousId;
-                }
+                $this->deliverPublishedMessage(
+                    topic: $pendingMessage->message->topic,
+                    message: $pendingMessage->message->payload,
+                    qualityOfServiceLevel: QualityOfService::EXACTLY_ONCE,
+                    retained: $pendingMessage->message->retain,
+                    subscriptionRecords: $pendingMessage->matchingSubscriptions
+                );
 
-                $this->repository->removePendingIncomingMessage($message->getMessageId());
+                $this->repository->removePendingIncoming($messageId);
             }
 
-            unset($this->pendingRecipients[$message->getMessageId()]);
-
             // Always reply with the PUBCOMP packet so it stops resending it.
-            $this->sendPublishComplete($message->getMessageId());
+            $this->sendPublishComplete($messageId);
+
             return;
         }
 
@@ -713,71 +1076,126 @@ class Mqtt3Client implements MqttClient
         // Receiving a completion allows us to remove a published message from the retry queue.
         // At this point, the publish process is complete.
         if ($message->getType() === MessageType::PUBLISH_COMPLETE) {
-            $result = $this->repository->removePendingOutgoingMessage($message->getMessageId());
-            if ($result === false) {
+            $removed = $this->repository->removePendingOutgoing(
+                (int) $message->getMessageId(),
+                OutgoingKind::PUBLISH,
+                OutgoingState::AWAITING_PUBCOMP
+            );
+
+            if ($removed === null) {
                 $this->logger->notice(message: 'Received publish completion from the broker for already acknowledged message.', context: [
                     'messageId' => $message->getMessageId(),
                 ]);
             }
+
             return;
         }
 
         // SUBACK
         if ($message->getType() === MessageType::SUBSCRIBE_ACKNOWLEDGEMENT) {
-            $pendingMessage = $this->repository->getPendingOutgoingMessage($message->getMessageId());
-            if (!$pendingMessage || !$pendingMessage instanceof SubscribeRequest) {
+            $messageId      = (int) $message->getMessageId();
+            $pendingMessage = $this->repository->getPendingOutgoing($messageId);
+
+            if (!$pendingMessage instanceof PendingSubscribe) {
                 $this->logger->notice(message: 'Received subscribe acknowledgement from the broker for already acknowledged request.', context: [
-                    'messageId' => $message->getMessageId(),
+                    'messageId' => $messageId,
                 ]);
+
                 return;
             }
 
-            $acknowledgedSubscriptions = $pendingMessage->getSubscriptions();
-            if (count($acknowledgedSubscriptions) != count($message->getAcknowledgedQualityOfServices())) {
+            $acknowledgedQualityOfServices = $message->getAcknowledgedQualityOfServices();
+
+            if (count($pendingMessage->subscriptions) !== count($acknowledgedQualityOfServices)) {
                 throw new ProtocolViolationException(sprintf(
                     'The MQTT broker responded with a different amount of QoS acknowledgements (%d) than we expected (%d).',
-                    count($message->getAcknowledgedQualityOfServices()),
-                    count($acknowledgedSubscriptions)
+                    count($acknowledgedQualityOfServices),
+                    count($pendingMessage->subscriptions)
                 ));
             }
 
-            foreach ($message->getAcknowledgedQualityOfServices() as $index => $qualityOfService) {
+            $accepted      = [];
+            $acceptedFlags = [];
+
+            foreach ($pendingMessage->subscriptions as $index => $subscription) {
+                $filter = $subscription->topicFilter;
+                $source = $this->repository->getSubscriptionSourceSequence($filter);
+
+                // A late SUBACK for an older request must not bind its callback or mark the
+                // filter verified when a newer request already established the active record.
+                if ($source !== null && $source > $pendingMessage->sequence) {
+                    $acceptedFlags[$filter] = null;
+
+                    continue;
+                }
+
+                $qualityOfService = $acknowledgedQualityOfServices[$index];
+
                 // Starting from MQTT 3.1.1, the broker is able to reject individual subscriptions.
                 // Instead of failing the whole bulk, we log the incident and skip the single subscription.
                 if ($qualityOfService === 128) {
                     $this->logger->notice(message: 'The broker rejected the subscription to [{topicFilter}].', context: [
-                        'topicFilter' => $acknowledgedSubscriptions[$index]->getTopicFilter(),
+                        'topicFilter' => $subscription->topicFilter,
                     ]);
+
+                    $acceptedFlags[$filter] = false;
+
                     continue;
                 }
 
                 // It may happen that the server registers our subscription
                 // with a lower quality of service than requested, in this
                 // case this is the one that we will record.
-                $acknowledgedSubscriptions[$index]->setQualityOfServiceLevel($qualityOfService);
-
-                $this->repository->addSubscription($acknowledgedSubscriptions[$index]);
+                $accepted[]             = $subscription->withQualityOfService($qualityOfService);
+                $acceptedFlags[$filter] = true;
             }
 
-            $this->repository->removePendingOutgoingMessage($message->getMessageId());
+            $removed = $this->repository->completeSubscribe($messageId, $accepted);
+
+            if ($removed === null) {
+                return;
+            }
+
+            $this->applySubscribeAcknowledgement($removed, $acceptedFlags);
+
             return;
         }
 
         // UNSUBACK
         if ($message->getType() === MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT) {
-            $pendingMessage = $this->repository->getPendingOutgoingMessage($message->getMessageId());
-            if (!$pendingMessage || !$pendingMessage instanceof UnsubscribeRequest) {
+            $messageId      = (int) $message->getMessageId();
+            $pendingMessage = $this->repository->getPendingOutgoing($messageId);
+
+            if (!$pendingMessage instanceof PendingUnsubscribe) {
                 $this->logger->notice(message: 'Received unsubscribe acknowledgement from the broker for already acknowledged request.', context: [
-                    'messageId' => $message->getMessageId(),
+                    'messageId' => $messageId,
                 ]);
+
                 return;
             }
 
-            foreach ($pendingMessage->getTopicFilters() as $topicFilter) {
-                $this->repository->removeSubscription($topicFilter);
+            $keepFilters = [];
+            foreach ($pendingMessage->topicFilters as $topicFilter) {
+                $activeSourceSequence = $this->repository->getSubscriptionSourceSequence($topicFilter);
+
+                // Only an already-completed newer subscription survives a successful UNSUBACK.
+                // A newer pending SUBSCRIBE is not safe to retain: if its SUBACK is rejected,
+                // the broker subscription is gone and the local state must reflect that.
+                if ($activeSourceSequence !== null && $activeSourceSequence > $pendingMessage->sequence) {
+                    $keepFilters[] = $topicFilter;
+                }
             }
 
-            $this->repository->removePendingOutgoingMessage($message->getMessageId());
+            $removed = $this->repository->completeUnsubscribe($messageId, $keepFilters);
+
+            if ($removed !== null) {
+                foreach ($removed->topicFilters as $topicFilter) {
+                    if (!in_array($topicFilter, $keepFilters, true)) {
+                        unset($this->verifiedSubscriptionFilters[$topicFilter]);
+                    }
+                }
+            }
+
             return;
         }
 
@@ -797,48 +1215,167 @@ class Mqtt3Client implements MqttClient
     }
 
     /**
+     * Handles an incoming PUBLISH packet.
+     *
+     * @throws DataTransferException
+     */
+    private function handleIncomingPublish(Message $message): void
+    {
+        $messageId = $message->getMessageId();
+
+        if ($message->getQualityOfService() === QualityOfService::EXACTLY_ONCE && $messageId !== null) {
+            // QoS 2, part 1. Snapshot the matching subscription records before acknowledging so
+            // later subscribe/unsubscribe changes cannot alter the recipients of this exchange.
+            $receivedMessage = new ReceivedMessage(
+                topic: (string) $message->getTopic(),
+                payload: (string) $message->getContent(),
+                qualityOfService: QualityOfService::EXACTLY_ONCE,
+                retain: $message->getRetained(),
+                packetId: $messageId
+            );
+
+            $this->repository->insertPendingIncoming(new PendingIncomingPublish(
+                messageId: $messageId,
+                message: $receivedMessage,
+                expiresAt: null,
+                matchingSubscriptions: $this->matchingSubscriptions((string) $message->getTopic(), includePendingWithActive: true),
+                receivedAt: $this->runtime->currentDateTimeImmutable()
+            ));
+
+            // Always acknowledge, even if we received it multiple times.
+            $this->sendPublishReceived($messageId);
+
+            // We only deliver this published message as soon as we receive a publish release.
+            return;
+        }
+
+        // For QoS 0 and QoS 1 we can deliver right away.
+        $this->deliverPublishedMessage(
+            (string) $message->getTopic(),
+            (string) $message->getContent(),
+            $message->getQualityOfService(),
+            $message->getRetained()
+        );
+
+        if ($message->getQualityOfService() === QualityOfService::AT_LEAST_ONCE && $messageId !== null) {
+            // Acknowledge only after all matching callbacks and hooks had the chance to process the message.
+            $this->sendPublishAcknowledgement($messageId);
+        }
+    }
+
+    /**
+     * Applies runtime callback binding and verification rules after a SUBACK was committed.
+     *
+     * @param array<string, bool|null> $acceptedFlags Null marks an accepted older request superseded by a newer active record.
+     */
+    private function applySubscribeAcknowledgement(PendingSubscribe $removed, array $acceptedFlags): void
+    {
+        $registry  = $this->runtime->getSubscriptionRegistry();
+        $operation = $this->pendingSubscribeOperations[$removed->messageId] ?? [];
+        unset($this->pendingSubscribeOperations[$removed->messageId]);
+
+        foreach ($removed->subscriptions as $subscription) {
+            $filter = $subscription->topicFilter;
+            $meta   = $operation[$filter] ?? null;
+            $flag   = $acceptedFlags[$filter] ?? null;
+
+            if ($flag === null) {
+                continue;
+            }
+
+            if ($flag) {
+                if ($meta !== null && !$meta['bindNow']) {
+                    $registry->bind($filter, $meta['callback']);
+                }
+
+                $this->verifiedSubscriptionFilters[$filter] = true;
+
+                continue;
+            }
+
+            if ($meta !== null) {
+                if ($meta['isNew'] || $meta['bindNow']) {
+                    if ($meta['priorExists']) {
+                        $registry->bind($filter, $meta['priorCallback']);
+                    } else {
+                        $registry->remove($filter);
+                    }
+                }
+
+                continue;
+            }
+
+            if ($this->findActiveSubscription($filter) === null) {
+                $registry->remove($filter);
+            }
+        }
+    }
+
+    /**
      * Determines if all queues are empty.
      */
     protected function allQueuesAreEmpty(): bool
     {
-        return $this->repository->countPendingOutgoingMessages() === 0 &&
-               $this->repository->countPendingIncomingMessages() === 0;
+        return $this->repository->countPendingOutgoing() === 0 &&
+               $this->repository->countPendingIncoming() === 0;
     }
 
     /**
-     * @return Subscription[]
+     * Returns durable subscription records matching the topic.
+     *
+     * When $includePendingWithActive is true, pending SUBSCRIBE requests are always merged into
+     * the result (latest per filter overrides the established record), as required for the QoS 2
+     * incoming snapshot (§7.4). Otherwise pending requests are only used when no established
+     * subscription matches (MQTT 3.1.1 allows delivery before SUBACK).
+     *
+     * @return SubscriptionRecord[]
      */
-    private function matchingSubscriptions(string $topic): array
+    private function matchingSubscriptions(string $topic, bool $includePendingWithActive = false): array
     {
-        $subscribers = $this->repository->getSubscriptionsMatchingTopic($topic);
+        $subscribers = [];
+
+        foreach ($this->repository->getSubscriptions() as $subscription) {
+            if ($subscription->matchesTopic($topic)) {
+                $subscribers[$subscription->topicFilter] = $subscription;
+            }
+        }
+
+        if (!$includePendingWithActive && $subscribers !== []) {
+            return array_values($subscribers);
+        }
 
         // MQTT 3.1.1 section 3.8.4 allows the broker to deliver a PUBLISH before SUBACK.
-        // Prefer established matches when the new subscription overlaps an existing one.
-        if (empty($subscribers) && $this->repository->countPendingOutgoingMessages() > 0) {
-            foreach ($this->repository->getPendingOutgoingMessagesLastSentBefore() as $request) {
-                if (!$request instanceof SubscribeRequest) {
-                    continue;
-                }
+        // Let the latest pending SUBSCRIBE per filter override the established record.
+        foreach ($this->repository->getPendingOutgoingMessages() as $request) {
+            if (!$request instanceof PendingSubscribe) {
+                continue;
+            }
 
-                foreach ($request->getSubscriptions() as $subscription) {
-                    if ($subscription->matchesTopic($topic)) {
-                        $subscribers[$subscription->getTopicFilter()] = $subscription;
-                    }
+            foreach ($request->subscriptions as $subscription) {
+                if ($subscription->matchesTopic($topic)) {
+                    $subscribers[$subscription->topicFilter] = $subscription;
                 }
             }
         }
 
-        return $subscribers;
+        return array_values($subscribers);
     }
 
     /**
      * Delivers a published message to subscribed callbacks.
+     *
+     * @param SubscriptionRecord[]|null $subscriptionRecords
      */
-    protected function deliverPublishedMessage(string $topic, string $message, int $qualityOfServiceLevel, bool $retained = false): void
+    protected function deliverPublishedMessage(
+        string $topic,
+        string $message,
+        int $qualityOfServiceLevel,
+        bool $retained = false,
+        ?array $subscriptionRecords = null,
+    ): void
     {
-        $subscribers = $qualityOfServiceLevel === QualityOfService::EXACTLY_ONCE && $this->releasingMessageId !== null
-            ? $this->pendingRecipients[$this->releasingMessageId] ?? $this->matchingSubscriptions($topic)
-            : $this->matchingSubscriptions($topic);
+        $subscribers = $subscriptionRecords ?? $this->matchingSubscriptions($topic);
+        $registry    = $this->runtime->getSubscriptionRegistry();
 
         $this->logger->debug(
             message: 'Delivering message received on topic [{topic}] with QoS [{qos}] '
@@ -852,12 +1389,19 @@ class Mqtt3Client implements MqttClient
         );
 
         foreach ($subscribers as $subscriber) {
-            if ($subscriber->getCallback() === null) {
+            $callback = $registry->getCallback($subscriber->topicFilter);
+
+            if ($callback === null) {
+                $this->logger->debug(message: 'Skipping delivery for topic [{topic}] because no callback is bound for [{topicFilter}].', context: [
+                    'topic' => $topic,
+                    'topicFilter' => $subscriber->topicFilter,
+                ]);
+
                 continue;
             }
 
             try {
-                call_user_func($subscriber->getCallback(), $topic, $message, $retained, $subscriber->getMatchedWildcards($topic));
+                call_user_func($callback, $topic, $message, $retained, $subscriber->getMatchedWildcards($topic));
             } catch (\Throwable $e) {
                 $this->logger->error(message: 'Subscriber callback threw exception for published message on topic [{topic}].', context: [
                     'topic' => $topic,
@@ -878,49 +1422,59 @@ class Mqtt3Client implements MqttClient
      */
     protected function resendPendingMessages(): void
     {
-        /** @noinspection PhpUnhandledExceptionInspection */
-        $dateTime = $this->runtime->currentDateTime()->sub(new \DateInterval('PT' . $this->runtime->getSettings()->getResendTimeout() . 'S'));
-        $messages = $this->repository->getPendingOutgoingMessagesLastSentBefore($dateTime);
+        $cutoff     = UtcTime::now($this->runtime->getClock())
+            ->plusSeconds(-$this->runtime->getSettings()->getResendTimeout())
+            ->toDateTimeImmutable();
+        $messages   = $this->orderPendingOutgoingForReplay($this->repository->getPendingOutgoingLastSentBefore($cutoff));
+        $generation = $this->runtime->getConnectionGeneration();
 
-        foreach ($messages as $pendingMessage) {
-            if ($pendingMessage instanceof PublishedMessage &&
-                $pendingMessage->getQualityOfServiceLevel() === 2 &&
-                $pendingMessage->hasBeenReceived()
-            ) {
-                $this->sendPublishRelease($pendingMessage->getMessageId());
-            } elseif ($pendingMessage instanceof PublishedMessage) {
-                $this->logger->debug(message: 'Re-publishing pending message to the broker.', context: [
-                    'messageId' => $pendingMessage->getMessageId(),
-                ]);
+        foreach ($messages as $pending) {
+            $now      = $this->runtime->currentDateTimeImmutable();
+            $recorded = $this->repository->recordOutgoingTransmission($pending->messageId, $now);
 
-                $this->publishMessage(
-                    topic: $pendingMessage->getTopicName(),
-                    message: $pendingMessage->getMessage(),
-                    qualityOfService: $pendingMessage->getQualityOfServiceLevel(),
-                    retain: $pendingMessage->wantsToBeRetained(),
-                    messageId: $pendingMessage->getMessageId(),
-                    isDuplicate: true
-                );
-            } elseif ($pendingMessage instanceof SubscribeRequest) {
+            if ($recorded === null) {
+                continue;
+            }
+
+            if ($recorded instanceof PendingPublish) {
+                if ($recorded->isAwaitingPubComp()) {
+                    $this->sendPublishRelease($recorded->messageId, true);
+                } else {
+                    $this->logger->debug(message: 'Re-publishing pending message to the broker.', context: [
+                        'messageId' => $recorded->messageId,
+                    ]);
+
+                    $this->publishMessage(
+                        topic: $recorded->topicName,
+                        message: $recorded->payload,
+                        qualityOfService: $recorded->qualityOfService,
+                        retain: $recorded->retain,
+                        messageId: $recorded->messageId,
+                        isDuplicate: true
+                    );
+                }
+            } elseif ($recorded instanceof PendingSubscribe) {
                 $this->logger->debug(message: 'Re-sending pending subscribe request to the broker.', context: [
-                    'messageId' => $pendingMessage->getMessageId(),
+                    'messageId' => $recorded->messageId,
                 ]);
 
-                $data = $this->messageProcessor->buildSubscribeMessage($pendingMessage->getMessageId(), $pendingMessage->getSubscriptions(), true);
+                $data = $this->messageProcessor->buildSubscribeMessage($recorded->messageId, $recorded->subscriptions, true);
                 $this->writeToSocketWithAutoReconnect($data);
-            } elseif ($pendingMessage instanceof UnsubscribeRequest) {
+            } elseif ($recorded instanceof PendingUnsubscribe) {
                 $this->logger->debug(message: 'Re-sending pending unsubscribe request to the broker.', context: [
-                    'messageId' => $pendingMessage->getMessageId(),
+                    'messageId' => $recorded->messageId,
                 ]);
 
-                $data = $this->messageProcessor->buildUnsubscribeMessage($pendingMessage->getMessageId(), $pendingMessage->getTopicFilters(), true);
+                $data = $this->messageProcessor->buildUnsubscribeMessage($recorded->messageId, $recorded->topicFilters, true);
                 $this->writeToSocketWithAutoReconnect($data);
             } else {
                 throw new InvalidMessageException('Unexpected message type encountered while resending pending messages.');
             }
 
-            $pendingMessage->setLastSentAt($this->runtime->currentDateTime());
-            $pendingMessage->incrementSendingAttempts();
+            if ($this->runtime->getConnectionGeneration() !== $generation) {
+                // Reconnect recovery replays the complete durable pending set; stop this scan.
+                return;
+            }
         }
     }
 
@@ -959,14 +1513,14 @@ class Mqtt3Client implements MqttClient
      *
      * @throws DataTransferException
      */
-    protected function sendPublishRelease(int $messageId): void
+    protected function sendPublishRelease(int $messageId, bool $isDuplicate = false): void
     {
         $this->logger->debug(
             message: 'Sending publish release message to the broker (message id: {messageId}).',
             context: ['messageId' => $messageId]
         );
 
-        $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPublishReleaseMessage($messageId));
+        $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPublishReleaseMessage($messageId, $isDuplicate));
     }
 
     /**

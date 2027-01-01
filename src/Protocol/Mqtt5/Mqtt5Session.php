@@ -38,6 +38,9 @@ final class Mqtt5Session implements Session
     /** @var array<int, true> */
     private array $inFlightPublishIds = [];
 
+    /** @var array<int, true> */
+    private array $inFlightPubRelIds = [];
+
     private int $inboundReceiveMaximum = 65535;
 
     /**
@@ -185,7 +188,7 @@ final class Mqtt5Session implements Session
      */
     public function releasePublishCredit(int $packetId): void
     {
-        unset($this->inFlightPublishIds[$packetId]);
+        unset($this->inFlightPublishIds[$packetId], $this->inFlightPubRelIds[$packetId]);
     }
 
     /**
@@ -194,6 +197,22 @@ final class Mqtt5Session implements Session
     public function isPublishInFlight(int $packetId): bool
     {
         return isset($this->inFlightPublishIds[$packetId]);
+    }
+
+    /**
+     * Marks an outgoing QoS 2 PUBREL as awaiting PUBCOMP without consuming publish credit.
+     */
+    public function markPubRelInFlight(int $packetId): void
+    {
+        $this->inFlightPubRelIds[$packetId] = true;
+    }
+
+    /**
+     * Determines whether the given outgoing QoS 2 PUBREL was already transmitted on this connection.
+     */
+    public function isPubRelInFlight(int $packetId): bool
+    {
+        return isset($this->inFlightPubRelIds[$packetId]);
     }
 
     /**
@@ -212,5 +231,6 @@ final class Mqtt5Session implements Session
         $this->inboundTopicAliases  = [];
         $this->outboundTopicAliases = [];
         $this->inFlightPublishIds   = [];
+        $this->inFlightPubRelIds    = [];
     }
 }

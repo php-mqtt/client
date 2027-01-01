@@ -4,178 +4,572 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Repositories;
 
+use DateTimeImmutable;
 use PhpMqtt\Client\Contracts\Repository;
-use PhpMqtt\Client\Exceptions\PendingMessageAlreadyExistsException;
-use PhpMqtt\Client\Exceptions\PendingMessageNotFoundException;
 use PhpMqtt\Client\Exceptions\RepositoryException;
-use PhpMqtt\Client\PendingMessage;
-use PhpMqtt\Client\PublishedMessage;
-use PhpMqtt\Client\Subscription;
+use PhpMqtt\Client\Exceptions\RepositorySessionMismatchException;
+use PhpMqtt\Client\Persistence\OutgoingKind;
+use PhpMqtt\Client\Persistence\OutgoingState;
+use PhpMqtt\Client\Persistence\PendingIncomingPublish;
+use PhpMqtt\Client\Persistence\PendingOutgoing;
+use PhpMqtt\Client\Persistence\PendingPublish;
+use PhpMqtt\Client\Persistence\PendingSubscribe;
+use PhpMqtt\Client\Persistence\PendingUnsubscribe;
+use PhpMqtt\Client\Persistence\SessionDescriptor;
+use PhpMqtt\Client\Persistence\SessionMetadata;
+use PhpMqtt\Client\Persistence\SubscriptionRecord;
+use PhpMqtt\Client\PublishOptions;
+use PhpMqtt\Client\UserProperty;
 
 /**
- * Provides an in-memory implementation which manages message ids, subscriptions and pending messages.
- * Instances of this type do not persist any data and are only meant for simple uses cases.
+ * In-memory implementation of the durable wire-state repository contract.
+ *
+ * The implementation stores immutable records only and mirrors the transition, ordering and
+ * packet identifier allocation semantics expected from persistent backends. It is single-process
+ * and does not persist data beyond the lifetime of the repository instance.
  *
  * @package PhpMqtt\Client\Repositories
  */
 class MemoryRepository implements Repository
 {
-    private int $nextMessageId = 1;
+    private ?SessionMetadata $metadata = null;
 
-    /** @var array<int, PendingMessage> */
-    private array $pendingOutgoingMessages = [];
+    private int $packetIdCursor = 0;
 
-    /** @var array<int, PendingMessage> */
-    private array $pendingIncomingMessages = [];
+    private int $nextSequence = 0;
 
-    /** @var array<int, Subscription> */
+    /** @var array<int, PendingOutgoing> */
+    private array $pendingOutgoing = [];
+
+    /** @var array<int, PendingIncomingPublish> */
+    private array $pendingIncoming = [];
+
+    /** @var array<string, SubscriptionRecord> */
     private array $subscriptions = [];
+
+    /** @var array<string, int> */
+    private array $subscriptionSequences = [];
+
+    /** @var array<string, int> Sequence of the pending SUBSCRIBE request that established the active record. */
+    private array $subscriptionSourceSequences = [];
+
+    /** @var array<string, true> */
+    private array $provisionalSubscriptions = [];
+
+    /**
+     * {@inheritDoc}
+     */
+    public function initializeSession(SessionDescriptor $descriptor): SessionMetadata
+    {
+        if ($this->metadata !== null) {
+            if (!$this->metadata->descriptor->equals($descriptor)) {
+                throw new RepositorySessionMismatchException($this->metadata->descriptor, $descriptor);
+            }
+
+            return $this->metadata;
+        }
+
+        $this->metadata = new SessionMetadata($descriptor);
+
+        return $this->metadata;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getSessionMetadata(): ?SessionMetadata
+    {
+        return $this->metadata;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function saveSessionMetadata(SessionMetadata $metadata): void
+    {
+        if ($this->metadata !== null && !$this->metadata->descriptor->equals($metadata->descriptor)) {
+            $existing    = $this->metadata->descriptor;
+            $incoming    = $metadata->descriptor;
+            $sameBinding = $existing->protocolFamily === $incoming->protocolFamily
+                && $existing->protocolVersion === $incoming->protocolVersion
+                && $existing->serverIdentity === $incoming->serverIdentity;
+
+            // MQTT 5 brokers may assign a client identifier during CONNECT. Allow only that
+            // narrow descriptor update, and only while no session-scoped state exists; any
+            // pending state or subscription would otherwise become bound to a foreign session.
+            if (!$sameBinding || !$this->hasEmptySessionState()) {
+                throw new RepositorySessionMismatchException($existing, $incoming);
+            }
+        }
+
+        $this->metadata = $metadata;
+    }
+
+    /**
+     * Determines whether no durable wire state has been created in this session.
+     */
+    private function hasEmptySessionState(): bool
+    {
+        return $this->packetIdCursor === 0
+            && $this->nextSequence === 0
+            && $this->pendingOutgoing === []
+            && $this->pendingIncoming === []
+            && $this->subscriptions === [];
+    }
 
     /**
      * {@inheritDoc}
      */
     public function reset(): void
     {
-        $this->nextMessageId           = 1;
-        $this->pendingOutgoingMessages = [];
-        $this->pendingIncomingMessages = [];
-        $this->subscriptions           = [];
+        $this->metadata                    = null;
+        $this->packetIdCursor              = 0;
+        $this->nextSequence                = 0;
+        $this->pendingOutgoing             = [];
+        $this->pendingIncoming             = [];
+        $this->subscriptions               = [];
+        $this->subscriptionSequences       = [];
+        $this->subscriptionSourceSequences = [];
+        $this->provisionalSubscriptions    = [];
     }
 
     /**
      * {@inheritDoc}
      */
-    public function newMessageId(): int
+    public function discardSessionState(bool $keepSubscriptions, array $removeTopicFilters = []): void
     {
-        if (count($this->pendingOutgoingMessages) >= 65535) {
-            // This should never happen, as the server receive queue is
-            // normally smaller than the actual total number of message ids.
-            // Also, when using MQTT 5.0 the server can specify a smaller
-            // receive queue size (mosquitto for example has 20 by default),
-            // so the client has to implement the logic to honor this
-            // restriction and fallback to the protocol limit.
-            throw new RepositoryException('No more message identifiers available. The queue is full.');
+        $this->pendingOutgoing = [];
+        $this->pendingIncoming = [];
+        $this->packetIdCursor  = 0;
+
+        if (!$keepSubscriptions) {
+            $this->subscriptions               = [];
+            $this->subscriptionSequences       = [];
+            $this->subscriptionSourceSequences = [];
+            $this->provisionalSubscriptions    = [];
+            $this->nextSequence                = 0;
+
+            return;
         }
 
-        while (isset($this->pendingOutgoingMessages[$this->nextMessageId])) {
-            $this->nextMessageId++;
-            if ($this->nextMessageId > 65535) {
-                $this->nextMessageId = 1;
+        foreach ($removeTopicFilters as $topicFilter) {
+            unset(
+                $this->subscriptions[$topicFilter],
+                $this->subscriptionSequences[$topicFilter],
+                $this->subscriptionSourceSequences[$topicFilter],
+                $this->provisionalSubscriptions[$topicFilter]
+            );
+        }
+
+        // Pending outgoing requests were discarded, so retained active subscriptions have no
+        // in-flight origin or provisional replacement state any more; future subscribe requests
+        // must be able to update them.
+        $this->subscriptionSourceSequences = [];
+        $this->provisionalSubscriptions    = [];
+
+        $sequence = 0;
+
+        foreach (array_keys($this->subscriptions) as $topicFilter) {
+            $this->subscriptionSequences[$topicFilter] = ++$sequence;
+        }
+
+        $this->nextSequence = $sequence;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function clearPendingIncoming(): void
+    {
+        $this->pendingIncoming = [];
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function createPendingPublish(
+        string $topicName,
+        string $payload,
+        int $qualityOfService,
+        bool $retain,
+        ?PublishOptions $publishOptions = null,
+        ?DateTimeImmutable $expiresAt = null,
+    ): PendingPublish
+    {
+        $messageId = $this->allocateMessageId();
+        $record    = new PendingPublish(
+            messageId: $messageId,
+            state: OutgoingState::QUEUED,
+            sequence: ++$this->nextSequence,
+            sendAttempts: 0,
+            lastSentAt: null,
+            pubRecSequence: null,
+            topicName: $topicName,
+            payload: $payload,
+            qualityOfService: $qualityOfService,
+            retain: $retain,
+            publishOptions: $publishOptions,
+            expiresAt: $expiresAt
+        );
+
+        $this->pendingOutgoing[$messageId] = $record;
+
+        return $record;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function createPendingSubscribe(array $subscriptions): PendingSubscribe
+    {
+        $messageId = $this->allocateMessageId();
+        $record    = new PendingSubscribe(
+            messageId: $messageId,
+            state: OutgoingState::QUEUED,
+            sequence: ++$this->nextSequence,
+            sendAttempts: 0,
+            lastSentAt: null,
+            subscriptions: array_values($subscriptions)
+        );
+
+        $this->pendingOutgoing[$messageId] = $record;
+
+        return $record;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function createPendingUnsubscribe(array $topicFilters, array $userProperties = []): PendingUnsubscribe
+    {
+        $messageId = $this->allocateMessageId();
+        $record    = new PendingUnsubscribe(
+            messageId: $messageId,
+            state: OutgoingState::QUEUED,
+            sequence: ++$this->nextSequence,
+            sendAttempts: 0,
+            lastSentAt: null,
+            topicFilters: array_values($topicFilters),
+            userProperties: array_values($userProperties)
+        );
+
+        $this->pendingOutgoing[$messageId] = $record;
+
+        return $record;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getPendingOutgoing(int $messageId): ?PendingOutgoing
+    {
+        return $this->pendingOutgoing[$messageId] ?? null;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getPendingOutgoingMessages(): array
+    {
+        $records = array_values($this->pendingOutgoing);
+        usort($records, static fn (PendingOutgoing $left, PendingOutgoing $right): int => $left->sequence <=> $right->sequence);
+
+        return $records;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getPendingOutgoingLastSentBefore(DateTimeImmutable $cutoff): array
+    {
+        $cutoffMicros = \PhpMqtt\Client\Persistence\UtcTime::fromDateTimeImmutable($cutoff)->toMicroseconds();
+
+        return array_values(array_filter(
+            $this->getPendingOutgoingMessages(),
+            static function (PendingOutgoing $record) use ($cutoffMicros): bool {
+                if ($record->lastSentAt === null) {
+                    return false;
+                }
+
+                return \PhpMqtt\Client\Persistence\UtcTime::fromDateTimeImmutable($record->lastSentAt)->toMicroseconds() <= $cutoffMicros;
+            }
+        ));
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function recordOutgoingTransmission(int $messageId, DateTimeImmutable $at): ?PendingOutgoing
+    {
+        $record = $this->pendingOutgoing[$messageId] ?? null;
+
+        if ($record === null) {
+            return null;
+        }
+
+        $newState       = $record->state;
+        $pubRecSequence = $record->pubRecSequence;
+
+        if ($record->kind === OutgoingKind::PUBLISH) {
+            if ($record->state === OutgoingState::QUEUED) {
+                $newState = $record instanceof PendingPublish && $record->qualityOfService === 2
+                    ? OutgoingState::AWAITING_PUBREC
+                    : OutgoingState::AWAITING_ACK;
+            } elseif ($record->state === OutgoingState::AWAITING_PUBCOMP) {
+                $newState = OutgoingState::AWAITING_PUBCOMP;
+            }
+        } else {
+            if ($record->state === OutgoingState::QUEUED) {
+                $newState = OutgoingState::AWAITING_ACK;
             }
         }
 
-        return $this->nextMessageId;
+        $updated                           = $record->transition($newState, $record->sendAttempts + 1, $at, $pubRecSequence);
+        $this->pendingOutgoing[$messageId] = $updated;
+
+        return $updated;
     }
 
     /**
      * {@inheritDoc}
      */
-    public function countPendingOutgoingMessages(): int
+    public function markOutgoingPublishReceived(int $messageId, DateTimeImmutable $at): ?PendingPublish
     {
-        return count($this->pendingOutgoingMessages);
+        $record = $this->pendingOutgoing[$messageId] ?? null;
+
+        if (!$record instanceof PendingPublish || $record->qualityOfService !== 2) {
+            return null;
+        }
+
+        if ($record->state === OutgoingState::AWAITING_PUBCOMP) {
+            return $record;
+        }
+
+        if ($record->state !== OutgoingState::AWAITING_PUBREC) {
+            return null;
+        }
+
+        $updated = $record->withPublishReceived(++$this->nextSequence);
+
+        $this->pendingOutgoing[$messageId] = $updated;
+
+        return $updated;
     }
 
     /**
      * {@inheritDoc}
      */
-    public function getPendingOutgoingMessage(int $messageId): ?PendingMessage
+    public function removePendingOutgoing(
+        int $messageId,
+        ?OutgoingKind $expectedKind = null,
+        ?OutgoingState $expectedState = null,
+    ): ?PendingOutgoing
     {
-        return $this->pendingOutgoingMessages[$messageId] ?? null;
+        $record = $this->pendingOutgoing[$messageId] ?? null;
+
+        if ($record === null) {
+            return null;
+        }
+
+        if ($expectedKind !== null && $record->kind !== $expectedKind) {
+            return null;
+        }
+
+        if ($expectedState !== null && $record->state !== $expectedState) {
+            return null;
+        }
+
+        unset($this->pendingOutgoing[$messageId]);
+
+        return $record;
     }
 
     /**
      * {@inheritDoc}
      */
-    public function getPendingOutgoingMessagesLastSentBefore(?\DateTime $dateTime = null): array
+    public function completeSubscribe(int $messageId, array $acceptedSubscriptions): ?PendingSubscribe
     {
-        $result = [];
+        $record = $this->pendingOutgoing[$messageId] ?? null;
 
-        foreach ($this->pendingOutgoingMessages as $pendingMessage) {
-            if ($dateTime === null || $pendingMessage->getLastSentAt() < $dateTime) {
-                $result[] = $pendingMessage;
+        if (!$record instanceof PendingSubscribe) {
+            return null;
+        }
+
+        unset($this->pendingOutgoing[$messageId]);
+
+        foreach ($acceptedSubscriptions as $subscription) {
+            $filter = $subscription->topicFilter;
+            $source = $this->subscriptionSourceSequences[$filter] ?? 0;
+
+            // Compare request sequences (not active ordering sequences). A late SUBACK for
+            // an older request must not overwrite a record established by a newer request.
+            if ($source > $record->sequence) {
+                continue;
             }
+
+            $this->upsertSubscription($subscription);
+            $this->subscriptionSourceSequences[$filter] = $record->sequence;
         }
 
-        return $result;
+        return $record;
     }
 
     /**
      * {@inheritDoc}
      */
-    public function addPendingOutgoingMessage(PendingMessage $message): void
+    public function completeUnsubscribe(int $messageId, array $keepTopicFilters = []): ?PendingUnsubscribe
     {
-        if (isset($this->pendingOutgoingMessages[$message->getMessageId()])) {
-            throw new PendingMessageAlreadyExistsException($message->getMessageId());
+        $record = $this->pendingOutgoing[$messageId] ?? null;
+
+        if (!$record instanceof PendingUnsubscribe) {
+            return null;
         }
 
-        $this->pendingOutgoingMessages[$message->getMessageId()] = $message;
+        unset($this->pendingOutgoing[$messageId]);
+
+        foreach ($record->topicFilters as $topicFilter) {
+            if (in_array($topicFilter, $keepTopicFilters, true)) {
+                continue;
+            }
+
+            $this->removeSubscription($topicFilter);
+        }
+
+        return $record;
     }
 
     /**
      * {@inheritDoc}
      */
-    public function markPendingOutgoingPublishedMessageAsReceived(int $messageId): bool
+    public function countPendingOutgoing(): int
     {
-        if (!isset($this->pendingOutgoingMessages[$messageId]) ||
-            !$this->pendingOutgoingMessages[$messageId] instanceof PublishedMessage) {
-            throw new PendingMessageNotFoundException($messageId);
-        }
-
-        return $this->pendingOutgoingMessages[$messageId]->markAsReceived();
+        return count($this->pendingOutgoing);
     }
 
     /**
      * {@inheritDoc}
      */
-    public function removePendingOutgoingMessage(int $messageId): bool
+    public function insertPendingIncoming(PendingIncomingPublish $incoming): bool
     {
-        if (!isset($this->pendingOutgoingMessages[$messageId])) {
+        if (isset($this->pendingIncoming[$incoming->messageId])) {
             return false;
         }
 
-        unset($this->pendingOutgoingMessages[$messageId]);
+        $this->pendingIncoming[$incoming->messageId] = $incoming;
+
         return true;
     }
 
     /**
      * {@inheritDoc}
      */
-    public function countPendingIncomingMessages(): int
+    public function getPendingIncoming(int $messageId): ?PendingIncomingPublish
     {
-        return count($this->pendingIncomingMessages);
+        return $this->pendingIncoming[$messageId] ?? null;
     }
 
     /**
      * {@inheritDoc}
      */
-    public function getPendingIncomingMessage(int $messageId): ?PendingMessage
+    public function removePendingIncoming(int $messageId): ?PendingIncomingPublish
     {
-        return $this->pendingIncomingMessages[$messageId] ?? null;
-    }
+        $record = $this->pendingIncoming[$messageId] ?? null;
 
-    /**
-     * {@inheritDoc}
-     */
-    public function addPendingIncomingMessage(PendingMessage $message): void
-    {
-        if (isset($this->pendingIncomingMessages[$message->getMessageId()])) {
-            throw new PendingMessageAlreadyExistsException($message->getMessageId());
+        if ($record === null) {
+            return null;
         }
 
-        $this->pendingIncomingMessages[$message->getMessageId()] = $message;
+        unset($this->pendingIncoming[$messageId]);
+
+        return $record;
     }
 
     /**
      * {@inheritDoc}
      */
-    public function removePendingIncomingMessage(int $messageId): bool
+    public function countPendingIncoming(): int
     {
-        if (!isset($this->pendingIncomingMessages[$messageId])) {
+        return count($this->pendingIncoming);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getSubscriptions(): array
+    {
+        $records = array_values($this->subscriptions);
+        usort($records, fn (SubscriptionRecord $left, SubscriptionRecord $right): int => $this->subscriptionSequences[$left->topicFilter]
+            <=> $this->subscriptionSequences[$right->topicFilter]);
+
+        return $records;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function upsertSubscription(SubscriptionRecord $subscription): void
+    {
+        unset(
+            $this->subscriptions[$subscription->topicFilter],
+            $this->subscriptionSequences[$subscription->topicFilter],
+            $this->subscriptionSourceSequences[$subscription->topicFilter]
+        );
+
+        $this->subscriptions[$subscription->topicFilter]         = $subscription;
+        $this->subscriptionSequences[$subscription->topicFilter] = ++$this->nextSequence;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function removeSubscription(string $topicFilter): bool
+    {
+        if (!isset($this->subscriptions[$topicFilter])) {
             return false;
         }
 
-        unset($this->pendingIncomingMessages[$messageId]);
+        unset(
+            $this->subscriptions[$topicFilter],
+            $this->subscriptionSequences[$topicFilter],
+            $this->subscriptionSourceSequences[$topicFilter],
+            $this->provisionalSubscriptions[$topicFilter]
+        );
+
         return true;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getSubscriptionSourceSequence(string $topicFilter): ?int
+    {
+        return $this->subscriptionSourceSequences[$topicFilter] ?? null;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function setSubscriptionProvisional(string $topicFilter, bool $provisional): void
+    {
+        if (!isset($this->subscriptions[$topicFilter])) {
+            return;
+        }
+
+        if ($provisional) {
+            $this->provisionalSubscriptions[$topicFilter] = true;
+
+            return;
+        }
+
+        unset($this->provisionalSubscriptions[$topicFilter]);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function isSubscriptionProvisional(string $topicFilter): bool
+    {
+        return isset($this->provisionalSubscriptions[$topicFilter]);
     }
 
     /**
@@ -187,54 +581,28 @@ class MemoryRepository implements Repository
     }
 
     /**
-     * {@inheritDoc}
+     * Allocates the next free packet identifier and advances the persisted cursor.
+     *
+     * @throws RepositoryException
      */
-    public function addSubscription(Subscription $subscription): void
+    private function allocateMessageId(): int
     {
-        // Remove a potentially existing subscription for this topic filter.
-        $this->removeSubscription($subscription->getTopicFilter());
-
-        $this->subscriptions[] = $subscription;
-    }
-
-    /**
-     * {@inheritDoc}
-     */
-    public function getSubscriptionsMatchingTopic(string $topicName): array
-    {
-        $result = [];
-
-        foreach ($this->subscriptions as $subscription) {
-            if (!$subscription->matchesTopic($topicName)) {
-                continue;
-            }
-
-            $result[] = $subscription;
+        if (count($this->pendingOutgoing) >= 65535) {
+            throw new RepositoryException('No more message identifiers available. The queue is full.');
         }
 
-        return $result;
-    }
+        $candidate = $this->packetIdCursor;
 
-    /**
-     * {@inheritDoc}
-     */
-    public function getSubscriptions(): array
-    {
-        return array_values($this->subscriptions);
-    }
+        for ($attempt = 0; $attempt < 65535; $attempt++) {
+            $candidate = $candidate >= 65535 ? 1 : $candidate + 1;
 
-    /**
-     * {@inheritDoc}
-     */
-    public function removeSubscription(string $topicFilter): bool
-    {
-        foreach ($this->subscriptions as $index => $subscription) {
-            if ($subscription->getTopicFilter() === $topicFilter) {
-                unset($this->subscriptions[$index]);
-                return true;
+            if (!isset($this->pendingOutgoing[$candidate])) {
+                $this->packetIdCursor = $candidate;
+
+                return $candidate;
             }
         }
 
-        return false;
+        throw new RepositoryException('No more message identifiers available. The queue is full.');
     }
 }

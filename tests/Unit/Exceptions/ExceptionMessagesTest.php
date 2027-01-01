@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Tests\Unit\Exceptions;
 
 use PhpMqtt\Client\Exceptions\MqttClientException;
-use PhpMqtt\Client\Exceptions\PendingMessageNotFoundException;
 use PhpMqtt\Client\Exceptions\ProtocolNotSupportedException;
 use PhpMqtt\Client\Exceptions\RepositoryException;
+use PhpMqtt\Client\Exceptions\RepositorySessionMismatchException;
+use PhpMqtt\Client\Persistence\ProtocolFamily;
+use PhpMqtt\Client\Persistence\SessionDescriptor;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -35,11 +37,16 @@ class ExceptionMessagesTest extends TestCase
         $this->assertSame(7, $exception->getCode());
     }
 
-    public function testPendingMessageNotFoundExceptionMessage(): void
+    public function testRepositorySessionMismatchExceptionMessage(): void
     {
-        $exception = new PendingMessageNotFoundException(42);
+        $expected  = new SessionDescriptor(ProtocolFamily::MQTT5, '5.0', 'client-a', 'tcp://localhost:1883');
+        $actual    = new SessionDescriptor(ProtocolFamily::MQTT3, '3.1.1', 'client-b', 'tcp://other:1883');
+        $exception = new RepositorySessionMismatchException($expected, $actual);
 
-        $this->assertSame('No pending message with the message identifier [42].', $exception->getMessage());
+        $this->assertSame(
+            'The repository belongs to the session [mqtt5 5.0 client-a @ tcp://localhost:1883] and cannot be used for [mqtt3 3.1.1 client-b @ tcp://other:1883].',
+            $exception->getMessage()
+        );
         $this->assertInstanceOf(RepositoryException::class, $exception);
     }
 

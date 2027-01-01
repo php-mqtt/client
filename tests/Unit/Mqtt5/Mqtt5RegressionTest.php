@@ -15,15 +15,15 @@ use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\SubscribeOptions;
 use PhpMqtt\Client\Subscription;
 use PhpMqtt\Client\SubscriptionOptions;
+use PhpMqtt\Client\Persistence\PendingSubscribe;
 use PhpMqtt\Client\UnsubscribeOptions;
-use PhpMqtt\Client\UnsubscribeRequest;
-use PhpMqtt\Client\SubscribeRequest;
 use PhpMqtt\Client\UserProperty;
 use PHPUnit\Framework\TestCase;
 use Tests\Fakes\FakeClock;
 use Tests\Harness\FakePeerTransport;
 use Tests\Harness\Mqtt5Wire;
 use Tests\Harness\ScriptedPeer;
+use Tests\Helpers\RepositoryTestHelpers;
 
 /**
  * Regression tests for session loss, identity adoption, re-authentication and subscription recovery.
@@ -32,6 +32,8 @@ use Tests\Harness\ScriptedPeer;
  */
 class Mqtt5RegressionTest extends TestCase
 {
+    use RepositoryTestHelpers;
+
     public function testSessionLossDiscardsStaleQosStateAndDoesNotReplayPendingPublishes(): void
     {
         $peer                 = new ScriptedPeer();
@@ -43,15 +45,14 @@ class Mqtt5RegressionTest extends TestCase
         $repository = new MemoryRepository();
         $delivered  = [];
 
-        $repository->addSubscription(new Subscription(
+        $client = $this->createClient($peer, $repository);
+        $this->seedSubscription($client, $repository, new Subscription(
             'events/#',
             2,
             static function (string $topic, string $payload) use (&$delivered): void {
                 $delivered[] = [$topic, $payload];
             }
         ));
-
-        $client = $this->createClient($peer, $repository);
         $client->connect($this->reconnectingSettings());
 
         $pendingPublish = $client->publishWithOptions('events/pending', 'old', 1);
@@ -61,17 +62,17 @@ class Mqtt5RegressionTest extends TestCase
         $peer->sendPublish('events/stale', 'stale', qos: 2, packetId: 9);
         $client->loopOnce(0.0);
 
-        $this->assertSame(1, $repository->countPendingIncomingMessages());
+        $this->assertSame(1, $repository->countPendingIncoming());
 
         $peer->dropConnection();
 
         $this->assertNull($client->publishWithOptions('events/trigger', 'go', 0));
         $this->assertSame(2, $peer->connectionCount());
-        $this->assertSame(0, $repository->countPendingIncomingMessages());
+        $this->assertSame(0, $repository->countPendingIncoming());
 
-        $pendingAfterReconnect = $repository->getPendingOutgoingMessagesLastSentBefore(null);
+        $pendingAfterReconnect = $repository->getPendingOutgoingMessages();
         $this->assertCount(1, $pendingAfterReconnect);
-        $this->assertInstanceOf(SubscribeRequest::class, $pendingAfterReconnect[0]);
+        $this->assertInstanceOf(PendingSubscribe::class, $pendingAfterReconnect[0]);
         $this->assertTrue($pendingPublish->isSettled());
         $this->assertSame(ReasonCode::UNSPECIFIED_ERROR, $pendingPublish->getResult()?->reasonCode);
 
@@ -212,15 +213,9 @@ class Mqtt5RegressionTest extends TestCase
         $peer->connackSessionPresent = true;
 
         $repository = new MemoryRepository();
-        $repository->addPendingOutgoingMessage(new SubscribeRequest(
-            1,
-            [new Subscription('events/#', 1)]
-        ));
-        $repository->addSubscription(new Subscription('other/#', 1));
-        $repository->addPendingOutgoingMessage(new UnsubscribeRequest(
-            2,
-            new UnsubscribeOptions(['other/#'])
-        ));
+        $repository->createPendingSubscribe([new \PhpMqtt\Client\Persistence\SubscriptionRecord('events/#', 1)]);
+        $repository->upsertSubscription(new \PhpMqtt\Client\Persistence\SubscriptionRecord('other/#', 1));
+        $repository->createPendingUnsubscribe(['other/#']);
 
         $client = $this->createClient($peer, $repository);
         $client->connect($this->settings(cleanStart: false));
@@ -235,9 +230,9 @@ class Mqtt5RegressionTest extends TestCase
         $peer->sendUnsubAck(2, [ReasonCode::SUCCESS->value]);
         $client->loopOnce(0.0);
 
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
         $this->assertSame(1, $repository->countSubscriptions());
-        $this->assertCount(1, $repository->getSubscriptionsMatchingTopic('events/test'));
+        $this->assertCount(1, $this->subscriptionsMatching($repository, 'events/test'));
     }
 
     public function testUnsubscribeUserPropertiesAreEncoded(): void
@@ -360,7 +355,8 @@ class Mqtt5RegressionTest extends TestCase
         $repository = new MemoryRepository();
         $delivered  = [];
 
-        $repository->addSubscription(new Subscription(
+        $client = $this->createClient($peer, $repository);
+        $this->seedSubscription($client, $repository, new Subscription(
             'events/#',
             2,
             static function (string $topic, string $payload) use (&$delivered): void {
@@ -368,8 +364,6 @@ class Mqtt5RegressionTest extends TestCase
             },
             9
         ));
-
-        $client = $this->createClient($peer, $repository);
         $client->connect();
 
         $peer->sendPublish('events/accepted', 'payload', qos: 2, packetId: 7, properties: ['subscriptionIdentifier' => [9]]);
@@ -382,7 +376,7 @@ class Mqtt5RegressionTest extends TestCase
         $client->loopOnce(0.0);
 
         $this->assertSame(1, count($peer->receivedPacketsOfType(Mqtt5Wire::PUBCOMP)));
-        $this->assertSame(0, $repository->countPendingIncomingMessages());
+        $this->assertSame(0, $repository->countPendingIncoming());
         $this->assertSame([['events/accepted', 'payload']], $delivered);
         $this->assertTrue($client->isConnected());
     }
@@ -397,7 +391,7 @@ class Mqtt5RegressionTest extends TestCase
         });
 
         $repository = new MemoryRepository();
-        $repository->addSubscription(new Subscription('events/#', 1));
+        $repository->upsertSubscription(new \PhpMqtt\Client\Persistence\SubscriptionRecord('events/#', 1));
 
         $client = $this->createClient($peer, $repository);
         $client->connect($this->reconnectingSettings());
@@ -429,7 +423,7 @@ class Mqtt5RegressionTest extends TestCase
         });
 
         $repository = new MemoryRepository();
-        $repository->addSubscription(new Subscription('events/#', 1));
+        $repository->upsertSubscription(new \PhpMqtt\Client\Persistence\SubscriptionRecord('events/#', 1));
         $client = $this->createClient($peer, $repository);
         $client->connect($this->reconnectingSettings());
 
@@ -453,14 +447,16 @@ class Mqtt5RegressionTest extends TestCase
         $repository = new MemoryRepository();
         $delivered  = [];
 
-        $repository->addPendingOutgoingMessage(new SubscribeRequest(
-            1,
-            [new Subscription('events/#', 1, static function (string $topic, string $payload) use (&$delivered): void {
-                $delivered[] = [$topic, $payload];
-            })]
-        ));
+        $repository->createPendingSubscribe([
+            new \PhpMqtt\Client\Persistence\SubscriptionRecord('events/#', 1),
+        ]);
 
-        $client = $this->createClient($peer, $repository);
+        $client   = $this->createClient($peer, $repository);
+        $callback = static function (string $topic, string $payload) use (&$delivered): void {
+            $delivered[] = [$topic, $payload];
+        };
+        $this->bindSubscriptionCallback($client, 'events/#', $callback);
+
         $client->connect($this->settings(cleanStart: false));
 
         $peer->sendPublish('events/early', 'before-suback');
@@ -472,7 +468,7 @@ class Mqtt5RegressionTest extends TestCase
         $client->loopOnce(0.0);
 
         $this->assertSame(1, $repository->countSubscriptions());
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 
     public function testNextOperationRequiresExplicitReconnectAfterProtocolViolation(): void
@@ -543,7 +539,7 @@ class Mqtt5RegressionTest extends TestCase
         }
 
         $this->assertFalse($handle->isSettled());
-        $this->assertSame(1, $repository->countPendingOutgoingMessages());
+        $this->assertSame(1, $repository->countPendingOutgoing());
     }
 
     public function testThrowingCompletionCallbackDoesNotBlockLaterCallbacks(): void

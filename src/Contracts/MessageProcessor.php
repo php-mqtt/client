@@ -10,7 +10,7 @@ use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\MqttClientException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Message;
-use PhpMqtt\Client\Subscription;
+use PhpMqtt\Client\Persistence\SubscriptionRecord;
 
 /**
  * Implementations of this interface provide message parsing capabilities.
@@ -65,7 +65,7 @@ interface MessageProcessor
     /**
      * Builds a subscribe message from the given parameters.
      *
-     * @param Subscription[] $subscriptions
+     * @param SubscriptionRecord[] $subscriptions
      */
     public function buildSubscribeMessage(int $messageId, array $subscriptions, bool $isDuplicate = false): string;
 
@@ -101,7 +101,7 @@ interface MessageProcessor
     /**
      * Builds a publish release message for the given message identifier.
      */
-    public function buildPublishReleaseMessage(int $messageId): string;
+    public function buildPublishReleaseMessage(int $messageId, bool $isDuplicate = false): string;
 
     /**
      * Builds a publish complete message for the given message identifier.

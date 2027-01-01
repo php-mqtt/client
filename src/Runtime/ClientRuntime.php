@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhpMqtt\Client\Runtime;
 
 use DateTime;
+use DateTimeImmutable;
 use DateTimeZone;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\Clock;
@@ -43,6 +44,10 @@ class ClientRuntime
     private ?float $lastPingAt                = null;
     private ?float $pingResponseExpectedUntil = null;
     private ?int $connectionKeepAliveInterval = null;
+    private int $connectionGeneration         = 0;
+
+    /** @var \Closure(): void|null */
+    private ?\Closure $connectionClosedHandler = null;
 
     /** @var \Closure(bool): void|null */
     private ?\Closure $reconnectHandler = null;
@@ -62,6 +67,8 @@ class ClientRuntime
     /** @var \SplObjectStorage<object, null> */
     private \SplObjectStorage $serverDisconnectEventHandlers;
 
+    private SubscriptionRegistry $subscriptionRegistry;
+
     /**
      * ClientRuntime constructor.
      */
@@ -76,6 +83,7 @@ class ClientRuntime
         $this->messageReceivedEventHandlers  = new \SplObjectStorage();
         $this->connectedEventHandlers        = new \SplObjectStorage();
         $this->serverDisconnectEventHandlers = new \SplObjectStorage();
+        $this->subscriptionRegistry          = new SubscriptionRegistry();
     }
 
     /**
@@ -84,6 +92,22 @@ class ClientRuntime
     public function getLogger(): LoggerInterface
     {
         return $this->logger;
+    }
+
+    /**
+     * Returns the process-local subscription callback registry.
+     */
+    public function getSubscriptionRegistry(): SubscriptionRegistry
+    {
+        return $this->subscriptionRegistry;
+    }
+
+    /**
+     * Returns the clock used by the runtime.
+     */
+    public function getClock(): Clock
+    {
+        return $this->clock;
     }
 
     /**
@@ -178,11 +202,17 @@ class ClientRuntime
      */
     public function closeTransport(): void
     {
+        $wasConnected = $this->connected;
+
         $this->transport->close();
         $this->connected                   = false;
         $this->connectionKeepAliveInterval = null;
         $this->lastPingAt                  = null;
         $this->pingResponseExpectedUntil   = null;
+
+        if ($wasConnected) {
+            $this->notifyConnectionClosed();
+        }
     }
 
     /**
@@ -194,11 +224,37 @@ class ClientRuntime
             $this->logger->debug('Closing the socket to the broker.');
         }
 
+        $wasConnected = $this->connected;
+
         $this->transport->shutdownWrite();
         $this->connected                   = false;
         $this->connectionKeepAliveInterval = null;
         $this->lastPingAt                  = null;
         $this->pingResponseExpectedUntil   = null;
+
+        if ($wasConnected) {
+            $this->notifyConnectionClosed();
+        }
+    }
+
+    /**
+     * Registers a callback invoked when an established connection transitions to disconnected.
+     *
+     * @param \Closure(): void|null $handler
+     */
+    public function setConnectionClosedHandler(?\Closure $handler): void
+    {
+        $this->connectionClosedHandler = $handler;
+    }
+
+    /**
+     * Invokes the connection-closed handler once for a live-to-disconnected transition.
+     */
+    private function notifyConnectionClosed(): void
+    {
+        if ($this->connectionClosedHandler !== null) {
+            ($this->connectionClosedHandler)();
+        }
     }
 
     /**
@@ -366,6 +422,14 @@ class ClientRuntime
     }
 
     /**
+     * Returns the current wall-clock time as an immutable UTC DateTime instance.
+     */
+    public function currentDateTimeImmutable(): DateTimeImmutable
+    {
+        return \PhpMqtt\Client\Persistence\UtcTime::now($this->clock)->toDateTimeImmutable();
+    }
+
+    /**
      * Sleeps for the given amount of microseconds using the injected clock.
      */
     public function sleepMicroseconds(int $microseconds): void
@@ -477,7 +541,12 @@ class ClientRuntime
             $written = $this->transport->write($data, $length);
         } catch (DataTransferException $e) {
             if (!$this->transport->isConnected()) {
+                $wasConnected    = $this->connected;
                 $this->connected = false;
+
+                if ($wasConnected) {
+                    $this->notifyConnectionClosed();
+                }
             }
 
             throw $e;
@@ -517,9 +586,18 @@ class ClientRuntime
                 throw $e;
             }
 
-            // Retry writing to the socket. If this fails again, the exception is thrown as-is.
-            $this->writeToSocket($data, $length);
+            // Do not retry the original bytes after reconnecting. Reconnect recovery rebuilds
+            // and replays durable pending operations from the repository; retrying stale bytes
+            // would duplicate persisted operations or resend obsolete acknowledgements.
         }
+    }
+
+    /**
+     * Returns the monotonically increasing connection generation, incremented after a successful reconnect.
+     */
+    public function getConnectionGeneration(): int
+    {
+        return $this->connectionGeneration;
     }
 
     /**
@@ -539,7 +617,12 @@ class ClientRuntime
             $result = $this->transport->read($limit, $withoutBlocking, $timeout);
         } catch (DataTransferException $e) {
             if (!$this->transport->isConnected()) {
+                $wasConnected    = $this->connected;
                 $this->connected = false;
+
+                if ($wasConnected) {
+                    $this->notifyConnectionClosed();
+                }
             }
 
             throw $e;
@@ -629,6 +712,7 @@ class ClientRuntime
         for ($i = 1; $i <= $maxReconnectAttempts; $i++) {
             try {
                 ($this->reconnectHandler)(true);
+                $this->connectionGeneration++;
 
                 return;
             } catch (ConnectingToBrokerFailedException $e) {

@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client;
 
+use PhpMqtt\Client\Concerns\TopicFilterMatcher;
+use PhpMqtt\Client\Persistence\SubscriptionRecord;
+
 /**
- * A simple DTO for subscriptions to a topic which need to be stored in a repository.
+ * Runtime DTO for a subscription combining durable subscription data with a process-local callback.
  *
  * @package PhpMqtt\Client
  */
@@ -40,36 +43,7 @@ class Subscription
      */
     private function regexifyTopicFilter(): void
     {
-        $topicFilter = $this->topicFilter;
-
-        // If the topic filter is for a shared subscription, we remove the shared subscription prefix as well as the group name
-        // from the topic filter. To do so, we look for the $share keyword and then try to find the second topic separator to
-        // calculate the substring containing the actual topic filter.
-        // Note: shared subscriptions always have the form: $share/<group>/<topic>
-        if (str_starts_with(haystack: $topicFilter, needle: '$share/')
-            && ($separatorIndex = strpos(haystack: $topicFilter, needle: '/', offset: 7)) !== false) {
-            $topicFilter = substr($topicFilter, $separatorIndex + 1);
-        }
-
-        // A leading wildcard must not match topics starting with a dollar sign.
-        $pattern = str_starts_with(haystack: $topicFilter, needle: '+') || $topicFilter === '#' ? '(?!\$)' : '';
-
-        $levels = explode(separator: '/', string: $topicFilter);
-        foreach ($levels as $index => $level) {
-            if ($level === '#' && $index === array_key_last($levels)) {
-                // A trailing /# also matches the parent topic itself.
-                $pattern .= $index === 0 ? '(.*)' : '(?:/(.*))?';
-                break;
-            }
-
-            if ($index > 0) {
-                $pattern .= '/';
-            }
-
-            $pattern .= $level === '+' ? '([^/]*)' : preg_quote(str: $level, delimiter: '~');
-        }
-
-        $this->regexifiedTopicFilter = '~^' . $pattern . '$~sD';
+        $this->regexifiedTopicFilter = TopicFilterMatcher::regexify($this->topicFilter);
     }
 
     /**
@@ -108,6 +82,22 @@ class Subscription
         }
 
         return array_slice(array: $matches, offset: 1);
+    }
+
+    /**
+     * Returns the durable subscription record without the runtime callback.
+     */
+    public function toRecord(): SubscriptionRecord
+    {
+        return new SubscriptionRecord(
+            topicFilter: $this->topicFilter,
+            qualityOfService: $this->qualityOfService,
+            subscriptionIdentifier: $this->subscriptionIdentifier,
+            userProperties: $this->userProperties,
+            noLocal: $this->noLocal,
+            retainAsPublished: $this->retainAsPublished,
+            retainHandling: $this->retainHandling
+        );
     }
 
     /**
