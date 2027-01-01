@@ -29,10 +29,10 @@ try {
     // Create and configure the connection settings as required. The provided last will is the message the broker will publish
     // on behalf of the client when the client disconnects abnormally (i.e. no graceful disconnect).
     $connectionSettings = (new ConnectionSettings)
-        ->setLastWillTopic('test/client/test-publisher')
-        ->setLastWillMessage('offline')
-        ->setLastWillQualityOfService(QualityOfService::AT_LEAST_ONCE)
-        ->setRetainLastWill(true);
+        ->setLastWillTopic(lastWillTopic: 'test/client/test-publisher')
+        ->setLastWillMessage(lastWillMessage: 'offline')
+        ->setLastWillQualityOfService(lastWillQualityOfService: QualityOfService::AT_LEAST_ONCE)
+        ->setRetainLastWill(lastWillRetain: true);
 
     // Connect to the broker with the configured connection settings and with a clean session.
     $client->connect(settings: $connectionSettings, useCleanSession: true);

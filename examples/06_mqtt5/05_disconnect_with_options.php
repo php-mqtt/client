@@ -28,7 +28,7 @@ try {
         logger: $logger,
     );
 
-    $client->connect(settings: (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
+    $client->connect(settings: (new ConnectionSettings())->setMqtt5Options(mqtt5Options: new Mqtt5ConnectionOptions(
         cleanStart: true,
         sessionExpiryInterval: 300,
     )));
@@ -43,7 +43,7 @@ try {
         reasonCode: ReasonCode::SUCCESS,
         sessionExpiryInterval: 0,
         reasonString: 'Example finished',
-        userProperties: [new UserProperty('shutdown', 'example')],
+        userProperties: [new UserProperty(name: 'shutdown', value: 'example')],
     ));
 } catch (MqttClientException $e) {
     // MqttClientException is the base exception of all exceptions in the library. Catching it will catch all MQTT related exceptions.

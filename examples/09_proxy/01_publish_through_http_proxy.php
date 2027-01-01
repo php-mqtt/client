@@ -37,7 +37,7 @@ try {
     );
 
     $connectionSettings = (new ConnectionSettings())
-        ->setProxy($proxy);
+        ->setProxy(proxy: $proxy);
 
     $client->connect(settings: $connectionSettings, useCleanSession: true);
 

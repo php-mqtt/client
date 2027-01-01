@@ -24,8 +24,12 @@ try {
     }
 
     $redis = new \Redis();
-    if (!$redis->connect(REDIS_HOST, REDIS_PORT)) {
-        throw new \RuntimeException('Could not connect to Redis.');
+    try {
+        if (!$redis->connect(host: REDIS_HOST, port: REDIS_PORT)) {
+            throw new \RuntimeException('Could not connect to Redis.');
+        }
+    } catch (\RedisException $e) {
+        throw new \RuntimeException('Could not connect to Redis: ' . $e->getMessage(), 0, $e);
     }
 
     // A durable repository binds one client/session namespace to a Redis key prefix. The prefixes keep
@@ -47,7 +51,7 @@ try {
 
     // Persistent session settings allow the broker and the local repository to resume the session.
     $connectionSettings = (new ConnectionSettings())
-        ->setMqtt5Options(new Mqtt5ConnectionOptions(
+        ->setMqtt5Options(mqtt5Options: new Mqtt5ConnectionOptions(
             cleanStart: false,
             sessionExpiryInterval: 3600,
         ));

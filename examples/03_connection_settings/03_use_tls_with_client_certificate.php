@@ -18,15 +18,19 @@ use Psr\Log\LogLevel;
 $logger = new SimpleLogger(logLevel: LogLevel::INFO);
 
 try {
-    // Configure the client certificate in shared/config.php. When a CA file is configured, the broker
-    // certificate is verified against it; otherwise a self-signed local development certificate is allowed.
+    // Configure the CA file, client certificate and client key in shared/config.php. Peer and hostname
+    // verification stay enabled; never disable them for a client-certificate connection in production.
+    if (TLS_SERVER_CA_FILE === '' || TLS_CLIENT_CERTIFICATE_FILE === '' || TLS_CLIENT_CERTIFICATE_KEY_FILE === '') {
+        throw new \RuntimeException(
+            'Configure TLS_SERVER_CA_FILE, TLS_CLIENT_CERTIFICATE_FILE and TLS_CLIENT_CERTIFICATE_KEY_FILE in examples/shared/config.php.'
+        );
+    }
+
     $tlsSettings = new TlsSettings(
-        verifyPeer: TLS_SERVER_CA_FILE !== '',
-        allowSelfSigned: TLS_SERVER_CA_FILE === '',
-        certificateAuthorityFile: TLS_SERVER_CA_FILE !== '' ? TLS_SERVER_CA_FILE : null,
+        certificateAuthorityFile: TLS_SERVER_CA_FILE,
         clientCertificateFile: TLS_CLIENT_CERTIFICATE_FILE,
         clientCertificateKeyFile: TLS_CLIENT_CERTIFICATE_KEY_FILE,
-        clientCertificateKeyPassphrase: TLS_CLIENT_CERTIFICATE_KEY_PASSPHRASE,
+        clientCertificateKeyPassphrase: TLS_CLIENT_CERTIFICATE_KEY_PASSPHRASE !== '' ? TLS_CLIENT_CERTIFICATE_KEY_PASSPHRASE : null,
     );
 
     $endpoint = Endpoint::createTls(
@@ -55,7 +59,7 @@ try {
 
     // Gracefully terminate the connection to the broker.
     $client->disconnect();
-} catch (MqttClientException $e) {
+} catch (MqttClientException | \RuntimeException $e) {
     // MqttClientException is the base exception of all exceptions in the library. Catching it will catch all MQTT related exceptions.
     $logger->error('Connecting with TLS or publishing with QoS 0 failed. An exception occurred.', ['exception' => $e]);
 }

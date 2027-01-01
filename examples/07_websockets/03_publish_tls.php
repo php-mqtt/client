@@ -23,8 +23,8 @@ try {
         host: MQTT_BROKER_HOST,
         port: MQTT_BROKER_WSS_PORT,
         tls: new TlsSettings(
-            verifyPeer: false,      // Do not require the self-signed certificate to match the host. Discouraged.
-            allowSelfSigned: true,  // Allow self-signed certificates. Discouraged for production use.
+            verifyPeer: false,      // Disables peer certificate and chain verification entirely. Discouraged.
+            allowSelfSigned: true,  // Explicitly allows self-signed certificates for local development.
         ),
         path: MQTT_BROKER_WS_PATH,
     );

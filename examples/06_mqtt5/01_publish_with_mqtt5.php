@@ -27,7 +27,7 @@ try {
 
     // MQTT 5 connection options are passed via ConnectionSettings.
     $connectionSettings = (new ConnectionSettings())
-        ->setMqtt5Options(new Mqtt5ConnectionOptions(
+        ->setMqtt5Options(mqtt5Options: new Mqtt5ConnectionOptions(
             cleanStart: true,
             sessionExpiryInterval: 0,
         ));

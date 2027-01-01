@@ -37,7 +37,7 @@ try {
 
     // Persistent session settings allow the broker and the local repository to resume the session.
     $connectionSettings = (new ConnectionSettings())
-        ->setMqtt5Options(new Mqtt5ConnectionOptions(
+        ->setMqtt5Options(mqtt5Options: new Mqtt5ConnectionOptions(
             cleanStart: false,
             sessionExpiryInterval: 3600,
         ));

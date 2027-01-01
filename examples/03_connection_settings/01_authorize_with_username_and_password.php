@@ -28,8 +28,8 @@ try {
 
     // Create and configure the connection settings as required.
     $connectionSettings = (new ConnectionSettings)
-        ->setUsername(AUTHORIZATION_USERNAME)
-        ->setPassword(AUTHORIZATION_PASSWORD);
+        ->setUsername(username: AUTHORIZATION_USERNAME)
+        ->setPassword(password: AUTHORIZATION_PASSWORD);
 
     // Connect to the broker with the configured connection settings and with a clean session.
     $client->connect(settings: $connectionSettings, useCleanSession: true);

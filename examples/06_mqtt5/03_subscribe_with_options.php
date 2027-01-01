@@ -31,18 +31,18 @@ try {
         logger: $logger,
     );
 
-    $client->connect(settings: (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true)));
+    $client->connect(settings: (new ConnectionSettings())->setMqtt5Options(mqtt5Options: new Mqtt5ConnectionOptions(cleanStart: true)));
 
     // Subscribe with MQTT 5 subscription options, a subscription identifier and a completion callback for the SUBACK.
     $client->subscribeWithOptions(
-        SubscribeOptions::single(new SubscriptionOptions(
+        SubscribeOptions::single(subscription: new SubscriptionOptions(
             topicFilter: 'sensors/+/temperature',
             qualityOfService: QualityOfService::AT_LEAST_ONCE,
             noLocal: true,
             retainAsPublished: false,
             retainHandling: RetainHandling::SEND_IF_NEW,
             subscriptionIdentifier: 7,
-            userProperties: [new UserProperty('consumer', 'mqtt5-subscriber-example')],
+            userProperties: [new UserProperty(name: 'consumer', value: 'mqtt5-subscriber-example')],
             callback: function (
                 string $topic,
                 string $message,

@@ -29,7 +29,7 @@ try {
         logger: $logger,
     );
 
-    $client->connect(settings: (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(cleanStart: true)));
+    $client->connect(settings: (new ConnectionSettings())->setMqtt5Options(mqtt5Options: new Mqtt5ConnectionOptions(cleanStart: true)));
 
     // Publish with MQTT 5 properties and register a callback for the PUBACK result.
     $handle = $client->publishWithOptions(
@@ -43,7 +43,7 @@ try {
             contentType: 'application/json',
             responseTopic: 'devices/42/commands',
             correlationData: 'request-123',
-            userProperties: [new UserProperty('schema', 'v2')],
+            userProperties: [new UserProperty(name: 'schema', value: 'v2')],
         ),
         onAcknowledged: function (AcknowledgementResult $result) use ($logger): void {
             if ($result->isError()) {

@@ -29,7 +29,7 @@ try {
 
     // MQTT 5 connection options include session, flow control, property and will settings.
     $connectionSettings = (new ConnectionSettings())
-        ->setMqtt5Options(new Mqtt5ConnectionOptions(
+        ->setMqtt5Options(mqtt5Options: new Mqtt5ConnectionOptions(
             cleanStart: true,
             sessionExpiryInterval: 3600,
             receiveMaximum: 100,
@@ -37,7 +37,7 @@ try {
             topicAliasMaximum: 16,
             requestResponseInformation: true,
             requestProblemInformation: true,
-            userProperties: [new UserProperty('app', 'mqtt5-connection-example')],
+            userProperties: [new UserProperty(name: 'app', value: 'mqtt5-connection-example')],
             will: new WillOptions(
                 topic: 'clients/mqtt5-connection-example/status',
                 payload: 'offline',

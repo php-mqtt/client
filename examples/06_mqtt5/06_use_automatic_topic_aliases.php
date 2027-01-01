@@ -30,7 +30,7 @@ try {
     // The opt-in outbound topic-alias policy assigns broker-supported aliases to frequently used topics.
     // The policy is advisory: if the broker does not advertise outbound topic aliases, full topics are sent.
     $connectionSettings = (new ConnectionSettings())
-        ->setMqtt5Options(new Mqtt5ConnectionOptions(
+        ->setMqtt5Options(mqtt5Options: new Mqtt5ConnectionOptions(
             cleanStart: true,
             outboundTopicAliasPolicy: new OutboundTopicAliasPolicy(maximumAliases: 8),
         ));
