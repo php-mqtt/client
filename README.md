@@ -215,24 +215,27 @@ use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Repositories\SqliteRepository;
 
 $clientId = 'orders-worker-1';
-$endpoint = Endpoint::createTcp('broker.example.com', 1883);
+$endpoint = Endpoint::createTcp(host: 'broker.example.com', port: 1883);
 
 // One repository instance is bound to exactly one logical session namespace.
 $repository = SqliteRepository::createForFile(
-    '/var/lib/app/mqtt-sessions.sqlite',
-    $clientId . '@tcp://broker.example.com:1883',
+    databasePath: '/var/lib/app/mqtt-sessions.sqlite',
+    sessionId: $clientId . '@tcp://broker.example.com:1883',
 );
 
-$client = new Mqtt5Client($endpoint, $clientId, repository: $repository);
+$client = new Mqtt5Client(endpoint: $endpoint, clientId: $clientId, repository: $repository);
 $client->connect($settings); // stable client id + non-zero session expiry for resumption
 ```
 
 You can also pass an existing open PDO connection and a session namespace explicitly, or use the
-named constructor `SqliteRepository::create($pdo, $sessionId)`:
+named constructor `SqliteRepository::create(connection: $pdo, sessionId: $sessionId)`:
 
 ```php
-$pdo        = new PDO('sqlite:/var/lib/app/mqtt-sessions.sqlite');
-$repository = SqliteRepository::create($pdo, 'orders-worker-1@tcp://broker.example.com:1883');
+$pdo        = new PDO(dsn: 'sqlite:/var/lib/app/mqtt-sessions.sqlite');
+$repository = SqliteRepository::create(
+    connection: $pdo,
+    sessionId: 'orders-worker-1@tcp://broker.example.com:1883',
+);
 ```
 
 Constructor options are the busy timeout in milliseconds (default `5000`) and the SQLite
@@ -240,8 +243,8 @@ Constructor options are the busy timeout in milliseconds (default `5000`) and th
 
 ```php
 $repository = SqliteRepository::createForFile(
-    '/var/lib/app/mqtt-sessions.sqlite',
-    'orders-worker-1@tcp://broker.example.com:1883',
+    databasePath: '/var/lib/app/mqtt-sessions.sqlite',
+    sessionId: 'orders-worker-1@tcp://broker.example.com:1883',
     busyTimeoutMs: 5000,
     synchronous: SqliteRepository::SYNCHRONOUS_FULL,
 );
