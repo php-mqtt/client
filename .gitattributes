@@ -6,6 +6,7 @@
 /.phpcs.xml export-ignore
 /create-certificates.sh export-ignore
 /docker-compose.yml export-ignore
+/examples export-ignore
 /phpunit.xml export-ignore
 /sonar-project.properties export-ignore
 /tests export-ignore

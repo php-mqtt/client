@@ -1081,7 +1081,7 @@ raw-socket broker connection used by protocol edge-case tests live in `tests/Har
 
 The following examples use `Mqtt3Client` (MQTT 3.1 and 3.1.1). For MQTT 5, see
 [MQTT 5 support](#mqtt-5-support). Only a few basic examples are given; for more elaborate examples,
-have a look at the [`php-mqtt/client-examples` repository](https://github.com/php-mqtt/client-examples).
+have a look at the [`examples` folder](https://github.com/php-mqtt/client/tree/master/examples) in this repository.
 
 ### Publish
 
