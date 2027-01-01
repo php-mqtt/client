@@ -134,7 +134,9 @@ class Mqtt3OrderingAndSessionTest extends TestCase
         $client->connect();
         $transport->written = [];
 
-        $client->subscribe('events/unacked', static function (): void {}, 0);
+        $client->subscribe('events/unacked', static function (): void {
+            // Intentionally empty callback for clean-session reset assertions.
+        }, 0);
         $staleSubscribe = $this->lastPendingSubscribe($repository);
 
         $pendingOperations = new \ReflectionProperty(Mqtt3Client::class, 'pendingSubscribeOperations');
@@ -156,7 +158,9 @@ class Mqtt3OrderingAndSessionTest extends TestCase
         $this->assertSame(0, $repository->countSubscriptions());
 
         // Later subscriptions must send a fresh SUBSCRIBE rather than reuse discarded runtime bookkeeping.
-        $client->subscribe('events/fresh', static function (): void {}, 0);
+        $client->subscribe('events/fresh', static function (): void {
+            // Intentionally empty callback for clean-session reset assertions.
+        }, 0);
 
         $this->assertCount(1, $transport->written);
         $this->assertSame(0x82, ord($transport->written[0][0]));
