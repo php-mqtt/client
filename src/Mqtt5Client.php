@@ -360,7 +360,7 @@ class Mqtt5Client implements MqttClient
      */
     public function registerServerDisconnectEventHandler(\Closure $callback): static
     {
-        $this->runtime->registerServerDisconnectEventHandler($callback);
+        $this->runtime->getHooks()->registerServerDisconnectEventHandler($callback);
 
         return $this;
     }
@@ -370,7 +370,7 @@ class Mqtt5Client implements MqttClient
      */
     public function unregisterServerDisconnectEventHandler(?\Closure $callback = null): static
     {
-        $this->runtime->unregisterServerDisconnectEventHandler($callback);
+        $this->runtime->getHooks()->unregisterServerDisconnectEventHandler($callback);
 
         return $this;
     }

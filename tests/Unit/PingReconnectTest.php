@@ -25,7 +25,7 @@ class PingReconnectTest extends TestCase
 
             public function expectPingResponse(): void
             {
-                $this->getRuntime()->expectPingResponse();
+                $this->getRuntime()->getPingTimer()->expectPingResponse();
             }
 
             public function checkPing(): void

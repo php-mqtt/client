@@ -513,7 +513,7 @@ class Mqtt3Client implements MqttClient
             }
 
             // We need to set the global buffer to the remaining data we might already have read.
-            $this->runtime->setBuffer($buffer);
+            $this->runtime->getReceiveBuffer()->replace($buffer);
         } catch (DataTransferException) {
             $this->logger->error('While connecting to the broker, a transfer error occurred.');
             throw new ConnectingToBrokerFailedException(
@@ -870,7 +870,7 @@ class Mqtt3Client implements MqttClient
      */
     protected function nextPingAt(): float
     {
-        return $this->runtime->nextPingAt();
+        return $this->runtime->getPingTimer()->nextPingAt();
     }
 
     /**
@@ -914,13 +914,13 @@ class Mqtt3Client implements MqttClient
         $this->runLoopEventHandlers($elapsedTime);
 
         // Read data from the socket - as much as available.
-        $this->runtime->appendToBuffer($this->readAllAvailableDataFromSocket(true));
+        $this->runtime->getReceiveBuffer()->append($this->readAllAvailableDataFromSocket(true));
 
         // Drain any buffered TLS data first. Only wait when the initial read found nothing.
-        if ($allowSleep && $sleepMicroseconds > 0 && $this->runtime->bufferLength() === 0) {
+        if ($allowSleep && $sleepMicroseconds > 0 && $this->runtime->getReceiveBuffer()->length() === 0) {
             $ready = $this->runtime->waitForReadable($sleepMicroseconds);
             if ($ready === true) {
-                $this->runtime->appendToBuffer($this->readAllAvailableDataFromSocket(true));
+                $this->runtime->getReceiveBuffer()->append($this->readAllAvailableDataFromSocket(true));
             } elseif ($ready === null) {
                 // Avoid a busy loop on transports that cannot be selected.
                 $this->runtime->sleepMicroseconds($sleepMicroseconds);
@@ -928,7 +928,7 @@ class Mqtt3Client implements MqttClient
         }
 
         // Try to parse a message from the buffer and handle it, as long as messages can be parsed.
-        if ($this->runtime->bufferLength() > 0) {
+        if ($this->runtime->getReceiveBuffer()->length() > 0) {
             $this->processMessageBuffer();
         }
 
@@ -943,7 +943,7 @@ class Mqtt3Client implements MqttClient
         // If the last message of the broker has been received more seconds ago
         // than specified by the keep alive time, we will send a ping to ensure
         // the connection is kept alive.
-        if ($this->runtime->shouldSendPing()) {
+        if ($this->runtime->getPingTimer()->shouldSendPing()) {
             $this->ping();
         }
     }
@@ -962,8 +962,8 @@ class Mqtt3Client implements MqttClient
             $data          = '';
             $requiredBytes = -1;
             $hasMessage    = $this->messageProcessor->tryFindMessageInBuffer(
-                buffer: $this->runtime->getBuffer(),
-                bufferLength: $this->runtime->bufferLength(),
+                buffer: $this->runtime->getReceiveBuffer()->contents(),
+                bufferLength: $this->runtime->getReceiveBuffer()->length(),
                 message: $data,
                 requiredBytes: $requiredBytes
             );
@@ -975,7 +975,7 @@ class Mqtt3Client implements MqttClient
             }
 
             // If we found a message, the buffer needs to be reduced by the message length.
-            $this->runtime->consumeBuffer(strlen($data));
+            $this->runtime->getReceiveBuffer()->consume(strlen($data));
 
             // We then pass the message over to the message processor to parse and validate it.
             $message = $this->messageProcessor->parseAndValidateMessage($data);
@@ -1024,7 +1024,7 @@ class Mqtt3Client implements MqttClient
             case MessageType::PING_RESPONSE:
                 // Set the ping response expectation to null, so we know the broker responded.
                 $this->logger->debug('Received ping response from the broker.');
-                $this->runtime->clearPingResponseExpectation();
+                $this->runtime->getPingTimer()->clearPingResponseExpectation();
                 break;
         }
     }
@@ -1575,7 +1575,7 @@ class Mqtt3Client implements MqttClient
         $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPingRequestMessage());
 
         // Set the deadline for receiving a PINGRESP message according to MQTT specification requirements.
-        $this->runtime->expectPingResponse();
+        $this->runtime->getPingTimer()->expectPingResponse();
     }
 
     /**

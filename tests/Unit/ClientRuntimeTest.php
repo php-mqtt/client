@@ -56,90 +56,90 @@ class ClientRuntimeTest extends TestCase
         $this->assertSame('hello', $this->runtime->readFromSocket());
         $this->assertSame(5, $this->runtime->getReceivedBytes());
 
-        $this->runtime->appendToBuffer('abcdef');
-        $this->runtime->consumeBuffer(2);
-        $this->assertSame('cdef', $this->runtime->getBuffer());
-        $this->assertSame(4, $this->runtime->bufferLength());
+        $this->runtime->getReceiveBuffer()->append('abcdef');
+        $this->runtime->getReceiveBuffer()->consume(2);
+        $this->assertSame('cdef', $this->runtime->getReceiveBuffer()->contents());
+        $this->assertSame(4, $this->runtime->getReceiveBuffer()->length());
     }
 
     public function testBufferCursorTracksConsumedBytesAndCompactsOnAppend(): void
     {
-        $this->runtime->appendToBuffer('abcdef');
-        $this->runtime->consumeBuffer(2);
+        $this->runtime->getReceiveBuffer()->append('abcdef');
+        $this->runtime->getReceiveBuffer()->consume(2);
 
-        $this->assertSame('cdef', $this->runtime->getBuffer());
-        $this->assertSame(4, $this->runtime->bufferLength());
-        $this->assertSame('abcdef', $this->runtime->getRawBuffer());
-        $this->assertSame(2, $this->runtime->getBufferOffset());
+        $this->assertSame('cdef', $this->runtime->getReceiveBuffer()->contents());
+        $this->assertSame(4, $this->runtime->getReceiveBuffer()->length());
+        $this->assertSame('abcdef', $this->runtime->getReceiveBuffer()->raw());
+        $this->assertSame(2, $this->runtime->getReceiveBuffer()->offset());
 
-        $this->runtime->appendToBuffer('gh');
+        $this->runtime->getReceiveBuffer()->append('gh');
 
-        $this->assertSame('cdefgh', $this->runtime->getBuffer());
-        $this->assertSame('cdefgh', $this->runtime->getRawBuffer());
-        $this->assertSame(0, $this->runtime->getBufferOffset());
-        $this->assertSame(6, $this->runtime->bufferLength());
+        $this->assertSame('cdefgh', $this->runtime->getReceiveBuffer()->contents());
+        $this->assertSame('cdefgh', $this->runtime->getReceiveBuffer()->raw());
+        $this->assertSame(0, $this->runtime->getReceiveBuffer()->offset());
+        $this->assertSame(6, $this->runtime->getReceiveBuffer()->length());
     }
 
     public function testConsumingEntireBufferResetsStorageAndCursor(): void
     {
-        $this->runtime->appendToBuffer('abc');
-        $this->runtime->consumeBuffer(3);
+        $this->runtime->getReceiveBuffer()->append('abc');
+        $this->runtime->getReceiveBuffer()->consume(3);
 
-        $this->assertSame('', $this->runtime->getBuffer());
-        $this->assertSame('', $this->runtime->getRawBuffer());
-        $this->assertSame(0, $this->runtime->getBufferOffset());
-        $this->assertSame(0, $this->runtime->bufferLength());
+        $this->assertSame('', $this->runtime->getReceiveBuffer()->contents());
+        $this->assertSame('', $this->runtime->getReceiveBuffer()->raw());
+        $this->assertSame(0, $this->runtime->getReceiveBuffer()->offset());
+        $this->assertSame(0, $this->runtime->getReceiveBuffer()->length());
     }
 
     public function testConsumingNegativeLengthIsRejectedWithoutMutatingBuffer(): void
     {
-        $this->runtime->appendToBuffer('abcdef');
+        $this->runtime->getReceiveBuffer()->append('abcdef');
 
         try {
-            $this->runtime->consumeBuffer(-2);
+            $this->runtime->getReceiveBuffer()->consume(-2);
             $this->fail('Expected a negative consume length to be rejected.');
         } catch (\InvalidArgumentException $exception) {
             $this->assertStringContainsString('must not be negative', $exception->getMessage());
         }
 
-        $this->assertSame('abcdef', $this->runtime->getBuffer());
-        $this->assertSame(6, $this->runtime->bufferLength());
-        $this->assertSame(0, $this->runtime->getBufferOffset());
+        $this->assertSame('abcdef', $this->runtime->getReceiveBuffer()->contents());
+        $this->assertSame(6, $this->runtime->getReceiveBuffer()->length());
+        $this->assertSame(0, $this->runtime->getReceiveBuffer()->offset());
     }
 
     public function testConsumingMoreThanBufferedResetsStorageAndCursor(): void
     {
-        $this->runtime->appendToBuffer('abc');
-        $this->runtime->consumeBuffer(5);
+        $this->runtime->getReceiveBuffer()->append('abc');
+        $this->runtime->getReceiveBuffer()->consume(5);
 
-        $this->assertSame('', $this->runtime->getBuffer());
-        $this->assertSame('', $this->runtime->getRawBuffer());
-        $this->assertSame(0, $this->runtime->getBufferOffset());
-        $this->assertSame(0, $this->runtime->bufferLength());
+        $this->assertSame('', $this->runtime->getReceiveBuffer()->contents());
+        $this->assertSame('', $this->runtime->getReceiveBuffer()->raw());
+        $this->assertSame(0, $this->runtime->getReceiveBuffer()->offset());
+        $this->assertSame(0, $this->runtime->getReceiveBuffer()->length());
     }
 
     public function testConsumingHugeLengthAfterPartialConsumptionResetsWithoutOverflow(): void
     {
-        $this->runtime->appendToBuffer('abc');
-        $this->runtime->consumeBuffer(1);
-        $this->runtime->consumeBuffer(PHP_INT_MAX);
+        $this->runtime->getReceiveBuffer()->append('abc');
+        $this->runtime->getReceiveBuffer()->consume(1);
+        $this->runtime->getReceiveBuffer()->consume(PHP_INT_MAX);
 
-        $this->assertSame('', $this->runtime->getBuffer());
-        $this->assertSame('', $this->runtime->getRawBuffer());
-        $this->assertSame(0, $this->runtime->getBufferOffset());
-        $this->assertSame(0, $this->runtime->bufferLength());
+        $this->assertSame('', $this->runtime->getReceiveBuffer()->contents());
+        $this->assertSame('', $this->runtime->getReceiveBuffer()->raw());
+        $this->assertSame(0, $this->runtime->getReceiveBuffer()->offset());
+        $this->assertSame(0, $this->runtime->getReceiveBuffer()->length());
     }
 
     public function testReplacingBufferResetsCursor(): void
     {
-        $this->runtime->appendToBuffer('abcdef');
-        $this->runtime->consumeBuffer(2);
-        $this->runtime->setBuffer('xyz');
+        $this->runtime->getReceiveBuffer()->append('abcdef');
+        $this->runtime->getReceiveBuffer()->consume(2);
+        $this->runtime->getReceiveBuffer()->replace('xyz');
 
-        $this->assertSame('xyz', $this->runtime->getBuffer());
-        $this->assertSame('xyz', $this->runtime->getRawBuffer());
-        $this->assertSame(0, $this->runtime->getBufferOffset());
-        $this->assertSame(3, $this->runtime->bufferLength());
+        $this->assertSame('xyz', $this->runtime->getReceiveBuffer()->contents());
+        $this->assertSame('xyz', $this->runtime->getReceiveBuffer()->raw());
+        $this->assertSame(0, $this->runtime->getReceiveBuffer()->offset());
+        $this->assertSame(3, $this->runtime->getReceiveBuffer()->length());
     }
 
     public function testReconnectSchedulingUsesClockForDelays(): void
@@ -169,11 +169,11 @@ class ClientRuntimeTest extends TestCase
         $this->runtime->markConnected();
         $this->runtime->writeToSocket('x');
 
-        $this->assertFalse($this->runtime->shouldSendPing());
+        $this->assertFalse($this->runtime->getPingTimer()->shouldSendPing());
         $this->clock->advance(10);
-        $this->assertTrue($this->runtime->shouldSendPing());
+        $this->assertTrue($this->runtime->getPingTimer()->shouldSendPing());
 
-        $this->runtime->expectPingResponse();
+        $this->runtime->getPingTimer()->expectPingResponse();
         $this->clock->advance(9);
         $this->runtime->handlePingTimeout();
         $this->assertTrue($this->runtime->isConnected());
@@ -192,35 +192,35 @@ class ClientRuntimeTest extends TestCase
             new Logger('localhost', 1883, 'test-client')
         );
         $runtime->setSettings($settings);
-        $runtime->setConnectionKeepAliveInterval(3);
+        $runtime->getPingTimer()->setConnectionKeepAliveInterval(3);
 
-        $this->assertSame(3, $runtime->getEffectiveKeepAliveInterval());
+        $this->assertSame(3, $runtime->getPingTimer()->getEffectiveKeepAliveInterval());
         $this->assertSame(10, $settings->getKeepAliveInterval());
-        $this->assertSame(3.0, $runtime->nextPingAt());
+        $this->assertSame(3.0, $runtime->getPingTimer()->nextPingAt());
     }
 
     public function testZeroNegotiatedKeepAliveDisablesPingRequests(): void
     {
         $this->runtime->openTransport();
         $this->runtime->markConnected();
-        $this->runtime->setConnectionKeepAliveInterval(0);
+        $this->runtime->getPingTimer()->setConnectionKeepAliveInterval(0);
 
         $this->clock->advance(1000);
 
-        $this->assertFalse($this->runtime->shouldSendPing());
-        $this->assertSame(INF, $this->runtime->nextPingAt());
+        $this->assertFalse($this->runtime->getPingTimer()->shouldSendPing());
+        $this->assertSame(INF, $this->runtime->getPingTimer()->nextPingAt());
     }
 
     public function testOpeningAndClosingAConnectionClearsTheNegotiatedKeepAlive(): void
     {
-        $this->runtime->setConnectionKeepAliveInterval(4);
+        $this->runtime->getPingTimer()->setConnectionKeepAliveInterval(4);
         $this->runtime->openTransport();
-        $this->assertNull($this->runtime->getConnectionKeepAliveInterval());
-        $this->assertSame(10, $this->runtime->getEffectiveKeepAliveInterval());
+        $this->assertNull($this->runtime->getPingTimer()->getConnectionKeepAliveInterval());
+        $this->assertSame(10, $this->runtime->getPingTimer()->getEffectiveKeepAliveInterval());
 
-        $this->runtime->setConnectionKeepAliveInterval(4);
+        $this->runtime->getPingTimer()->setConnectionKeepAliveInterval(4);
         $this->runtime->closeTransport();
-        $this->assertNull($this->runtime->getConnectionKeepAliveInterval());
-        $this->assertSame(10, $this->runtime->getEffectiveKeepAliveInterval());
+        $this->assertNull($this->runtime->getPingTimer()->getConnectionKeepAliveInterval());
+        $this->assertSame(10, $this->runtime->getPingTimer()->getEffectiveKeepAliveInterval());
     }
 }

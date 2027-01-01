@@ -36,7 +36,7 @@ trait OffersHooks
      */
     public function registerLoopEventHandler(\Closure $callback): static
     {
-        $this->getRuntime()->registerLoopEventHandler($callback);
+        $this->getRuntime()->getHooks()->registerLoopEventHandler($callback);
 
         return $this;
     }
@@ -50,7 +50,7 @@ trait OffersHooks
      */
     public function unregisterLoopEventHandler(?\Closure $callback = null): static
     {
-        $this->getRuntime()->unregisterLoopEventHandler($callback);
+        $this->getRuntime()->getHooks()->unregisterLoopEventHandler($callback);
 
         return $this;
     }
@@ -61,7 +61,7 @@ trait OffersHooks
      */
     private function runLoopEventHandlers(float $elapsedTime): void
     {
-        $this->getRuntime()->runLoopEventHandlers($this, $elapsedTime);
+        $this->getRuntime()->getHooks()->runLoopEventHandlers($this, $elapsedTime);
     }
 
     /**
@@ -76,7 +76,7 @@ trait OffersHooks
      */
     public function registerPublishEventHandler(\Closure $callback): static
     {
-        $this->getRuntime()->registerPublishEventHandler($callback);
+        $this->getRuntime()->getHooks()->registerPublishEventHandler($callback);
 
         return $this;
     }
@@ -90,7 +90,7 @@ trait OffersHooks
      */
     public function unregisterPublishEventHandler(?\Closure $callback = null): static
     {
-        $this->getRuntime()->unregisterPublishEventHandler($callback);
+        $this->getRuntime()->getHooks()->unregisterPublishEventHandler($callback);
 
         return $this;
     }
@@ -101,7 +101,7 @@ trait OffersHooks
      */
     private function runPublishEventHandlers(string $topic, string $message, ?int $messageId, int $qualityOfService, bool $retain): void
     {
-        $this->getRuntime()->runPublishEventHandlers($this, $topic, $message, $messageId, $qualityOfService, $retain);
+        $this->getRuntime()->getHooks()->runPublishEventHandlers($this, $topic, $message, $messageId, $qualityOfService, $retain);
     }
 
     /**
@@ -116,7 +116,7 @@ trait OffersHooks
      */
     public function registerMessageReceivedEventHandler(\Closure $callback): static
     {
-        $this->getRuntime()->registerMessageReceivedEventHandler($callback);
+        $this->getRuntime()->getHooks()->registerMessageReceivedEventHandler($callback);
 
         return $this;
     }
@@ -129,7 +129,7 @@ trait OffersHooks
      */
     public function unregisterMessageReceivedEventHandler(?\Closure $callback = null): static
     {
-        $this->getRuntime()->unregisterMessageReceivedEventHandler($callback);
+        $this->getRuntime()->getHooks()->unregisterMessageReceivedEventHandler($callback);
 
         return $this;
     }
@@ -140,7 +140,7 @@ trait OffersHooks
      */
     private function runMessageReceivedEventHandlers(string $topic, string $message, int $qualityOfService, bool $retained): void
     {
-        $this->getRuntime()->runMessageReceivedEventHandlers($this, $topic, $message, $qualityOfService, $retained);
+        $this->getRuntime()->getHooks()->runMessageReceivedEventHandlers($this, $topic, $message, $qualityOfService, $retained);
     }
 
     /**
@@ -154,7 +154,7 @@ trait OffersHooks
      */
     public function registerConnectedEventHandler(\Closure $callback): static
     {
-        $this->getRuntime()->registerConnectedEventHandler($callback);
+        $this->getRuntime()->getHooks()->registerConnectedEventHandler($callback);
 
         return $this;
     }
@@ -167,7 +167,7 @@ trait OffersHooks
      */
     public function unregisterConnectedEventHandler(?\Closure $callback = null): static
     {
-        $this->getRuntime()->unregisterConnectedEventHandler($callback);
+        $this->getRuntime()->getHooks()->unregisterConnectedEventHandler($callback);
 
         return $this;
     }
@@ -178,6 +178,6 @@ trait OffersHooks
      */
     private function runConnectedEventHandlers(bool $isAutoReconnect): void
     {
-        $this->getRuntime()->runConnectedEventHandlers($this, $isAutoReconnect);
+        $this->getRuntime()->getHooks()->runConnectedEventHandlers($this, $isAutoReconnect);
     }
 }

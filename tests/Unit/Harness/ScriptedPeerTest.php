@@ -597,11 +597,11 @@ class ScriptedPeerTest extends TestCase
 
         $startedAt = microtime(true);
 
-        $this->assertFalse($runtime->shouldSendPing());
+        $this->assertFalse($runtime->getPingTimer()->shouldSendPing());
 
         $this->clock->advance(10);
 
-        $this->assertTrue($runtime->shouldSendPing());
+        $this->assertTrue($runtime->getPingTimer()->shouldSendPing());
 
         $runtime->writeToSocket(Mqtt5Wire::pingreq());
 
