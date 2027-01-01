@@ -1236,26 +1236,24 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                 return [null, null];
             }
 
-            $nextSequence   = $core['nextSequence'];
-            $updates        = [];
-            $existingActive = [];
-            $added          = 0;
-            $seqChanges     = [];
-            $seqIndexCount  = $core['sequenceIndexCount'];
+            $state = [
+                'existingActive' => [],
+                'nextSequence'   => $core['nextSequence'],
+                'added'          => 0,
+                'seqIndexCount'  => $core['sequenceIndexCount'],
+                'seqChanges'     => [],
+                'updates'        => [],
+            ];
 
             foreach ($accepted as $subscription) {
-                $this->applyAcceptedSubscription(
-                    $subscription,
-                    $record->sequence,
-                    $core,
-                    $existingActive,
-                    $nextSequence,
-                    $added,
-                    $seqIndexCount,
-                    $seqChanges,
-                    $updates
-                );
+                $this->applyAcceptedSubscription($subscription, $record->sequence, $core, $state);
             }
+
+            $nextSequence  = (int) $state['nextSequence'];
+            $added         = (int) $state['added'];
+            $seqIndexCount = (int) $state['seqIndexCount'];
+            $seqChanges    = $state['seqChanges'];
+            $updates       = $state['updates'];
 
             if ($core['pendingCount'] < 1 || $core['pendingCountCheck'] < 1) {
                 throw new RepositoryException('Corrupt Redis repository data: pending outgoing count is out of range.');
@@ -1303,32 +1301,32 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
      * Applies one accepted subscription to a pending SUBSCRIBE transition.
      *
      * @param array<string, bool|int> $core
-     * @param array<string, array{sourceSequence: ?int, sequence: int, provisional: bool}|null> $existingActive
-     * @param array<string, string> $seqChanges
-     * @param array<string, string> $updates
+     * @param array{
+     *     existingActive: array<string, array{sourceSequence: ?int, sequence: int, provisional: bool}|null>,
+     *     nextSequence: int,
+     *     added: int,
+     *     seqIndexCount: int,
+     *     seqChanges: array<string, string>,
+     *     updates: array<string, string>
+     * } $state
      */
     private function applyAcceptedSubscription(
         SubscriptionRecord $subscription,
         int $requestSequence,
         array $core,
-        array &$existingActive,
-        int &$nextSequence,
-        int &$added,
-        int &$seqIndexCount,
-        array &$seqChanges,
-        array &$updates
+        array &$state
     ): void
     {
         $filter = $subscription->topicFilter;
 
-        if (!array_key_exists($filter, $existingActive)) {
+        if (!array_key_exists($filter, $state['existingActive'])) {
             $raw = $this->hGetValue($this->stateKey, $this->subField($core['subGeneration'], $filter));
 
             if ($raw === null || $raw === '') {
-                $existingActive[$filter] = null;
+                $state['existingActive'][$filter] = null;
             } else {
-                $decoded                 = $this->decodeActiveSubscription($filter, $raw);
-                $existingActive[$filter] = [
+                $decoded                          = $this->decodeActiveSubscription($filter, $raw);
+                $state['existingActive'][$filter] = [
                     'sourceSequence' => $decoded['sourceSequence'],
                     'sequence'       => $decoded['sequence'],
                     'provisional'    => $decoded['provisional'],
@@ -1336,7 +1334,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             }
         }
 
-        $existing = $existingActive[$filter];
+        $existing = $state['existingActive'][$filter];
         $source   = $existing !== null ? ($existing['sourceSequence'] ?? 0) : 0;
 
         // Compare request sequences (not active ordering sequences). A late SUBACK for
@@ -1345,30 +1343,31 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             return;
         }
 
-        $nextSequence = $this->incrementSequence($nextSequence);
+        $state['nextSequence'] = $this->incrementSequence($state['nextSequence']);
+        $nextSequence          = $state['nextSequence'];
         $this->assertSequenceAvailable($core['outGeneration'], $nextSequence);
         $provisional = $existing !== null && $existing['provisional'];
 
         if ($existing === null) {
-            $added++;
-            $seqIndexCount++;
+            $state['added']++;
+            $state['seqIndexCount']++;
         } else {
             $oldSeqField = $this->seqField($core['outGeneration'], (int) $existing['sequence']);
 
-            $seqChanges[$oldSeqField] = '';
-            $seqIndexCount--;
-            $seqIndexCount++;
+            $state['seqChanges'][$oldSeqField] = '';
+            $state['seqIndexCount']--;
+            $state['seqIndexCount']++;
         }
 
-        $seqChanges[$this->seqField($core['outGeneration'], $nextSequence)] = 's';
-        $encoded                                                            = $this->encodeActiveSubscription(
+        $state['seqChanges'][$this->seqField($core['outGeneration'], $nextSequence)] = 's';
+        $encoded                                                                     = $this->encodeActiveSubscription(
             $subscription,
             $nextSequence,
             $requestSequence,
             $provisional
         );
-        $updates[$filter]                                                   = $encoded;
-        $existingActive[$filter]                                            = [
+        $state['updates'][$filter]                                                   = $encoded;
+        $state['existingActive'][$filter]                                            = [
             'sourceSequence' => $requestSequence,
             'sequence'       => $nextSequence,
             'provisional'    => $provisional,
