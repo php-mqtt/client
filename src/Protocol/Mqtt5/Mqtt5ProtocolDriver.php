@@ -117,6 +117,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /** @var array<string, true> */
     private array $verifiedSubscriptionFilters = [];
 
+    /**
+     * Active records retained only for early delivery while a newer SUBSCRIBE is pending after
+     * a successful UNSUBACK; they are not broker-verified and are removed if that SUBSCRIBE fails.
+     *
+     * @var array<string, true>
+     */
+    private array $provisionalSubscriptions = [];
+
     /** @var array<int, array{handle: AcknowledgementHandle, filters: string[], replaced?: array<string, true>}> */
     private array $pendingUnsubscribes = [];
 
@@ -310,6 +318,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $this->pendingSubscriptionBindings = [];
             $this->pendingUnsubscribes         = [];
             $this->verifiedSubscriptionFilters = [];
+            $this->provisionalSubscriptions    = [];
         }
 
         foreach ($repository->getSubscriptions() as $subscription) {
@@ -464,6 +473,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         if ($interval === 0 && $repository !== null) {
             $repository->discardSessionState(true);
             $this->verifiedSubscriptionFilters = [];
+            $this->provisionalSubscriptions    = [];
         }
     }
 
@@ -1680,6 +1690,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $this->pendingSubscriptionBindings = [];
         $this->pendingUnsubscribes         = [];
         $this->verifiedSubscriptionFilters = [];
+        $this->provisionalSubscriptions    = [];
 
         $this->knownSubscriptionIdentifiers = [];
 
@@ -3095,11 +3106,23 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             if (!$reasonCode->isError()) {
+                unset($this->provisionalSubscriptions[$record->topicFilter]);
+
                 if (!$binding['bindNow']) {
                     $registry->bind($record->topicFilter, $binding['callback']);
                 }
 
                 $this->verifiedSubscriptionFilters[$record->topicFilter] = true;
+
+                continue;
+            }
+
+            if (isset($this->provisionalSubscriptions[$record->topicFilter])) {
+                // The old subscription was already removed by a successful UNSUBACK; rejecting
+                // the replacement means the broker has no subscription for this filter at all.
+                unset($this->provisionalSubscriptions[$record->topicFilter], $this->verifiedSubscriptionFilters[$record->topicFilter]);
+                $repository->removeSubscription($record->topicFilter);
+                $registry->remove($record->topicFilter);
 
                 continue;
             }
@@ -3204,12 +3227,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             ));
         }
 
-        $repository      = $this->getRepository();
-        $filterResults   = [];
-        $reasonCodes     = [];
-        $keepFilters     = [];
-        $pendingRecord   = $repository->getPendingOutgoing($packet->packetId);
-        $pendingSequence = $pendingRecord?->sequence;
+        $repository         = $this->getRepository();
+        $filterResults      = [];
+        $reasonCodes        = [];
+        $keepFilters        = [];
+        $pendingRecord      = $repository->getPendingOutgoing($packet->packetId);
+        $pendingSequence    = $pendingRecord?->sequence;
+        $provisionalFilters = [];
 
         foreach ($filters as $index => $topicFilter) {
             $reasonCode          = $packet->reasonCodes[$index];
@@ -3219,12 +3243,20 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $replacedDurably = false;
             if ($pendingSequence !== null) {
                 $activeSourceSequence = $repository->getSubscriptionSourceSequence($topicFilter);
-                $replacedDurably      = ($activeSourceSequence !== null && $activeSourceSequence > $pendingSequence)
-                    || $this->hasNewerPendingSubscribeForFilter($repository, $topicFilter, $pendingSequence);
+                $replacedDurably      = $activeSourceSequence !== null && $activeSourceSequence > $pendingSequence;
             }
 
-            if ($reasonCode->isError() || isset($pending['replaced'][$topicFilter]) || $replacedDurably) {
+            $hasNewerPending = $pendingSequence !== null
+                && $this->hasNewerPendingSubscribeForFilter($repository, $topicFilter, $pendingSequence);
+
+            // A merely pending replacement keeps only a provisional active record for early
+            // delivery; it is unverified and removed if the newer SUBSCRIBE is rejected.
+            if ($reasonCode->isError() || $replacedDurably || $hasNewerPending) {
                 $keepFilters[] = $topicFilter;
+            }
+
+            if (!$reasonCode->isError() && !$replacedDurably && $hasNewerPending) {
+                $provisionalFilters[] = $topicFilter;
             }
         }
 
@@ -3235,8 +3267,15 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         unset($this->pendingUnsubscribes[$packet->packetId]);
 
         foreach ($filters as $topicFilter) {
-            if (!in_array($topicFilter, $keepFilters, true)) {
+            if (in_array($topicFilter, $provisionalFilters, true)) {
                 unset($this->verifiedSubscriptionFilters[$topicFilter]);
+                $this->provisionalSubscriptions[$topicFilter] = true;
+
+                continue;
+            }
+
+            if (!in_array($topicFilter, $keepFilters, true)) {
+                unset($this->verifiedSubscriptionFilters[$topicFilter], $this->provisionalSubscriptions[$topicFilter]);
             }
         }
 

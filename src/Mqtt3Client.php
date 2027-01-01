@@ -766,26 +766,6 @@ class Mqtt3Client implements MqttClient
     }
 
     /**
-     * Determines whether a newer pending SUBSCRIBE supersedes a pending UNSUBSCRIBE for the filter.
-     */
-    private function hasNewerPendingSubscribeForFilter(string $topicFilter, int $unsubscribeSequence): bool
-    {
-        foreach ($this->repository->getPendingOutgoingMessages() as $pending) {
-            if (!$pending instanceof PendingSubscribe || $pending->sequence <= $unsubscribeSequence) {
-                continue;
-            }
-
-            foreach ($pending->subscriptions as $subscription) {
-                if ($subscription->topicFilter === $topicFilter) {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    /**
      * Determines whether the broker subscription for the filter is known synchronized on this connection.
      */
     private function isSubscriptionVerified(string $topicFilter): bool
@@ -1160,10 +1140,11 @@ class Mqtt3Client implements MqttClient
             $keepFilters = [];
             foreach ($pendingMessage->topicFilters as $topicFilter) {
                 $activeSourceSequence = $this->repository->getSubscriptionSourceSequence($topicFilter);
-                $replacedByActive     = $activeSourceSequence !== null && $activeSourceSequence > $pendingMessage->sequence;
-                $replacedByPending    = $this->hasNewerPendingSubscribeForFilter($topicFilter, $pendingMessage->sequence);
 
-                if ($replacedByActive || $replacedByPending) {
+                // Only an already-completed newer subscription survives a successful UNSUBACK.
+                // A newer pending SUBSCRIBE is not safe to retain: if its SUBACK is rejected,
+                // the broker subscription is gone and the local state must reflect that.
+                if ($activeSourceSequence !== null && $activeSourceSequence > $pendingMessage->sequence) {
                     $keepFilters[] = $topicFilter;
                 }
             }

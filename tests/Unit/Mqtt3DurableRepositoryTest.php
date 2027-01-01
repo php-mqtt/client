@@ -382,6 +382,53 @@ class Mqtt3DurableRepositoryTest extends TestCase
         $this->assertSame([['new', 'value']], $delivered);
     }
 
+    public function testRejectedResubscribeAfterUnsubAckRemovesActiveSubscription(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(true));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect();
+
+        $callback = static function (): void {
+        };
+
+        $client->subscribe('events/#', $callback, 1);
+        $client->unsubscribe('events/#');
+        $client->subscribe('events/#', $callback, 1);
+
+        $pendingSubscribe   = null;
+        $pendingUnsubscribe = null;
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof \PhpMqtt\Client\Persistence\PendingSubscribe) {
+                $pendingSubscribe = $pending;
+            } elseif ($pending instanceof \PhpMqtt\Client\Persistence\PendingUnsubscribe) {
+                $pendingUnsubscribe = $pending;
+            }
+        }
+        $this->assertNotNull($pendingSubscribe);
+        $this->assertNotNull($pendingUnsubscribe);
+
+        $client->receive((new Message(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($pendingUnsubscribe->messageId));
+        $this->assertCount(0, $repository->getSubscriptions());
+
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($pendingSubscribe->messageId)
+            ->setAcknowledgedQualityOfServices([128]));
+        $this->assertCount(0, $repository->getSubscriptions());
+
+        $client->subscribe('events/#', $callback, 1);
+        $pending = array_values(array_filter(
+            $repository->getPendingOutgoingMessages(),
+            static fn ($record): bool => $record instanceof \PhpMqtt\Client\Persistence\PendingSubscribe
+        ));
+        $this->assertCount(1, $pending);
+    }
+
     public function testSessionPresentZeroClearsPendingIncomingReplaysOutgoingAndResubscribes(): void
     {
         $repository = new MemoryRepository();
