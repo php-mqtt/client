@@ -359,8 +359,12 @@ Behaviour and operational notes:
   live sequence high-water mark and sequence uniqueness, then writes the record, updated
   cursor/sequence and sequence-index entry (not guarded by `WATCH`). Concurrent writers that invalidate a watched
   key are retried up to `watchRetries` times with `retryDelayMs` between attempts and then fail with
-  `RepositoryLockedException`. Optimistic locking protects Redis state transitions, not the protocol
-  itself: run only one MQTT client per logical session at a time, as with the SQLite repository.
+  `RepositoryLockedException`. Redis transactions and Lua scripts are atomic with respect to other
+  clients, but Redis does not roll back earlier writes if a later command fails at execution time; the
+  repository validates key types under `WATCH` before queueing, uses only simple validated commands,
+  and relies on Redis rejecting out-of-memory conditions at queue/script entry so commands cannot fail
+  partway through. Optimistic locking protects Redis state transitions, not the protocol itself: run
+  only one MQTT client per logical session at a time, as with the SQLite repository.
 - **Encoding and timestamps.** Records are stored as explicit JSON documents; binary payloads and
   MQTT 5 correlation data are base64 encoded and timestamps are UTC microseconds since the Unix
   epoch. No PHP `serialize()` format is used.

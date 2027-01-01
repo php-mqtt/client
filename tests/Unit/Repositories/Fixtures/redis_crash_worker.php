@@ -49,7 +49,7 @@ const SUBSCRIPTION_FILTER = 'events/#';
 
 $dieAbruptly = static function (): never {
     if (function_exists('posix_kill') && function_exists('getmypid')) {
-        posix_kill(getmypid(), 9);
+        posix_kill(getmypid(), 9); // NOSONAR - test fixture intentionally terminates its own throwaway process to simulate an abrupt crash.
     }
 
     exit(137);
