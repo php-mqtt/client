@@ -30,40 +30,48 @@ The package requires PHP version 8.3 or higher.
 
 ## WebSocket transport
 
-MQTT over WebSocket (`ws://` and `wss://`) is available as an opt-in transport for both clients. Existing
-TCP and TLS behavior remains the default; client constructors are unchanged and proxy support is an
+MQTT over WebSocket (`ws://` and `wss://`) is available in v4 through `EndpointScheme::WS` and
+`EndpointScheme::WSS`. WebSocket support was not part of any 3.x release; v4 is the first release that
+ships it, and the unreleased `createWithWebSockets()` factories from 3.x development branches were
+replaced by endpoint schemes. Existing TCP and TLS behavior remains the default and proxy support is an
 additive `ConnectionSettings` option.
-Use the `createWithWebSockets()` factory on `Mqtt3Client` or `Mqtt5Client` to configure the endpoint once and let the
-client construct the matching `WebSocketTransport`:
+
+Create a WebSocket endpoint and let the default transport factory construct the matching
+`WebSocketTransport`:
 
 ```php
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
 
-$mqtt = Mqtt3Client::createWithWebSockets(
-    host: 'broker.example.com',
-    port: 8083,
+$mqtt = new Mqtt3Client(
+    endpoint: Endpoint::createWebSocket(
+        host: 'broker.example.com',
+        port: 8083,
+        path: '/mqtt',
+        headers: [
+            'Origin' => 'https://app.example.com',
+            'X-Tenant' => 'acme',
+        ],
+    ),
     clientId: 'websocket-client',
-    path: '/mqtt',
-    headers: [
-        'Origin' => 'https://app.example.com',
-        'X-Tenant' => 'acme',
-    ],
 );
 
 $mqtt->connect((new ConnectionSettings())->setUsername('user')->setPassword('secret'));
 ```
 
-`Mqtt5Client::createWithWebSockets()` accepts the same WebSocket options (`host`, `port`, `path`, `headers`) and
-the MQTT 5 client options such as `protocol`, `repository`, `logger`, `clock`, `driver` and
-`authenticationHandler`. For `wss://`, use the broker's secure WebSocket port and the existing TLS settings
-(`setUseTls(true)`, certificate authority, peer verification and optional client certificate). The
-WebSocket path defaults to `/` and must match the broker's configured WebSocket endpoint; `/mqtt` is a
-common broker configuration (for example EMQX) but is not standardized by MQTT.
+The same endpoint factories work with `Mqtt5Client` and its constructor options such as `protocol`,
+`repository`, `logger`, `clock`, `driver` and `authenticationHandler`. `ws` and `wss` default to ports
+80 and 443; pass a broker-specific port explicitly (for example 8083 or 9001 for plain WebSocket and
+8084 or 9002 for secure WebSocket). For `wss://`, attach `TlsSettings` to the endpoint with
+`Endpoint::createSecureWebSocket($host, $port, new TlsSettings(...), $path, $headers)` or by constructing
+`Endpoint` with `scheme: EndpointScheme::WSS`. The WebSocket path defaults to `/` and must match the
+broker's configured WebSocket endpoint; `/mqtt` is a common broker configuration (for example EMQX) but
+is not standardized by MQTT.
 
-For advanced transport injection, `WebSocketTransport` can still be constructed manually and passed through
-the existing `transport` argument of either client, in which case the host and port passed to the transport
-must match the client host and port.
+For advanced transport injection, construct `WebSocketTransport` with the same endpoint and pass it
+through the client's `transport:` argument; a custom `Contracts\TransportFactory` can also map endpoints
+to application-specific transports.
 
 The transport negotiates the required `mqtt` WebSocket subprotocol and sends MQTT packets in masked binary
 frames. Incoming fragmented frames, multiple MQTT packets per frame, partial MQTT packets across frames,
@@ -86,25 +94,31 @@ TCP/WebSocket fallback are not supported.
 ## HTTP CONNECT proxy
 
 Plain MQTT over TCP/TLS, MQTT over WebSocket and secure WebSocket can be tunneled through an HTTP
-`CONNECT` proxy. Configure it through `ConnectionSettings`, so it works for both `Mqtt3Client` and
-`Mqtt5Client` without changing client or transport constructors:
+`CONNECT` proxy. The proxy is configured through `ConnectionSettings::setProxy(new ProxySettings(...))`,
+so it works for both `Mqtt3Client` and `Mqtt5Client` and all four endpoint schemes. Proxy support was not
+part of any 3.x release and first ships in v4.
 
 ```php
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\ProxySettings;
+use PhpMqtt\Client\TlsSettings;
 
-$settings = (new ConnectionSettings())
-    ->setUseTls(true)
-    ->setTlsCertificateAuthorityFile('/path/to/ca.crt')
-    ->setProxy(new ProxySettings(
-        host: 'proxy.example.com',
-        port: 3128,
-        username: 'proxy-user',
-        password: 'proxy-secret',
-    ));
+$endpoint = Endpoint::createTls(
+    host: 'broker.example.com',
+    port: 8883,
+    tls: new TlsSettings(certificateAuthorityFile: '/path/to/ca.crt'),
+);
 
-$mqtt = new Mqtt3Client('broker.example.com', 8883, 'proxy-client');
+$settings = (new ConnectionSettings())->setProxy(new ProxySettings(
+    host: 'proxy.example.com',
+    port: 3128,
+    username: 'proxy-user',
+    password: 'proxy-secret',
+));
+
+$mqtt = new Mqtt3Client(endpoint: $endpoint, clientId: 'proxy-client');
 $mqtt->connect($settings, true);
 ```
 
@@ -149,10 +163,12 @@ where a version enum is expected throws a `TypeError`.
 You choose the client class that matches the protocol your broker connection must speak. The clients
 do not negotiate or fall back between MQTT 3 and MQTT 5 automatically.
 
-## Upgrading from 2.x
+## Upgrading to 4.x
 
-See [MIGRATE_2.x_to_3.x.md](MIGRATE_2.x_to_3.x.md) for the migration guide covering the `MqttClient`
-to `Mqtt3Client` rename, protocol-version enums and QoS constants, and other breaking changes.
+See [MIGRATE_2.x_to_4.x.md](MIGRATE_2.x_to_4.x.md) for the combined migration guide covering 2.x to
+3.x changes and the 3.x/2.x to 4.x changes: the `MqttClient` to `Mqtt3Client` rename, protocol-version
+enums, QoS constants, endpoint/TLS/WebSocket/proxy configuration, transport factories, repository
+contract changes and the automated migration script.
 
 ## Using MQTT 3 and MQTT 5 side by side
 
@@ -160,13 +176,16 @@ Dual-protocol applications use separate client instances:
 
 ```php
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 
-$mqtt3 = new Mqtt3Client('broker.example.com', 1883, 'legacy-client', repository: new MemoryRepository());
-$mqtt5 = new Mqtt5Client('broker.example.com', 1883, 'modern-client', repository: new MemoryRepository());
+$endpoint = Endpoint::createTcp('broker.example.com', 1883);
+
+$mqtt3 = new Mqtt3Client(endpoint: $endpoint, clientId: 'legacy-client', repository: new MemoryRepository());
+$mqtt5 = new Mqtt5Client(endpoint: $endpoint, clientId: 'modern-client', repository: new MemoryRepository());
 
 $baseSettings = (new ConnectionSettings())
     ->setUsername('user')
@@ -211,6 +230,11 @@ connected `\Redis` client. Both extensions are listed under `suggest` in `compos
 autoloads without them; only constructing `SqliteRepository` or `RedisRepository` checks for the
 extension and connection and fails with a clear `RepositoryException` when they are missing or
 invalid.
+
+The durable repository contract stores immutable wire-state records only. Subscription callbacks and
+other runtime state are process-local and are never persisted; after a process restart, bind callbacks
+again through declarative `subscribe()` calls on the reconstructed client. Delivery is at-least-once,
+so callbacks must be idempotent and tolerate duplicates.
 
 ### SQLite
 
@@ -395,8 +419,9 @@ aliases, message expiry, wills with will delay, enhanced authentication and re-a
 client/server DISCONNECT handling, and session recovery on reconnect.
 
 Both the MQTT 3 and MQTT 5 clients share protocol-neutral transport, runtime, hook and reconnect
-infrastructure (`Transport\StreamTransport`, `Transport\WebSocketTransport`, `Runtime\ClientRuntime`), and both use the shared
-`ConnectionSettings` for common settings such as timeouts, TLS and credentials.
+infrastructure (`Transport\StreamTransport`, `Transport\WebSocketTransport`, `Runtime\ClientRuntime`), use
+`Endpoint`/`TlsSettings` for host, port, scheme and TLS configuration, and use the shared
+`ConnectionSettings` for common settings such as timeouts, credentials, proxy and MQTT 5 options.
 
 ### MQTT 5 support matrix
 
@@ -427,11 +452,11 @@ Legend:
 | Client and server DISCONNECT | Supported | Client reason codes/properties via `DisconnectOptions`; broker DISCONNECT reason code/properties via `ServerDisconnect`, `getLastServerDisconnect()` and a disconnect hook; transport is closed in both directions. |
 | Server redirection (Server Reference) | Not supported | Server references in CONNACK and redirect DISCONNECT packets are exposed and logged as warnings, but never followed automatically. |
 | Shared subscriptions | Supported | `$share/<group>/<topic>` filters are subscribed like any other topic filter, with Shared Subscription Available capability validation. The client-side behavior is covered by unit and wire tests; distribution among group members is broker-side. No Local cannot be combined with a shared subscription. |
-| Username/password, TLS, keep alive | Supported | Common `ConnectionSettings`, shared transport and keep-alive runtime; a server keep alive assigned in CONNACK overrides the ping interval (0 disables ping requests). |
+| Username/password, TLS, keep alive | Supported | `Endpoint`/`TlsSettings` for host, scheme and TLS, shared `ConnectionSettings` for credentials and timeouts, shared transport and keep-alive runtime; a server keep alive assigned in CONNACK overrides the ping interval (0 disables ping requests). |
 | Server-assigned client identifier and response information | Supported | Exposed through `ConnectionInfo::$assignedClientIdentifier`; an assigned identifier is adopted as the effective client id for subsequent reconnects and `getClientId()`. Response information is exposed through `ConnectionInfo::$responseInformation`. |
 | Payload Format Indicator validation | Partial | The property is carried on publish and will packets and exposed on received messages; payload UTF-8 validation is not performed by the client. |
 | Durable session storage across process restarts | Supported (SQLite, Redis) | `SqliteRepository` and `RedisRepository` persist pending QoS 1/2 state, subscriptions, packet identifiers and session metadata in SQLite (`pdo_sqlite`, optional) or Redis (`ext-redis`, optional) across restarts and crashes. `MemoryRepository` remains the in-memory default. |
-| Request/response helpers | Not supported | Response Topic and Correlation Data are passed through as properties only; the client provides no correlation routing or request/response helper API. |
+| Request/response helpers | No helper API | Response Topic and Correlation Data are passed through as properties; no correlation routing or helper API ships. A manual pattern is documented below. |
 
 ### Quick start with `Mqtt5Client`
 
@@ -439,10 +464,14 @@ Publish with QoS 1 and wait for the acknowledgement:
 
 ```php
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 
-$mqtt = new Mqtt5Client('broker.example.com', 1883, 'mqtt5-publisher');
+$mqtt = new Mqtt5Client(
+    endpoint: Endpoint::createTcp('broker.example.com', 1883),
+    clientId: 'mqtt5-publisher',
+);
 
 $settings = (new ConnectionSettings())
     ->setUsername('user')
@@ -463,6 +492,7 @@ Subscribe with MQTT 5 subscription options and receive the typed message context
 ```php
 use PhpMqtt\Client\AcknowledgementResult;
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\MessageContext;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
@@ -471,7 +501,10 @@ use PhpMqtt\Client\SubscribeOptions;
 use PhpMqtt\Client\SubscriptionOptions;
 use PhpMqtt\Client\UserProperty;
 
-$mqtt = new Mqtt5Client('broker.example.com', 1883, 'mqtt5-subscriber');
+$mqtt = new Mqtt5Client(
+    endpoint: Endpoint::createTcp('broker.example.com', 1883),
+    clientId: 'mqtt5-subscriber',
+);
 $mqtt->connect((new ConnectionSettings())->setMqtt5Options(
     new Mqtt5ConnectionOptions(cleanStart: true)
 ));
@@ -526,7 +559,7 @@ callback for the SUBACK/UNSUBACK result.
 
 | Method | Purpose |
 | --- | --- |
-| `__construct($host, $port = 1883, ?$clientId = null, Mqtt5ProtocolVersion $protocol = Mqtt5ProtocolVersion::MQTT_5_0, ?Repository $repository = null, ?LoggerInterface $logger = null, ?Transport $transport = null, ?Clock $clock = null, ?ProtocolDriver $driver = null, ?callable $authenticationHandler = null)` | Creates a client. A random client id, in-memory repository and null logger are used when omitted. |
+| `__construct(Endpoint $endpoint, ?string $clientId = null, Mqtt5ProtocolVersion $protocol = Mqtt5ProtocolVersion::MQTT_5_0, ?Repository $repository = null, ?LoggerInterface $logger = null, Transport|TransportFactory|null $transport = null, ?Clock $clock = null, ?ProtocolDriver $driver = null, ?callable $authenticationHandler = null)` | Creates a client. A random client id, in-memory repository and null logger are used when omitted. `transport` accepts a raw `Transport`, a `TransportFactory` or `null` for the default factory. |
 | `connect(?ConnectionSettings $settings = null, bool $useCleanSession = false)` | Connects and performs the MQTT 5 handshake. Uses `Mqtt5ConnectionOptions` when present, otherwise maps the legacy clean-session flag to Clean Start. |
 | `getConnectionInfo(): ?ConnectionInfo` | Negotiated CONNACK capabilities and effective defaults, or `null` while not connected. |
 | `publish(string $topic, string $message, int $qualityOfService = 0, bool $retain = false)` | Publishes without MQTT 5 properties; returns `void`. |
@@ -549,6 +582,7 @@ MQTT 5 specific options are passed as an immutable `Mqtt5ConnectionOptions` valu
 
 ```php
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\OutboundTopicAliasPolicy;
@@ -574,7 +608,10 @@ $settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptio
     outboundTopicAliasPolicy: new OutboundTopicAliasPolicy(maximumAliases: 16),
 ));
 
-$mqtt = new Mqtt5Client('broker.example.com', 1883, 'readme-example');
+$mqtt = new Mqtt5Client(
+    endpoint: Endpoint::createTcp('broker.example.com', 1883),
+    clientId: 'readme-example',
+);
 $mqtt->connect($settings);
 
 $info = $mqtt->getConnectionInfo();
@@ -686,6 +723,63 @@ $mqtt->loop(true, true); // process the PUBACK and settle the handle
 - `PayloadFormatIndicator` is carried as a property; the client does not validate the payload against
   it (see [Unsupported and deferred MQTT 5 features](#unsupported-and-deferred-mqtt-5-features)).
 
+#### Request/response without a helper API
+
+MQTT 5 does not mark an exchange as request/response; the client treats Response Topic and
+Correlation Data as pass-through properties. A small application-level pattern is enough when you need
+correlated replies:
+
+```php
+use PhpMqtt\Client\MessageContext;
+use PhpMqtt\Client\PublishOptions;
+
+$pendingRequests = [];
+$responseTopic   = 'clients/requester/replies';
+
+// Requester: subscribe to replies and match Correlation Data.
+$mqtt->subscribe($responseTopic, function (
+    string $topic,
+    string $message,
+    bool $retained,
+    array $matchedWildcards,
+    MessageContext $context
+) use (&$pendingRequests): void {
+    $correlationId = $context->getProperties()->correlationData;
+
+    if ($correlationId === null || !isset($pendingRequests[$correlationId])) {
+        return; // Unknown, duplicate or missing correlation: ignore.
+    }
+
+    $pending = $pendingRequests[$correlationId];
+    unset($pendingRequests[$correlationId]);
+    $pending($message);
+});
+
+$correlationId = bin2hex(random_bytes(16));
+$pendingRequests[$correlationId] = function (string $reply): void {
+    // Process the correlated reply; handlers must be idempotent.
+};
+
+$mqtt->publishWithOptions(
+    'services/echo/requests',
+    'ping',
+    1,
+    false,
+    new PublishOptions(
+        responseTopic: $responseTopic,
+        correlationData: $correlationId,
+    ),
+);
+```
+
+The responder reads the request's `MessageContext::getProperties()`, validates that `responseTopic`
+is present (it is a concrete topic name, not a wildcard filter), and copies `responseTopic` and
+`correlationData` into the response `PublishOptions`. Pending requests and their deadlines stay in
+application state (for example a map checked by a loop event handler); the client does not hold or
+route them. Because delivery is at-least-once, handlers must be idempotent, duplicate or unknown
+correlations should be ignored, and the pattern is not a nested loop or synchronous request helper.
+Request/response helpers were evaluated and deferred beyond the initial v4 release.
+
 ### Subscribing with options, identifiers and message context
 
 `SubscribeOptions` is a list of `SubscriptionOptions`, one per topic filter. `SubscriptionOptions`
@@ -754,12 +848,16 @@ $mqtt->subscribe('devices/+/telemetry', function (
 
 ```php
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\OutboundTopicAliasPolicy;
 use PhpMqtt\Client\PublishOptions;
 
-$mqtt = new Mqtt5Client('broker.example.com', 1883, 'mqtt5-limits');
+$mqtt = new Mqtt5Client(
+    endpoint: Endpoint::createTcp('broker.example.com', 1883),
+    clientId: 'mqtt5-limits',
+);
 $mqtt->connect((new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
     receiveMaximum: 50,        // broker may keep at most 50 unacknowledged QoS 1/2 PUBLISH packets in flight to us
     maximumPacketSize: 65536,  // reject inbound packets larger than 64 KiB
@@ -835,15 +933,20 @@ authentication data property.
 ```php
 use PhpMqtt\Client\AuthenticationChallenge;
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 
-$mqtt = new Mqtt5Client('broker.example.com', 1883, 'client-id', authenticationHandler: function (
-    AuthenticationChallenge $challenge
-): ?string {
-    // Compute the next binary authentication data for $challenge->authenticationMethod.
-    return $nextProof;
-});
+$mqtt = new Mqtt5Client(
+    endpoint: Endpoint::createTcp('broker.example.com', 1883),
+    clientId: 'client-id',
+    authenticationHandler: function (
+        AuthenticationChallenge $challenge
+    ): ?string {
+        // Compute the next binary authentication data for $challenge->authenticationMethod.
+        return $nextProof;
+    },
+);
 
 $mqtt->connect((new ConnectionSettings())->setMqtt5Options(
     new Mqtt5ConnectionOptions(
@@ -929,6 +1032,7 @@ user properties. The will payload is binary and is not UTF-8 validated.
 
 ```php
 use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\UserProperty;
@@ -948,7 +1052,10 @@ $settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptio
     ),
 ));
 
-$mqtt = new Mqtt5Client('broker.example.com', 1883, 'client-42');
+$mqtt = new Mqtt5Client(
+    endpoint: Endpoint::createTcp('broker.example.com', 1883),
+    clientId: 'client-42',
+);
 $mqtt->connect($settings);
 ```
 
@@ -1004,7 +1111,8 @@ The MQTT 5 implementation deliberately stops at the boundary below. Do not rely 
    supplying `PublishOptions::$topicAlias` bypasses automatic assignment for that publish and keeps the
    user-supplied alias.
 7. **Request/response helpers.** Response Topic and Correlation Data are pass-through properties. The
-   client does not provide request correlation, response routing or a high-level request/response API.
+   client provides no helper API or synchronous request/response method; use the manual pattern in
+   [Request/response without a helper API](#requestresponse-without-a-helper-api) if needed.
 8. **Other MQTT 5 features not listed in the [support matrix](#mqtt-5-support-matrix).** If a feature
    is not explicitly listed there, treat it as unsupported.
 
@@ -1092,7 +1200,7 @@ $server   = 'some-broker.example.com';
 $port     = 1883;
 $clientId = 'test-publisher';
 
-$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client(\PhpMqtt\Client\Endpoint::createTcp($server, $port), $clientId);
 $mqtt->connect();
 $mqtt->publish('php-mqtt/client/test', 'Hello World!', 0);
 $mqtt->disconnect();
@@ -1111,7 +1219,7 @@ $server   = 'some-broker.example.com';
 $port     = 1883;
 $clientId = 'test-publisher';
 
-$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client(\PhpMqtt\Client\Endpoint::createTcp($server, $port), $clientId);
 $mqtt->connect();
 $mqtt->publish('php-mqtt/client/test', 'Hello Exactly Once World!', 2);
 // The third optional parameter is a queue wait limit in seconds for loop(true, true).
@@ -1128,7 +1236,7 @@ $server   = 'some-broker.example.com';
 $port     = 1883;
 $clientId = 'test-subscriber';
 
-$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client(\PhpMqtt\Client\Endpoint::createTcp($server, $port), $clientId);
 $mqtt->connect();
 $mqtt->subscribe('php-mqtt/client/test', function ($topic, $message, $retained, $matchedWildcards) {
     echo sprintf("Received message on topic [%s]: %s\n", $topic, $message);
@@ -1145,7 +1253,7 @@ pcntl_async_signals(true);
 
 $clientId = 'test-subscriber';
 
-$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
+$mqtt = new \PhpMqtt\Client\Mqtt3Client(\PhpMqtt\Client\Endpoint::createTcp($server, $port), $clientId);
 pcntl_signal(SIGINT, function (int $signal, $info) use ($mqtt) {
     $mqtt->interrupt();
 });
@@ -1171,13 +1279,16 @@ These rules apply to both clients. On `Mqtt5Client`, callbacks additionally rece
 
 ### Client Settings
 
-As shown in the examples above, the `Mqtt3Client` takes the server, port and client id as first, second and third parameter.
-As fourth parameter, the MQTT 3 protocol version can be passed as `Mqtt3ProtocolVersion` enum:
+The `Mqtt3Client` takes an `Endpoint` as its first parameter and the client id as its second parameter.
+Create the endpoint with `Endpoint::createTcp()`, `Endpoint::createTls()`, `Endpoint::createWebSocket()`
+or `Endpoint::createSecureWebSocket()` (or by constructing `Endpoint` directly).
+As third parameter, the MQTT 3 protocol version can be passed as `Mqtt3ProtocolVersion` enum:
 `Mqtt3ProtocolVersion::MQTT_3_1` (default) or `Mqtt3ProtocolVersion::MQTT_3_1_1`.
 The `repository` parameter accepts a repository (`MemoryRepository` by default, `SqliteRepository` or
 `RedisRepository` for durable session state, or a custom `Contracts\Repository` implementation).
-Lastly, a logger can be passed as sixth parameter. If none is given, a null logger is used instead.
-For deterministic tests, optional `Transport` and `Clock` implementations can be passed as seventh and eighth parameter.
+The `logger` parameter accepts any PSR-3 logger; if none is given, a null logger is used instead.
+For deterministic tests, `transport` accepts a `Transport` or `TransportFactory` (the default transport
+factory is used when omitted), and `clock` accepts a `Clock` implementation.
 
 Example:
 
@@ -1185,18 +1296,18 @@ Example:
 $logger = new \Psr\Log\NullLogger(); // any Psr\Log\LoggerInterface implementation
 
 $mqtt = new \PhpMqtt\Client\Mqtt3Client(
-    $server,
-    $port,
-    $clientId,
-    \PhpMqtt\Client\Mqtt3ProtocolVersion::MQTT_3_1_1,
-    new \PhpMqtt\Client\Repositories\MemoryRepository(),
-    $logger
+    endpoint: \PhpMqtt\Client\Endpoint::createTcp($server, $port),
+    clientId: $clientId,
+    protocol: \PhpMqtt\Client\Mqtt3ProtocolVersion::MQTT_3_1_1,
+    repository: new \PhpMqtt\Client\Repositories\MemoryRepository(),
+    logger: $logger,
 );
 ```
 
-The `Mqtt5Client` constructor has the same first eight parameters (with `Mqtt5ProtocolVersion` as the
-fourth), plus an optional ninth `ProtocolDriver` test seam and a tenth `authenticationHandler`; see
-[MQTT 5 support](#mqtt-5-support).
+The `Mqtt5Client` constructor has the same argument order (with `Mqtt5ProtocolVersion` as `protocol`),
+plus an optional `driver` (`ProtocolDriver` test seam) and `authenticationHandler`; see
+[MQTT 5 support](#mqtt-5-support). All remaining argument names and positions are shared by both
+clients.
 
 ### Connection Settings
 
@@ -1205,20 +1316,28 @@ The `connect()` method of the `Mqtt3Client` takes two optional parameters:
 1. A `ConnectionSettings` instance
 2. A `boolean` flag indicating whether a clean session should be requested (a random client id does this implicitly)
 
-Example:
+TLS is configured on the `Endpoint` and its `TlsSettings`, not on `ConnectionSettings`. Example:
 
 ```php
-$mqtt = new \PhpMqtt\Client\Mqtt3Client($server, $port, $clientId);
+use PhpMqtt\Client\Endpoint;
+use PhpMqtt\Client\TlsSettings;
+
+$mqtt = new \PhpMqtt\Client\Mqtt3Client(
+    endpoint: Endpoint::createTls(
+        host: $server,
+        port: 8883,
+        tls: new TlsSettings(allowSelfSigned: true),
+    ),
+    clientId: $clientId,
+);
 
 $connectionSettings = (new \PhpMqtt\Client\ConnectionSettings)
-    ->setConnectTimeout(3)
-    ->setUseTls(true)
-    ->setTlsSelfSignedAllowed(true);
+    ->setConnectTimeout(3);
 
 $mqtt->connect($connectionSettings, true);
 ```
 
-The `ConnectionSettings` class provides a few settings through a fluent interface. The type itself is immutable,
+The `ConnectionSettings` class provides a few non-TLS settings through a fluent interface. The type itself is immutable,
 and a new `ConnectionSettings` instance will be created for each added option.
 This also prevents changes to the connection settings after a connection has been established.
 
@@ -1299,55 +1418,8 @@ $connectionSettings = (new \PhpMqtt\Client\ConnectionSettings)
     // a retained offline state in the last will and an online state as first message on connect.
     ->setRetainLastWill(false)
 
-    // This flag determines if TLS should be used for the connection. The port which is used to
-    // connect to the broker must support TLS connections.
-    ->setUseTls(false)
-
-    // This flag determines if the peer certificate is verified, if TLS is used.
-    ->setTlsVerifyPeer(true)
-
-    // This flag determines if the peer name is verified, if TLS is used.
-    ->setTlsVerifyPeerName(true)
-
-    // This flag determines if self signed certificates of the peer should be accepted.
-    // Setting this to TRUE implies a security risk and should be avoided for production
-    // scenarios and public services.
-    ->setTlsSelfSignedAllowed(false)
-
-    // The path to a Certificate Authority certificate which is used to verify the peer
-    // certificate, if TLS is used.
-    ->setTlsCertificateAuthorityFile(null)
-
-    // The path to a directory containing Certificate Authority certificates which are
-    // used to verify the peer certificate, if TLS is used.
-    ->setTlsCertificateAuthorityPath(null)
-
-    // The path to a client certificate file used for authentication, if TLS is used.
-    //
-    // The client certificate must be PEM encoded. It may optionally contain the
-    // certificate chain of issuers.
-    ->setTlsClientCertificateFile(null)
-
-    // The path to a client certificate key file used for authentication, if TLS is used.
-    //
-    // This option requires ConnectionSettings::setTlsClientCertificateFile() to be used as well.
-    ->setTlsClientCertificateKeyFile(null)
-
-    // The passphrase used to decrypt the private key of the client certificate,
-    // which in return is used for authentication, if TLS is used.
-    //
-    // This option requires ConnectionSettings::setTlsClientCertificateFile() and
-    // ConnectionSettings::setTlsClientCertificateKeyFile() to be used as well.
-    ->setTlsClientCertificateKeyPassphrase(null)
-
-    // The TLS ALPN is used to establish a TLS encrypted mqtt connection on port 443,
-    // which usually is reserved for TLS encrypted HTTP traffic.
-    ->setTlsAlpn(null)
-
-    // The TLS crypto method flags passed to stream_socket_enable_crypto().
-    // Defaults to TLS 1.2 and TLS 1.3. Use STREAM_CRYPTO_METHOD_ANY_CLIENT to
-    // restore the previous behavior that also permits older TLS versions.
-    ->setTlsCryptoMethod(STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT | STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT)
+    // TLS is not configured through ConnectionSettings. Use Endpoint::createTls() or
+    // Endpoint::createSecureWebSocket() with a TlsSettings instance instead.
 
     // Optional HTTP CONNECT proxy used to tunnel the broker connection.
     // Supports plain TCP proxies with optional HTTP Basic authentication.
@@ -1498,8 +1570,9 @@ boundary. In addition:
 - `receiveMaximum`, `maximumPacketSize` and `topicAliasMaximum` in `Mqtt5ConnectionOptions` describe
   what the client accepts from the broker. They do not limit the client's outbound traffic; outbound
   limits come from the broker's CONNACK (and message expiry from `PublishOptions`).
-- Topic aliases are validated and sent, but the client always includes the topic name in outbound
-  PUBLISH packets (no alias-only compression), and it never assigns aliases automatically.
+- Topic aliases are validated and sent. By default the client includes the topic name in outbound
+  PUBLISH packets; automatic alias assignment and alias-only compression are opt-in through
+  `Mqtt5ConnectionOptions::$outboundTopicAliasPolicy` (`OutboundTopicAliasPolicy`).
 - Enhanced authentication requires an application-supplied handler; no SASL mechanisms are bundled.
 - Automatic server redirection is not supported. Reconnect manually if you decide to follow a server
   reference.
@@ -1508,50 +1581,50 @@ boundary. In addition:
   backends need a custom `Repository` implementation. `SqliteRepository` requires `pdo_sqlite`;
   `RedisRepository` requires `ext-redis`.
 
-## Laravel wrapper and release versioning
+## Laravel wrapper and 4.x release notes
 
 ### Laravel wrapper impact
 
 The Laravel integration [`php-mqtt/laravel-client`](https://github.com/php-mqtt/laravel-client) is a
-separate package and is not modified by this release. The current wrapper release requires
-`php-mqtt/client: ^2.1` and is written against the 2.x `PhpMqtt\Client\MqttClient` class and
-`PhpMqtt\Client\Contracts\MqttClient` interface. The concrete client class is renamed in this release;
-the shared contract keeps the `Contracts\MqttClient` name and is now implemented by both protocol
-clients, with additional connected-handler methods and `static` return types. As a result:
+separate package. A wrapper release compatible with v4 must update its bindings and configuration to
+the v4 API:
 
-- Laravel applications using the wrapper should stay on `php-mqtt/client` 2.x until a wrapper release
-  compatible with this major is published. Do not force `php-mqtt/client` to this release underneath
-  the current wrapper.
-- A compatible wrapper release must update its service provider/config bindings to `Mqtt3Client` and
-  the shared `Contracts\MqttClient` contract. Adding an MQTT 5 connection driver backed by `Mqtt5Client` (with separate
-  connection configuration and repository per client, as described in
-  [Using MQTT 3 and MQTT 5 side by side](#using-mqtt-3-and-mqtt-5-side-by-side)) is a follow-up in the
-  wrapper package.
-- The MQTT 5 client is available directly from this package without the wrapper.
+- Bind `PhpMqtt\Client\Mqtt3Client` (and optionally `Mqtt5Client`) instead of the removed 2.x
+  `MqttClient` class, while keeping the shared `Contracts\MqttClient` type where appropriate.
+- Build an `Endpoint` from connection config. A `tls`/`use_tls` flag maps to `EndpointScheme::TLS`
+  (or `EndpointScheme::WSS` for WebSocket connections), and the existing certificate, peer
+  verification, ALPN and crypto-method settings map to `TlsSettings` named arguments.
+- Map a WebSocket connection URL/scheme to `EndpointScheme::WS`/`WSS` with `webSocketPath` and
+  `webSocketHeaders`. Proxy configuration stays on `ConnectionSettings::setProxy(new ProxySettings(...))`.
+- A custom wrapper repository must implement the redesigned v4 `Contracts\Repository` contract.
 
-### Release and versioning guidance
+Laravel applications using an older wrapper release that still requires `php-mqtt/client: ^2.1` should
+stay on that 2.x constraint until a v4-compatible wrapper release is published; do not force v4
+underneath a wrapper that still instantiates `PhpMqtt\Client\MqttClient` or configures TLS through
+`ConnectionSettings`. Laravel applications can also use `Mqtt3Client`/`Mqtt5Client` directly without the
+wrapper.
 
-- **Version: next major (`v3.0.0`).** The latest 2.x release is `2.4.0` (Packagist). Renaming the public
-  `MqttClient` class to `Mqtt3Client`, updating the shared `Contracts\MqttClient` interface, replacing
-  the protocol version string constants with an enum, making `MessageType` a native enum, removing
-  `myclabs/php-enum` and raising the minimum PHP version to 8.3 are breaking changes under semantic
-  versioning. Do not release this work as a 2.x minor or patch.
-- **Release after CI is green.** Require PHPCS plus `Unit` and `Feature` on PHP 8.3–8.6 against both
-  Mosquitto 1.6 and 2.1, and `Mqtt5Feature` on Mosquitto 2.1 and EMQX 6.3.4 (see
-  [Continuous Integration](#continuous-integration)), then rename the `Unreleased` section in
-  [CHANGELOG.md](CHANGELOG.md) to `v3.0.0` with the release date, merge the `feature/mqtt-5` pull
-  request into `master`, and tag `v3.0.0`.
-- **MQTT 5 is opt-in.** Existing MQTT 3 users only need the `MqttClient` → `Mqtt3Client` rename and
-  enum migration; they do not pay for MQTT 5 features unless they create an `Mqtt5Client`. Keep this
-  distinction clear in release announcements and point to the [MQTT 5 support matrix](#mqtt-5-support-matrix)
-  and [Unsupported and deferred MQTT 5 features](#unsupported-and-deferred-mqtt-5-features) for the
-  feature boundary.
-- **Wrapper coordination.** Publish a compatible `php-mqtt/laravel-client` major (or explicit
-  constraint update) before advertising this release to Laravel users; the wrapper's own dependency on
-  `php-mqtt/client` must move from `^2.1` to the new major.
-- **Pre-release if needed.** If earlier feedback is wanted, tag a `3.0.0-alpha`/`3.0.0-beta` from the
-  branch instead of publishing a 2.x version; keep the changelog heading `Unreleased` until the final
-  tag.
+### Release notes for v4.0.0 (unreleased)
+
+- **Breaking version.** Version 4 replaces host/port constructor arguments with an immutable `Endpoint`,
+  moves all TLS configuration from `ConnectionSettings` to `TlsSettings`, changes built-in transport
+  constructors to `(Endpoint, LoggerInterface, Clock)`, adds the `TransportFactory` seam, removes the
+  never-released `createWithWebSockets()` factories, and redesigns the `Repository` contract around
+  immutable persistence records and explicit atomic transitions. See
+  [MIGRATE_2.x_to_4.x.md](MIGRATE_2.x_to_4.x.md).
+- **First release with WebSocket and proxy support.** `ws`/`wss` endpoints, `WebSocketTransport` and
+  HTTP `CONNECT` proxy support were present only on unreleased 3.x development branches before v4.
+  They ship in their endpoint-based form; there was no released `createWithWebSockets()` API to
+  deprecate.
+- **Durable repositories.** `Repositories\SqliteRepository` and `Repositories\RedisRepository` join the
+  default `MemoryRepository` and implement the v4 repository contract.
+- **Additive MQTT 5 changes.** Automatic outbound topic aliases via `OutboundTopicAliasPolicy`,
+  corrected alias-only publishing, and specification validation fixes. Request/response helpers were
+  evaluated and deferred beyond the initial v4 release; the README documents the manual pattern.
+- **Release after CI is green.** Require PHPCS plus the `Unit`, `Feature` and `Mqtt5Feature` suites on
+  PHP 8.3–8.6 (see [Continuous Integration](#continuous-integration)), then move the `Unreleased`
+  section of [CHANGELOG.md](CHANGELOG.md) to `v4.0.0` with the release date and tag the release. Keep
+  the changelog heading `Unreleased` until the final tag.
 
 ## Developing & Testing
 
