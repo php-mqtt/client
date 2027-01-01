@@ -512,6 +512,27 @@ class Mqtt3DurableRepositoryTest extends TestCase
         $this->assertSame(1, $repository->countPendingOutgoing());
     }
 
+    public function testMqtt31DuplicatePubRecMarksPubRelAsDuplicate(): void
+    {
+        $repository = new MemoryRepository();
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack31(false));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0), Mqtt3ProtocolVersion::MQTT_3_1);
+        $client->connect();
+        $transport->written = [];
+
+        $pending = $repository->createPendingPublish('events/qos2', 'value', QualityOfService::EXACTLY_ONCE, false);
+        $repository->recordOutgoingTransmission($pending->messageId, new \DateTimeImmutable('@1000'));
+
+        $client->receive((new Message(MessageType::PUBLISH_RECEIPT))->setMessageId($pending->messageId));
+        $client->receive((new Message(MessageType::PUBLISH_RECEIPT))->setMessageId($pending->messageId));
+
+        $expectedId = sprintf('%04x', $pending->messageId);
+        $this->assertSame(['6202' . $expectedId, '6a02' . $expectedId], array_map('bin2hex', $transport->written));
+    }
+
     public function testMqtt31ReplaySetsDuplicateFlagOnSubscribeAndPubRel(): void
     {
         $repository = new MemoryRepository();

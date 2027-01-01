@@ -1062,8 +1062,11 @@ class Mqtt3Client implements MqttClient
         // PUBREC (outgoing, QoS 2, part 1)
         // Receiving a receipt allows us to mark the published message as received.
         if ($message->getType() === MessageType::PUBLISH_RECEIPT) {
-            $now     = $this->runtime->currentDateTimeImmutable();
-            $updated = $this->repository->markOutgoingPublishReceived((int) $message->getMessageId(), $now);
+            $messageId         = (int) $message->getMessageId();
+            $pendingRecord     = $this->repository->getPendingOutgoing($messageId);
+            $isDuplicatePubRel = !$pendingRecord instanceof PendingPublish || $pendingRecord->isAwaitingPubComp();
+            $now               = $this->runtime->currentDateTimeImmutable();
+            $updated           = $this->repository->markOutgoingPublishReceived($messageId, $now);
 
             if ($updated === null) {
                 $this->logger->notice(message: 'Received publish receipt from the broker for already acknowledged message.', context: [
@@ -1073,8 +1076,9 @@ class Mqtt3Client implements MqttClient
                 $this->repository->recordOutgoingTransmission($updated->messageId, $now);
             }
 
-            // We always reply blindly to keep the flow moving.
-            $this->sendPublishRelease((int) $message->getMessageId());
+            // We always reply blindly to keep the flow moving. A PUBREC for an exchange that
+            // is already awaiting PUBCOMP is a retransmission and requires DUP on MQTT 3.1.
+            $this->sendPublishRelease($messageId, $isDuplicatePubRel);
 
             return;
         }
