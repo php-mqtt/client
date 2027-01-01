@@ -121,6 +121,47 @@ class Mqtt3OrderingAndSessionTest extends TestCase
         $this->assertSame(0x82, ord($transport->written[0][0]));
     }
 
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testCleanSessionResetDiscardsUnacknowledgedSubscribeRuntimeState(Mqtt3ProtocolVersion $protocol): void
+    {
+        $repository = new MemoryRepository();
+        $transport  = new FakeTransport();
+        $client     = new Mqtt3OrderingTestClient($repository, $transport, new FakeClock(1000.0), $protocol);
+
+        $client->prepareConnack(false);
+        $client->connect();
+        $transport->written = [];
+
+        $client->subscribe('events/unacked', static function (): void {}, 0);
+        $staleSubscribe = $this->lastPendingSubscribe($repository);
+
+        $pendingOperations = new \ReflectionProperty(Mqtt3Client::class, 'pendingSubscribeOperations');
+        $this->assertNotSame([], $pendingOperations->getValue($client));
+
+        $client->prepareConnack(false);
+        $client->connect(useCleanSession: true);
+
+        $this->assertSame([], $pendingOperations->getValue($client));
+        $this->assertSame(0, $repository->countPendingOutgoing());
+        $this->assertSame(0, $repository->countSubscriptions());
+
+        // A late SUBACK for the discarded request must not restore durable or runtime subscription state.
+        $transport->written = [];
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($staleSubscribe->messageId)
+            ->setAcknowledgedQualityOfServices([0]));
+
+        $this->assertSame(0, $repository->countSubscriptions());
+
+        // Later subscriptions must send a fresh SUBSCRIBE rather than reuse discarded runtime bookkeeping.
+        $client->subscribe('events/fresh', static function (): void {}, 0);
+
+        $this->assertCount(1, $transport->written);
+        $this->assertSame(0x82, ord($transport->written[0][0]));
+    }
+
     public function testCleanSessionConnectionLossDiscardsStateAndRegistry(): void
     {
         $repository = new MemoryRepository();
@@ -364,7 +405,7 @@ class Mqtt3OrderingAndSessionTest extends TestCase
             ->setAcknowledgedQualityOfServices([0]));
         $transport->written = [];
 
-        foreach ([false, true] as $index => $duplicate) {
+        foreach ([false, false, true] as $index => $duplicate) {
             $transport->reads = [
                 $this->publishPacket('events/reuse', 'message-' . $index, QualityOfService::EXACTLY_ONCE, 43, $duplicate)
                 . "\x62\x02\x00\x2b",
@@ -372,9 +413,9 @@ class Mqtt3OrderingAndSessionTest extends TestCase
             $client->loopOnce(0.0);
         }
 
-        $this->assertSame(['message-0', 'message-1'], $delivered);
+        $this->assertSame(['message-0', 'message-1', 'message-2'], $delivered);
         $this->assertSame(
-            ['5002002b', '7002002b', '5002002b', '7002002b'],
+            ['5002002b', '7002002b', '5002002b', '7002002b', '5002002b', '7002002b'],
             array_map('bin2hex', $transport->written)
         );
     }
