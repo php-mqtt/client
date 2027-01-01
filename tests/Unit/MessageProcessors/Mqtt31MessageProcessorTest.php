@@ -9,7 +9,6 @@ use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\InvalidMessageException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Logger;
-use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Persistence\SubscriptionRecord;
 use PhpMqtt\Client\MessageProcessors\Mqtt31MessageProcessor;
 use PHPUnit\Framework\TestCase;
@@ -237,8 +236,8 @@ class Mqtt31MessageProcessorTest extends TestCase
         $longMessage = random_bytes(424242);
 
         return [
-            // Simple QoS 0 publish
-            ['test/foo', 'hello world', 0, false, 42, false, hex2bin('30'.'17'.'0008') . 'test/foo' . hex2bin('002a') . 'hello world'],
+            // Simple QoS 0 publish (a supplied packet identifier must be omitted)
+            ['test/foo', 'hello world', 0, false, 42, false, hex2bin('30'.'15'.'0008') . 'test/foo' . 'hello world'],
 
             // Retained duplicate QoS 2 publish with long data and high message id
             ['test/foo', $longMessage, 2, true, 4242, true, hex2bin('3d'.'bef219'.'0008') . 'test/foo' . hex2bin('1092') . $longMessage],
@@ -383,7 +382,6 @@ class Mqtt31MessageProcessorTest extends TestCase
             'broker unavailable' => [0x03, ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE],
             'invalid credentials' => [0x04, ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_INVALID_CREDENTIALS],
             'unauthorized' => [0x05, ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_UNAUTHORIZED],
-            'unknown return code' => [0x06, ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED],
         ];
     }
 
@@ -479,24 +477,25 @@ class Mqtt31MessageProcessorTest extends TestCase
         $this->messageProcessor->parseAndValidateMessage(chr($command) . chr(0x00));
     }
 
-    public function test_parseAndValidateMessage_skipsUnsupportedCommand(): void
+    public function test_parseAndValidateMessage_rejectsUnsupportedCommand(): void
     {
-        $this->assertNull($this->messageProcessor->parseAndValidateMessage(chr(0xe0) . chr(0x00)));
+        $this->expectException(ProtocolViolationException::class);
+
+        $this->messageProcessor->parseAndValidateMessage(chr(0xe0) . chr(0x00));
     }
 
-    public function test_parseAndValidateMessage_parsesPingRequest(): void
+    public function test_parseAndValidateMessage_rejectsPingRequestFromBroker(): void
     {
-        $message = $this->messageProcessor->parseAndValidateMessage(chr(0xc0) . chr(0x00));
+        $this->expectException(ProtocolViolationException::class);
 
-        $this->assertNotNull($message);
-        $this->assertSame(MessageType::PING_REQUEST, $message->getType());
+        $this->messageProcessor->parseAndValidateMessage(chr(0xc0) . chr(0x00));
     }
 
-    public function test_parseAndValidateMessage_ignoresPublishWithQosAndMissingMessageId(): void
+    public function test_parseAndValidateMessage_rejectsPublishWithQosAndMissingMessageId(): void
     {
-        $this->assertNull(
-            $this->messageProcessor->parseAndValidateMessage(chr(0x32) . chr(3) . chr(0x00) . chr(0x01) . 'a')
-        );
+        $this->expectException(ProtocolViolationException::class);
+
+        $this->messageProcessor->parseAndValidateMessage(chr(0x32) . chr(3) . chr(0x00) . chr(0x01) . 'a');
     }
 
     public function testSessionPresentIsUnavailable(): void

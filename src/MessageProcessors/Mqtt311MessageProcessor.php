@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhpMqtt\Client\MessageProcessors;
 
 use PhpMqtt\Client\Exceptions\InvalidMessageException;
+use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Message;
 use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Mqtt3ProtocolVersion;
@@ -43,6 +44,28 @@ class Mqtt311MessageProcessor extends Mqtt31MessageProcessor
     /**
      * {@inheritDoc}
      */
+    protected function enforcesReservedFixedHeaderFlags(): bool
+    {
+        return true;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    protected function validateConnectAcknowledgementFlags(int $acknowledgeFlags, int $errorCode): void
+    {
+        if (($acknowledgeFlags & 0xFE) !== 0) {
+            throw new ProtocolViolationException('The CONNACK reserved acknowledge flags must be zero.');
+        }
+
+        if ($errorCode !== 0x00 && ($acknowledgeFlags & 0x01) !== 0) {
+            throw new ProtocolViolationException('A failed CONNACK must not set the session present flag.');
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     */
     protected function getEncodedProtocolNameAndVersion(): string
     {
         return $this->buildLengthPrefixedString('MQTT') . chr(0x04); // protocol version (4)
@@ -66,7 +89,7 @@ class Mqtt311MessageProcessor extends Mqtt31MessageProcessor
             throw new InvalidMessageException('Received invalid subscribe acknowledgement from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
+        $messageId = $this->decodePacketIdentifier($this->pop(buffer: $data, limit: 2), 'SUBACK');
 
         // Parse and validate the QoS acknowledgements.
         $acknowledgements = array_map(callback: 'ord', array: str_split($data));

@@ -1039,10 +1039,6 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
             case MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT:
                 $this->handleUnsubscribeAcknowledgementMessage($message);
                 break;
-            case MessageType::PING_REQUEST:
-                // Respond with PINGRESP.
-                $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPingResponseMessage());
-                break;
             case MessageType::PING_RESPONSE:
                 // Set the ping response expectation to null, so we know the broker responded.
                 $this->logger->debug('Received ping response from the broker.');

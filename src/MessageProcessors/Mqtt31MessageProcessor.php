@@ -48,32 +48,12 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             return false;
         }
 
-        // Read the second byte of the message to get the remaining length.
-        // If the continuation bit (8) is set on the length byte, another byte will be read as length.
+        // Read the remaining length starting at the second byte of the message.
         $byteIndex       = 1;
         $remainingLength = 0;
-        $multiplier      = 1;
-        do {
-            // If the buffer has no more data, but we need to read more for the length header,
-            // we cannot give useful information about the remaining length and exit early.
-            if ($byteIndex + 1 > $bufferLength) {
-                return false;
-            }
-
-            // There can me a maximum of four bytes for the package length, which means we cann opt-out
-            // when reaching the 6th byte in the buffer. This is only a safety measure in case the broker
-            // is sending invalid messages. Normally, the loop exits on its own.
-            if ($byteIndex >= 6) {
-                break;
-            }
-
-            // Otherwise, we can take seven bits to calculate the length and the remaining eighth bit
-            // as continuation bit.
-            $digit            = ord($buffer[$byteIndex]);
-            $remainingLength += ($digit & 127) * $multiplier;
-            $multiplier      *= 128;
-            $byteIndex++;
-        } while (($digit & 128) !== 0);
+        if (!$this->decodeRemainingLength($buffer, $bufferLength, $byteIndex, $remainingLength)) {
+            return false;
+        }
 
         // At this point, we can now tell whether the remaining length amount of bytes are available
         // or not. If not, we return the amount of bytes required for the message to be complete.
@@ -208,7 +188,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     public function handleConnectAcknowledgement(string $message): void
     {
-        if (strlen($message) !== 4 || ($messageType = ord($message[0]) >> 4) !== 2) {
+        if (strlen($message) < 1 || ($messageType = ord($message[0]) >> 4) !== 2) {
             $this->logger->error(
                 message: 'Expected connect acknowledgement; received a different response.',
                 context: ['messageType' => $messageType ?? null]
@@ -220,7 +200,26 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             );
         }
 
-        $errorCode  = ord($message[3]);
+        if ($this->enforcesReservedFixedHeaderFlags() && $message[0] !== "\x20") {
+            throw new ProtocolViolationException('The CONNACK fixed header flags must be zero.');
+        }
+
+        if (strlen($message) !== 4 || $message[1] !== "\x02") {
+            throw new InvalidMessageException('Received malformed connect acknowledgement from the broker.');
+        }
+
+        $acknowledgeFlags = ord($message[2]);
+        $errorCode        = ord($message[3]);
+
+        $this->validateConnectAcknowledgementFlags($acknowledgeFlags, $errorCode);
+
+        if ($errorCode > 0x05) {
+            throw new InvalidMessageException(sprintf(
+                'Received connect acknowledgement with reserved return code [0x%02X].',
+                $errorCode
+            ));
+        }
+
         $logContext = ['errorCode' => sprintf('0x%02X', $errorCode)];
 
         switch ($errorCode) {
@@ -372,9 +371,9 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         // Encode the topic as length prefixed string.
         $buffer = $this->buildLengthPrefixedString($topic);
 
-        // Encode the message id, if given. It always consists of two bytes.
-        if ($messageId !== null)
-        {
+        // Encode the message id for QoS levels above zero only. It always consists of two bytes.
+        // A QoS 0 PUBLISH packet must not contain a Packet Identifier (MQTT-2.3.1-5).
+        if ($qualityOfService > QualityOfService::AT_MOST_ONCE && $messageId !== null) {
             $buffer .= $this->encodeMessageId($messageId);
         }
 
@@ -481,20 +480,17 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             case 0x0b:
                 return $this->parseAndValidateUnsubscribeAcknowledgementMessage($data);
 
-            case 0x0c:
-                return $this->parseAndValidatePingRequestMessage();
-
             case 0x0d:
-                return $this->parseAndValidatePingAcknowledgementMessage();
+                return $this->parseAndValidatePingAcknowledgementMessage($data);
 
             default:
-                $this->logger->debug(message: 'Received message with unsupported command [{command}]. Skipping.', context: ['command' => $command]);
-                break;
-        }
+                $this->logger->error(message: 'Received message with unsupported command [{command}].', context: ['command' => $command]);
 
-        // If we arrive here, we must have parsed a message with an unsupported type, and it cannot be
-        // very relevant for us. So we return an empty result without information to skip processing.
-        return null;
+                throw new ProtocolViolationException(sprintf(
+                    'Received unexpected control packet of type [%d] from the broker.',
+                    $command
+                ));
+        }
     }
 
     /**
@@ -523,29 +519,19 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         // Read the first byte of a message (command and flags).
         $byte             = $message[0];
-        $command          = (int) (ord($byte) / 16);
+        $command          = ord($byte) >> 4;
         $qualityOfService = (ord($byte) & 0x06) >> 1;
         $retained         = (bool) (ord($byte) & 0x01);
 
-        // Read the second byte of a message (remaining length).
-        // If the continuation bit (8) is set on the length byte, another byte will be read as length.
+        // Validate the fixed-header flags before interpreting the packet body.
+        $this->assertValidFixedHeaderFlags($command, ord($byte));
+
+        // Read the remaining length starting at the second byte of the message.
         $byteIndex       = 1;
         $remainingLength = 0;
-        $multiplier      = 1;
-        do {
-            // If the buffer has no more data, but we need to read more for the length header,
-            // we cannot give useful information about the remaining length and exit early.
-            if ($byteIndex + 1 > strlen($message)) {
-                return false;
-            }
-
-            // Otherwise, we can take seven bits to calculate the length and the remaining eighth bit
-            // as continuation bit.
-            $digit            = ord($message[$byteIndex]);
-            $remainingLength += ($digit & 127) * $multiplier;
-            $multiplier      *= 128;
-            $byteIndex++;
-        } while (($digit & 128) !== 0);
+        if (!$this->decodeRemainingLength($message, strlen($message), $byteIndex, $remainingLength)) {
+            return false;
+        }
 
         // At this point, we can now tell whether the remaining length amount of bytes are available
         // or not. If not, the message is incomplete.
@@ -558,6 +544,143 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
         $data = substr($message, $byteIndex, $remainingLength);
 
         return true;
+    }
+
+    /**
+     * Decodes the variable-length Remaining Length field starting at byte one.
+     *
+     * Returns false when the available data does not yet contain the complete field.
+     *
+     * @throws InvalidMessageException If the Remaining Length field is malformed.
+     */
+    private function decodeRemainingLength(
+        string $message,
+        int $length,
+        int &$byteIndex,
+        int &$remainingLength
+    ): bool
+    {
+        $byteIndex       = 1;
+        $remainingLength = 0;
+        $multiplier      = 1;
+        $bytesRead       = 0;
+        $lastByte        = 0;
+
+        while (true) {
+            if ($byteIndex >= $length) {
+                return false;
+            }
+
+            $lastByte         = ord($message[$byteIndex]);
+            $remainingLength += ($lastByte & 0x7F) * $multiplier;
+            $byteIndex++;
+            $bytesRead++;
+
+            if (($lastByte & 0x80) === 0) {
+                break;
+            }
+
+            if ($bytesRead >= 4) {
+                throw new InvalidMessageException('The remaining length exceeds the maximum length of four bytes.');
+            }
+
+            $multiplier *= 128;
+        }
+
+        if ($bytesRead > 1 && $lastByte === 0) {
+            throw new InvalidMessageException('The remaining length is not encoded using the minimum number of bytes.');
+        }
+
+        return true;
+    }
+
+    /**
+     * Validates the fixed-header flag nibble for the given control packet type.
+     *
+     * @throws ProtocolViolationException If the flags are invalid for the packet type.
+     */
+    private function assertValidFixedHeaderFlags(int $command, int $firstByte): void
+    {
+        $flags = $firstByte & 0x0F;
+
+        if ($command === 3) {
+            $qualityOfService = ($flags >> 1) & 0x03;
+
+            if ($qualityOfService === 3) {
+                throw new ProtocolViolationException('The PUBLISH fixed header contains an invalid QoS of 3.');
+            }
+
+            if ($qualityOfService === QualityOfService::AT_MOST_ONCE && ($flags & 0x08) !== 0) {
+                throw new ProtocolViolationException('The DUP flag must be zero for QoS 0 PUBLISH packets.');
+            }
+
+            return;
+        }
+
+        if ($command === 6) {
+            // MQTT 3.1 carries QoS 1 in bits 2-1 of PUBREL; DUP and RETAIN are unused or
+            // retransmission hints there, while MQTT 3.1.1 reserves the full flag nibble.
+            if (($flags & 0x06) !== 0x02) {
+                throw new ProtocolViolationException('The PUBREL fixed header must use QoS level 1.');
+            }
+
+            if ($this->enforcesReservedFixedHeaderFlags() && $flags !== 0x02) {
+                throw new ProtocolViolationException('The PUBREL fixed header flags must be 0x2.');
+            }
+
+            return;
+        }
+
+        if (!$this->enforcesReservedFixedHeaderFlags()) {
+            return;
+        }
+
+        $expected = in_array($command, [8, 10], true) ? 0x02 : 0x00;
+
+        if ($flags !== $expected) {
+            throw new ProtocolViolationException(sprintf(
+                'The fixed header flags [0x%X] are invalid for control packet type [%d].',
+                $flags,
+                $command
+            ));
+        }
+    }
+
+    /**
+     * Determines whether the protocol version requires reserved fixed-header flag bits to be zero.
+     */
+    protected function enforcesReservedFixedHeaderFlags(): bool
+    {
+        return false;
+    }
+
+    /**
+     * Validates CONNACK acknowledge flags and session-present semantics for the protocol version.
+     *
+     * MQTT 3.1 accepts reserved CONNACK acknowledge flags; MQTT 3.1.1 overrides this hook
+     * to enforce the reserved bit and session-present rules.
+     */
+    protected function validateConnectAcknowledgementFlags(int $acknowledgeFlags, int $errorCode): void // NOSONAR - intentional no-op hook.
+    {
+    }
+
+    /**
+     * Decodes a packet identifier and rejects the reserved zero value.
+     *
+     * @throws ProtocolViolationException If the packet identifier is zero.
+     */
+    protected function decodePacketIdentifier(string $encodedMessageId, string $packetName): int
+    {
+        $messageId = $this->decodeMessageId($encodedMessageId);
+
+        if ($messageId === 0) {
+            throw new ProtocolViolationException(sprintf(
+                'The %s packet identifier must not be zero.',
+                $packetName
+            ));
+        }
+
+        return $messageId;
     }
 
     /**
@@ -591,21 +714,12 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         if ($qualityOfServiceLevel > QualityOfService::AT_MOST_ONCE) {
             if (strlen($content) < 2) {
-                $this->logger->error(
-                    message: 'Received a message with QoS level [{qos}] without message identifier. Waiting for retransmission.',
-                    context: [
-                        'qos' => $qualityOfServiceLevel,
-                    ]
-                );
-
-                // This message seems to be incomplete or damaged. We ignore it and wait for a retransmission,
-                // which will occur at some point due to QoS level > 0.
-                return null;
+                throw new ProtocolViolationException('The PUBLISH packet with QoS greater than 0 is missing a packet identifier.');
             }
 
             // Publish messages with a quality of service level > 0 require acknowledgement and therefore
             // also a message identifier.
-            $messageId = $this->decodeMessageId($this->pop(buffer: $content, limit: 2));
+            $messageId = $this->decodePacketIdentifier($this->pop(buffer: $content, limit: 2), 'PUBLISH');
             $message->setMessageId($messageId);
         }
 
@@ -629,7 +743,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid publish acknowledgement from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
+        $messageId = $this->decodePacketIdentifier($this->pop(buffer: $data, limit: 2), 'PUBACK');
 
         return (new Message(MessageType::PUBLISH_ACKNOWLEDGEMENT))
             ->setMessageId($messageId);
@@ -650,7 +764,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid publish receipt from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
+        $messageId = $this->decodePacketIdentifier($this->pop(buffer: $data, limit: 2), 'PUBREC');
 
         return (new Message(MessageType::PUBLISH_RECEIPT))
             ->setMessageId($messageId);
@@ -671,7 +785,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid publish release from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
+        $messageId = $this->decodePacketIdentifier($this->pop(buffer: $data, limit: 2), 'PUBREL');
 
         return (new Message(MessageType::PUBLISH_RELEASE))
             ->setMessageId($messageId);
@@ -692,7 +806,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid complete release from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
+        $messageId = $this->decodePacketIdentifier($this->pop(buffer: $data, limit: 2), 'PUBCOMP');
 
         return (new Message(MessageType::PUBLISH_COMPLETE))
             ->setMessageId($messageId);
@@ -715,7 +829,7 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid subscribe acknowledgement from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
+        $messageId = $this->decodePacketIdentifier($this->pop(buffer: $data, limit: 2), 'SUBACK');
 
         // Parse and validate the QoS acknowledgements.
         $acknowledgements = array_map(callback: 'ord', array: str_split($data));
@@ -745,25 +859,21 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
             throw new InvalidMessageException('Received invalid unsubscribe acknowledgement from the broker.');
         }
 
-        $messageId = $this->decodeMessageId($this->pop(buffer: $data, limit: 2));
+        $messageId = $this->decodePacketIdentifier($this->pop(buffer: $data, limit: 2), 'UNSUBACK');
 
         return (new Message(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT))
             ->setMessageId($messageId);
     }
 
     /**
-     * Parses a received ping request.
-     */
-    protected function parseAndValidatePingRequestMessage(): Message
-    {
-        return new Message(MessageType::PING_REQUEST);
-    }
-
-    /**
      * Parses a received ping acknowledgement.
      */
-    protected function parseAndValidatePingAcknowledgementMessage(): Message
+    protected function parseAndValidatePingAcknowledgementMessage(string $data): Message
     {
+        if ($data !== '') {
+            throw new ProtocolViolationException('The PINGRESP packet must not contain a payload.');
+        }
+
         return new Message(MessageType::PING_RESPONSE);
     }
 }
