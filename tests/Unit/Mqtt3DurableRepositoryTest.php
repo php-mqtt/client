@@ -335,6 +335,53 @@ class Mqtt3DurableRepositoryTest extends TestCase
         $this->assertSame([['new', 'value']], $delivered);
     }
 
+    public function testOlderUnsubAckKeepsNewerSubscriptionAndCallback(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(true));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect();
+
+        $delivered = [];
+        $oldCb     = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = ['old', $message];
+        };
+        $newCb     = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = ['new', $message];
+        };
+
+        $client->subscribe('events/#', $oldCb, 1);
+        $client->unsubscribe('events/#');
+        $client->subscribe('events/#', $newCb, 1);
+
+        $pendingSubscribe = null;
+        $pendingUnsubscribe = null;
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof \PhpMqtt\Client\Persistence\PendingSubscribe) {
+                $pendingSubscribe = $pending;
+            } elseif ($pending instanceof \PhpMqtt\Client\Persistence\PendingUnsubscribe) {
+                $pendingUnsubscribe = $pending;
+            }
+        }
+        $this->assertNotNull($pendingSubscribe);
+        $this->assertNotNull($pendingUnsubscribe);
+
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($pendingSubscribe->messageId)
+            ->setAcknowledgedQualityOfServices([1]));
+        $client->receive((new Message(MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($pendingUnsubscribe->messageId));
+
+        $this->assertCount(1, $repository->getSubscriptions());
+
+        $client->receive((new Message(MessageType::PUBLISH, 0))->setTopic('events/a')->setContent('value'));
+        $this->assertSame([['new', 'value']], $delivered);
+    }
+
     public function testSessionPresentZeroClearsPendingIncomingReplaysOutgoingAndResubscribes(): void
     {
         $repository = new MemoryRepository();

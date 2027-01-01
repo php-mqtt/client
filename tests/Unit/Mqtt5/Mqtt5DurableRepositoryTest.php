@@ -218,8 +218,8 @@ class Mqtt5DurableRepositoryTest extends TestCase
         };
         $this->bindSubscriptionCallback($client, 'changed/#', $oldCallback);
 
-        $delivered = [];
-        $selected  = [];
+        $delivered    = [];
+        $selected     = [];
         $makeCallback = static function (string $name) use (&$delivered, &$selected): \Closure {
             return static function (string $topic, string $message) use (&$delivered, &$selected, $name): void {
                 $selected[]  = $name;
@@ -522,11 +522,11 @@ class Mqtt5DurableRepositoryTest extends TestCase
 
     public function testAbruptProcessRestartDoesNotForceCleanStartBeforeRecordedDisconnectExpiry(): void
     {
-        $peer                 = new ScriptedPeer();
-        $peer->autoAckPublish = false;
+        $peer                        = new ScriptedPeer();
+        $peer->autoAckPublish        = false;
         $peer->connackSessionPresent = false;
-        $clock                = new FakeClock(1_700_000_000.0);
-        $repository           = new MemoryRepository();
+        $clock                       = new FakeClock(1_700_000_000.0);
+        $repository                  = new MemoryRepository();
 
         $client1 = $this->createClient($peer, $repository, $clock);
         $client1->connect($this->settings());
@@ -580,8 +580,7 @@ class Mqtt5DurableRepositoryTest extends TestCase
             static fn ($packet): int => $packet->decoded['packetId'],
             $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL)
         );
-        $this->assertSame([$publish1->messageId, $publish2->messageId], $pubRelIds)
-        ;
+        $this->assertSame([$publish1->messageId, $publish2->messageId], $pubRelIds);
         $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
         $this->assertSame($queued->messageId, $publishes[0]->decoded['packetId']);
     }
@@ -626,5 +625,38 @@ class Mqtt5DurableRepositoryTest extends TestCase
         ));
         $this->assertCount(1, $pending2);
         $this->assertSame('events/#', $pending2[0]->subscriptions[0]->topicFilter);
+    }
+
+    public function testLateOlderSubAckAfterRestartDoesNotClearNewerCallback(): void
+    {
+        $peer                        = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+        $peer->autoAckSubscribe      = false;
+
+        $repository = new MemoryRepository();
+        $older      = $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $newer      = $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 2)]);
+        $repository->completeSubscribe($newer->messageId, [new SubscriptionRecord('events/#', 2)]);
+
+        $client = $this->createClient($peer, $repository);
+        $client->connect($this->settings());
+
+        $delivered = [];
+        $client->subscribe('events/#', static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = [$topic, $message];
+        }, 2);
+
+        // The older pending request was replayed after restart; its late SUBACK must not
+        // replace the active QoS 2 subscription or clear the callback bound by subscribe().
+        $peer->sendSubAck($older->messageId, [1]);
+        $client->loopOnce(0.0);
+
+        $active = $this->subscriptionsMatching($repository, 'events/a');
+        $this->assertCount(1, $active);
+        $this->assertSame(2, $active[0]->qualityOfService);
+
+        $peer->sendPublish('events/a', 'value', qos: 0);
+        $client->loopOnce(0.0);
+        $this->assertSame([['events/a', 'value']], $delivered);
     }
 }

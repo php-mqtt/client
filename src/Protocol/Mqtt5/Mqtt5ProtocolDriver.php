@@ -3086,6 +3086,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             unset($this->pendingSubscriptionBindings[$record->topicFilter]);
 
+            $sourceSequence = $repository->getSubscriptionSourceSequence($record->topicFilter);
+
+            // The repository rejected a stale upsert; do not let the same late SUBACK
+            // replace the current callback or verified state either.
+            if ($sourceSequence !== null && $sourceSequence > $durable->sequence) {
+                continue;
+            }
+
             if (!$reasonCode->isError()) {
                 if (!$binding['bindNow']) {
                     $registry->bind($record->topicFilter, $binding['callback']);
@@ -3156,14 +3164,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         Repository $repository,
         string $topicFilter,
         int $unsubscribeSequence,
-        ?int $excludeMessageId = null,
     ): bool
     {
         foreach ($repository->getPendingOutgoingMessages() as $pending) {
-            if (!$pending instanceof PendingSubscribe
-                || $pending->messageId === $excludeMessageId
-                || $pending->sequence <= $unsubscribeSequence
-            ) {
+            if (!$pending instanceof PendingSubscribe || $pending->sequence <= $unsubscribeSequence) {
                 continue;
             }
 
@@ -3216,7 +3220,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             if ($pendingSequence !== null) {
                 $activeSourceSequence = $repository->getSubscriptionSourceSequence($topicFilter);
                 $replacedDurably      = ($activeSourceSequence !== null && $activeSourceSequence > $pendingSequence)
-                    || $this->hasNewerPendingSubscribeForFilter($repository, $topicFilter, $pendingSequence, $packet->packetId);
+                    || $this->hasNewerPendingSubscribeForFilter($repository, $topicFilter, $pendingSequence);
             }
 
             if ($reasonCode->isError() || isset($pending['replaced'][$topicFilter]) || $replacedDurably) {
@@ -3231,7 +3235,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         unset($this->pendingUnsubscribes[$packet->packetId]);
 
         foreach ($filters as $topicFilter) {
-            unset($this->verifiedSubscriptionFilters[$topicFilter]);
+            if (!in_array($topicFilter, $keepFilters, true)) {
+                unset($this->verifiedSubscriptionFilters[$topicFilter]);
+            }
         }
 
         if (!$pending['handle']->isSettled()) {
