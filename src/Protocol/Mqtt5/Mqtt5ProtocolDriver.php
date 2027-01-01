@@ -117,14 +117,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /** @var array<string, true> */
     private array $verifiedSubscriptionFilters = [];
 
-    /**
-     * Active records retained only for early delivery while a newer SUBSCRIBE is pending after
-     * a successful UNSUBACK; they are not broker-verified and are removed if that SUBSCRIBE fails.
-     *
-     * @var array<string, true>
-     */
-    private array $provisionalSubscriptions = [];
-
     /** @var array<int, array{handle: AcknowledgementHandle, filters: string[], replaced?: array<string, true>}> */
     private array $pendingUnsubscribes = [];
 
@@ -318,7 +310,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $this->pendingSubscriptionBindings = [];
             $this->pendingUnsubscribes         = [];
             $this->verifiedSubscriptionFilters = [];
-            $this->provisionalSubscriptions    = [];
         }
 
         foreach ($repository->getSubscriptions() as $subscription) {
@@ -406,7 +397,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($connAck->sessionPresent) {
             foreach ($repository->getSubscriptions() as $subscription) {
-                $this->verifiedSubscriptionFilters[$subscription->topicFilter] = true;
+                if (!$repository->isSubscriptionProvisional($subscription->topicFilter)) {
+                    $this->verifiedSubscriptionFilters[$subscription->topicFilter] = true;
+                }
             }
 
             $this->replayPendingOutgoingMessages($session, $runtime, $repository);
@@ -473,7 +466,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         if ($interval === 0 && $repository !== null) {
             $repository->discardSessionState(true);
             $this->verifiedSubscriptionFilters = [];
-            $this->provisionalSubscriptions    = [];
         }
     }
 
@@ -1690,7 +1682,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $this->pendingSubscriptionBindings = [];
         $this->pendingUnsubscribes         = [];
         $this->verifiedSubscriptionFilters = [];
-        $this->provisionalSubscriptions    = [];
 
         $this->knownSubscriptionIdentifiers = [];
 
@@ -3106,8 +3097,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             if (!$reasonCode->isError()) {
-                unset($this->provisionalSubscriptions[$record->topicFilter]);
-
                 if (!$binding['bindNow']) {
                     $registry->bind($record->topicFilter, $binding['callback']);
                 }
@@ -3117,11 +3106,12 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 continue;
             }
 
-            if (isset($this->provisionalSubscriptions[$record->topicFilter])) {
+            if ($repository->isSubscriptionProvisional($record->topicFilter)) {
                 // The old subscription was already removed by a successful UNSUBACK; rejecting
                 // the replacement means the broker has no subscription for this filter at all.
-                unset($this->provisionalSubscriptions[$record->topicFilter], $this->verifiedSubscriptionFilters[$record->topicFilter]);
+                $repository->setSubscriptionProvisional($record->topicFilter, false);
                 $repository->removeSubscription($record->topicFilter);
+                unset($this->verifiedSubscriptionFilters[$record->topicFilter]);
                 $registry->remove($record->topicFilter);
 
                 continue;
@@ -3269,13 +3259,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         foreach ($filters as $topicFilter) {
             if (in_array($topicFilter, $provisionalFilters, true)) {
                 unset($this->verifiedSubscriptionFilters[$topicFilter]);
-                $this->provisionalSubscriptions[$topicFilter] = true;
+                $repository->setSubscriptionProvisional($topicFilter, true);
 
                 continue;
             }
 
             if (!in_array($topicFilter, $keepFilters, true)) {
-                unset($this->verifiedSubscriptionFilters[$topicFilter], $this->provisionalSubscriptions[$topicFilter]);
+                unset($this->verifiedSubscriptionFilters[$topicFilter]);
+                $repository->setSubscriptionProvisional($topicFilter, false);
             }
         }
 

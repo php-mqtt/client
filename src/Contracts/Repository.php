@@ -236,4 +236,18 @@ interface Repository
      * a pending request (or no active subscription exists).
      */
     public function getSubscriptionSourceSequence(string $topicFilter): ?int;
+
+    /**
+     * Marks an active subscription as provisional.
+     *
+     * A provisional subscription is retained only for early delivery after a successful UNSUBACK
+     * while a newer SUBSCRIBE for the same filter is still pending. It is not treated as
+     * broker-verified after reconnect and is removed if that newer SUBSCRIBE is rejected.
+     */
+    public function setSubscriptionProvisional(string $topicFilter, bool $provisional): void;
+
+    /**
+     * Determines whether the active subscription for the exact topic filter is provisional.
+     */
+    public function isSubscriptionProvisional(string $topicFilter): bool;
 }

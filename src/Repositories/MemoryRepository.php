@@ -53,6 +53,9 @@ class MemoryRepository implements Repository
     /** @var array<string, int> Sequence of the pending SUBSCRIBE request that established the active record. */
     private array $subscriptionSourceSequences = [];
 
+    /** @var array<string, true> */
+    private array $provisionalSubscriptions = [];
+
     /**
      * {@inheritDoc}
      */
@@ -127,6 +130,7 @@ class MemoryRepository implements Repository
         $this->subscriptions               = [];
         $this->subscriptionSequences       = [];
         $this->subscriptionSourceSequences = [];
+        $this->provisionalSubscriptions    = [];
     }
 
     /**
@@ -142,18 +146,26 @@ class MemoryRepository implements Repository
             $this->subscriptions               = [];
             $this->subscriptionSequences       = [];
             $this->subscriptionSourceSequences = [];
+            $this->provisionalSubscriptions    = [];
             $this->nextSequence                = 0;
 
             return;
         }
 
         foreach ($removeTopicFilters as $topicFilter) {
-            unset($this->subscriptions[$topicFilter], $this->subscriptionSequences[$topicFilter], $this->subscriptionSourceSequences[$topicFilter]);
+            unset(
+                $this->subscriptions[$topicFilter],
+                $this->subscriptionSequences[$topicFilter],
+                $this->subscriptionSourceSequences[$topicFilter],
+                $this->provisionalSubscriptions[$topicFilter]
+            );
         }
 
         // Pending outgoing requests were discarded, so retained active subscriptions have no
-        // in-flight origin any more; future subscribe requests must be able to update them.
+        // in-flight origin or provisional replacement state any more; future subscribe requests
+        // must be able to update them.
         $this->subscriptionSourceSequences = [];
+        $this->provisionalSubscriptions    = [];
 
         $sequence = 0;
 
@@ -500,7 +512,8 @@ class MemoryRepository implements Repository
         unset(
             $this->subscriptions[$subscription->topicFilter],
             $this->subscriptionSequences[$subscription->topicFilter],
-            $this->subscriptionSourceSequences[$subscription->topicFilter]
+            $this->subscriptionSourceSequences[$subscription->topicFilter],
+            $this->provisionalSubscriptions[$subscription->topicFilter]
         );
 
         $this->subscriptions[$subscription->topicFilter]         = $subscription;
@@ -516,7 +529,12 @@ class MemoryRepository implements Repository
             return false;
         }
 
-        unset($this->subscriptions[$topicFilter], $this->subscriptionSequences[$topicFilter], $this->subscriptionSourceSequences[$topicFilter]);
+        unset(
+            $this->subscriptions[$topicFilter],
+            $this->subscriptionSequences[$topicFilter],
+            $this->subscriptionSourceSequences[$topicFilter],
+            $this->provisionalSubscriptions[$topicFilter]
+        );
 
         return true;
     }
@@ -527,6 +545,32 @@ class MemoryRepository implements Repository
     public function getSubscriptionSourceSequence(string $topicFilter): ?int
     {
         return $this->subscriptionSourceSequences[$topicFilter] ?? null;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function setSubscriptionProvisional(string $topicFilter, bool $provisional): void
+    {
+        if (!isset($this->subscriptions[$topicFilter])) {
+            return;
+        }
+
+        if ($provisional) {
+            $this->provisionalSubscriptions[$topicFilter] = true;
+
+            return;
+        }
+
+        unset($this->provisionalSubscriptions[$topicFilter]);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function isSubscriptionProvisional(string $topicFilter): bool
+    {
+        return isset($this->provisionalSubscriptions[$topicFilter]);
     }
 
     /**

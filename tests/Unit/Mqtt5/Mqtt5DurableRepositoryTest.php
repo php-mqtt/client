@@ -671,6 +671,57 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $this->assertSame($before + 1, count($peer->receivedPacketsOfType(Mqtt5Wire::SUBSCRIBE)));
     }
 
+    public function testProvisionalSubscriptionAfterRestartIsRemovedWhenReplacementSubAckIsRejected(): void
+    {
+        $peer                        = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+        $peer->autoAckSubscribe      = false;
+
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+
+        $client1 = $this->createClient($peer, $repository);
+        $client1->connect($this->settings());
+
+        $callback = static function (): void {
+        };
+
+        $client1->subscribe('events/#', $callback, 1);
+        $client1->unsubscribe('events/#');
+        $client1->subscribe('events/#', $callback, 1);
+
+        $pendingSubscribe   = null;
+        $pendingUnsubscribe = null;
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof PendingSubscribe) {
+                $pendingSubscribe = $pending;
+            } elseif ($pending instanceof PendingUnsubscribe) {
+                $pendingUnsubscribe = $pending;
+            }
+        }
+        $this->assertNotNull($pendingSubscribe);
+        $this->assertNotNull($pendingUnsubscribe);
+
+        $peer->sendUnsubAck($pendingUnsubscribe->messageId, [ReasonCode::SUCCESS->value]);
+        $client1->loopOnce(0.0);
+
+        $this->assertTrue($repository->isSubscriptionProvisional('events/#'));
+
+        // Reconstruct the client over the same repository; Session Present 1 must not
+        // turn the provisional record into verified state.
+        $client2 = $this->createClient($peer, $repository);
+        $client2->connect($this->settings());
+
+        $peer->sendSubAck($pendingSubscribe->messageId, [ReasonCode::NOT_AUTHORIZED->value]);
+        $client2->loopOnce(0.0);
+
+        $this->assertSame(0, $repository->countSubscriptions());
+
+        $before = count($peer->receivedPacketsOfType(Mqtt5Wire::SUBSCRIBE));
+        $client2->subscribe('events/#', $callback, 1);
+        $this->assertSame($before + 1, count($peer->receivedPacketsOfType(Mqtt5Wire::SUBSCRIBE)));
+    }
+
     public function testLateOlderSubAckAfterRestartDoesNotClearNewerCallback(): void
     {
         $peer                        = new ScriptedPeer();
