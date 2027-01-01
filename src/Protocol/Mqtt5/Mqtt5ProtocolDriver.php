@@ -39,6 +39,7 @@ use PhpMqtt\Client\PublishProperties;
 use PhpMqtt\Client\ReasonCode;
 use PhpMqtt\Client\ReceivedMessage;
 use PhpMqtt\Client\Runtime\ClientRuntime;
+use PhpMqtt\Client\Runtime\SubscriptionRegistry;
 use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;
 use PhpMqtt\Client\Subscription;
@@ -673,67 +674,31 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $pendingUnsubscribe = $this->findPendingUnsubscribeForFilter($filter);
             $verified           = isset($this->verifiedSubscriptionFilters[$filter]);
 
-            $needsWire = true;
-
-            if ($equivalentPending !== null && $pendingUnsubscribe === null) {
-                $needsWire = false;
-            } elseif ($matchesActive && $pendingUnsubscribe === null && $verified) {
-                $needsWire = false;
-            }
-
-            if (!$needsWire) {
-                $isChanged     = $activeRecord !== null && !$matchesActive;
-                $bindNow       = !$isChanged;
-                $priorExists   = $registry->has($filter);
-                $priorCallback = $registry->getCallback($filter);
-
-                if ($bindNow) {
-                    $registry->bind($filter, $subscriptionOptions->callback);
-                }
-
-                if (isset($this->pendingSubscriptionBindings[$filter])
-                    && $this->pendingSubscriptionBindings[$filter]['record']->matchesRequest($requestedRecord)
-                ) {
-                    $this->pendingSubscriptionBindings[$filter]['callback'] = $subscriptionOptions->callback;
-                    $this->pendingSubscriptionBindings[$filter]['bindNow']  = $bindNow;
-                }
+            if ($this->shouldBindWithoutWire($equivalentPending, $pendingUnsubscribe, $matchesActive, $verified)) {
+                $this->bindExistingSubscriptionWithoutWire(
+                    registry: $registry,
+                    filter: $filter,
+                    activeRecord: $activeRecord,
+                    matchesActive: $matchesActive,
+                    subscriptionOptions: $subscriptionOptions,
+                    requestedRecord: $requestedRecord,
+                );
 
                 continue;
             }
-
-            $priorExists   = $registry->has($filter);
-            $priorCallback = $registry->getCallback($filter);
-            $isNew         = $activeRecord === null;
-            $isChanged     = $activeRecord !== null && !$matchesActive;
-            $bindNow       = !$isChanged;
 
             if ($pendingUnsubscribe !== null) {
                 $this->pendingUnsubscribes[$pendingUnsubscribe]['replaced'][$filter] = true;
             }
 
-            $subscription = new Subscription(
-                topicFilter: $subscriptionOptions->topicFilter,
-                qualityOfService: $subscriptionOptions->qualityOfService,
-                callback: $subscriptionOptions->callback,
-                subscriptionIdentifier: $subscriptionOptions->subscriptionIdentifier,
-                userProperties: $subscriptionOptions->userProperties,
-                noLocal: $subscriptionOptions->noLocal,
-                retainAsPublished: $subscriptionOptions->retainAsPublished,
-                retainHandling: $subscriptionOptions->retainHandling
+            $wireSubscriptions[] = $this->buildWireSubscriptionEntry(
+                registry: $registry,
+                filter: $filter,
+                activeRecord: $activeRecord,
+                matchesActive: $matchesActive,
+                subscriptionOptions: $subscriptionOptions,
+                requestedRecord: $requestedRecord,
             );
-
-            $wireSubscriptions[] = [
-                'subscription' => $subscription,
-                'record' => $requestedRecord,
-                'staging' => [
-                    'callback' => $subscriptionOptions->callback,
-                    'priorExists' => $priorExists,
-                    'priorCallback' => $priorCallback,
-                    'bindNow' => $bindNow,
-                    'isNew' => $isNew,
-                    'isChanged' => $isChanged,
-                ],
-            ];
         }
 
         if ($wireSubscriptions === []) {
@@ -827,6 +792,87 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         return $handle;
+    }
+
+    /**
+     * Determines whether a subscription request can be reconciled without wire traffic.
+     */
+    private function shouldBindWithoutWire(
+        ?PendingSubscribe $equivalentPending,
+        ?int $pendingUnsubscribe,
+        bool $matchesActive,
+        bool $verified,
+    ): bool
+    {
+        return $pendingUnsubscribe === null && ($equivalentPending !== null || ($matchesActive && $verified));
+    }
+
+    /**
+     * Builds a wire SUBSCRIBE entry and its staged callback binding state.
+     *
+     * @return array{subscription: Subscription, record: SubscriptionRecord, staging: array<string, mixed>}
+     */
+    private function buildWireSubscriptionEntry(
+        SubscriptionRegistry $registry,
+        string $filter,
+        ?SubscriptionRecord $activeRecord,
+        bool $matchesActive,
+        SubscriptionOptions $subscriptionOptions,
+        SubscriptionRecord $requestedRecord,
+    ): array
+    {
+        $isNew     = $activeRecord === null;
+        $isChanged = $activeRecord !== null && !$matchesActive;
+        $bindNow   = !$isChanged;
+
+        return [
+            'subscription' => new Subscription(
+                topicFilter: $subscriptionOptions->topicFilter,
+                qualityOfService: $subscriptionOptions->qualityOfService,
+                callback: $subscriptionOptions->callback,
+                subscriptionIdentifier: $subscriptionOptions->subscriptionIdentifier,
+                userProperties: $subscriptionOptions->userProperties,
+                noLocal: $subscriptionOptions->noLocal,
+                retainAsPublished: $subscriptionOptions->retainAsPublished,
+                retainHandling: $subscriptionOptions->retainHandling
+            ),
+            'record' => $requestedRecord,
+            'staging' => [
+                'callback' => $subscriptionOptions->callback,
+                'priorExists' => $registry->has($filter),
+                'priorCallback' => $registry->getCallback($filter),
+                'bindNow' => $bindNow,
+                'isNew' => $isNew,
+                'isChanged' => $isChanged,
+            ],
+        ];
+    }
+
+    /**
+     * Binds or updates the callback for a subscription that needs no wire SUBSCRIBE packet.
+     */
+    private function bindExistingSubscriptionWithoutWire(
+        SubscriptionRegistry $registry,
+        string $filter,
+        ?SubscriptionRecord $activeRecord,
+        bool $matchesActive,
+        SubscriptionOptions $subscriptionOptions,
+        SubscriptionRecord $requestedRecord,
+    ): void
+    {
+        $isChanged = $activeRecord !== null && !$matchesActive;
+        $bindNow   = !$isChanged;
+
+        if ($bindNow) {
+            $registry->bind($filter, $subscriptionOptions->callback);
+        }
+
+        if (isset($this->pendingSubscriptionBindings[$filter])
+            && $this->pendingSubscriptionBindings[$filter]['record']->matchesRequest($requestedRecord)
+        ) {
+            $this->pendingSubscriptionBindings[$filter]['callback'] = $subscriptionOptions->callback;
+            $this->pendingSubscriptionBindings[$filter]['bindNow']  = $bindNow;
+        }
     }
 
     /**
@@ -3059,13 +3105,63 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             ));
         }
 
+        [$accepted, $reasonCodesByIndex] = $this->resolveSubAckAcceptedSubscriptions($operation, $durable, $packet, $indices);
+
+        if ($repository->completeSubscribe($packet->packetId, $accepted) === null) {
+            unset($operation->packetIndices[$packet->packetId], $this->pendingSubscribeOperations[$packet->packetId]);
+
+            return;
+        }
+
+        $this->applySubAckFilterResults($operation, $durable, $indices, $reasonCodesByIndex, $runtime, $repository);
+
+        unset($operation->packetIndices[$packet->packetId], $this->pendingSubscribeOperations[$packet->packetId]);
+
+        if ($operation->packetIndices !== []) {
+            return;
+        }
+
+        $filterResults = [];
+
+        foreach ($operation->subscriptionsByIndex as $index => $subscription) {
+            $filterResults[] = new TopicFilterResult(
+                topicFilter: $subscription->getTopicFilter(),
+                reasonCode: $operation->reasonCodesByIndex[$index]
+            );
+        }
+
+        if (!$operation->handle->isSettled()) {
+            $operation->handle->settle(new AcknowledgementResult(
+                reasonCode: $this->aggregateFilterReasonCode($operation->reasonCodesByIndex),
+                reasonString: $packet->reasonString,
+                userProperties: $packet->userProperties,
+                packetId: $operation->firstPacketId,
+                filterResults: $filterResults
+            ));
+        }
+    }
+
+    /**
+     * Resolves accepted durable subscription records from a SUBACK packet.
+     *
+     * @param int[] $indices
+     *
+     * @return array{0: SubscriptionRecord[], 1: array<int, ReasonCode>}
+     */
+    private function resolveSubAckAcceptedSubscriptions(
+        PendingSubscribeOperation $operation,
+        PendingSubscribe $durable,
+        SubAckPacket $packet,
+        array $indices,
+    ): array
+    {
+        $records            = $durable->subscriptions;
         $accepted           = [];
         $reasonCodesByIndex = [];
 
         foreach ($indices as $position => $index) {
-            $reasonCode   = $packet->reasonCodes[$position];
-            $subscription = $operation->subscriptionsByIndex[$index];
-            $record       = $records[$position];
+            $reasonCode = $packet->reasonCodes[$position];
+            $record     = $records[$position];
 
             $operation->reasonCodesByIndex[$index] = $reasonCode;
             $reasonCodesByIndex[$index]            = $reasonCode;
@@ -3084,13 +3180,26 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
         }
 
-        if ($repository->completeSubscribe($packet->packetId, $accepted) === null) {
-            unset($operation->packetIndices[$packet->packetId], $this->pendingSubscribeOperations[$packet->packetId]);
+        return [$accepted, $reasonCodesByIndex];
+    }
 
-            return;
-        }
-
+    /**
+     * Applies callback and verification transitions for per-filter SUBACK results.
+     *
+     * @param int[]                 $indices
+     * @param array<int, ReasonCode> $reasonCodesByIndex
+     */
+    private function applySubAckFilterResults(
+        PendingSubscribeOperation $operation,
+        PendingSubscribe $durable,
+        array $indices,
+        array $reasonCodesByIndex,
+        ClientRuntime $runtime,
+        Repository $repository,
+    ): void
+    {
         $registry = $runtime->getSubscriptionRegistry();
+        $records  = $durable->subscriptions;
 
         foreach ($indices as $position => $index) {
             $subscription = $operation->subscriptionsByIndex[$index];
@@ -3144,31 +3253,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                     $registry->remove($record->topicFilter);
                 }
             }
-        }
-
-        unset($operation->packetIndices[$packet->packetId], $this->pendingSubscribeOperations[$packet->packetId]);
-
-        if ($operation->packetIndices !== []) {
-            return;
-        }
-
-        $filterResults = [];
-
-        foreach ($operation->subscriptionsByIndex as $index => $subscription) {
-            $filterResults[] = new TopicFilterResult(
-                topicFilter: $subscription->getTopicFilter(),
-                reasonCode: $operation->reasonCodesByIndex[$index]
-            );
-        }
-
-        if (!$operation->handle->isSettled()) {
-            $operation->handle->settle(new AcknowledgementResult(
-                reasonCode: $this->aggregateFilterReasonCode($operation->reasonCodesByIndex),
-                reasonString: $packet->reasonString,
-                userProperties: $packet->userProperties,
-                packetId: $operation->firstPacketId,
-                filterResults: $filterResults
-            ));
         }
     }
 

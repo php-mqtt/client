@@ -641,6 +641,7 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $client->connect($this->settings());
 
         $callback = static function (): void {
+            // Intentionally empty callback for subscription bookkeeping assertions.
         };
 
         $client->subscribe('events/#', $callback, 1);
@@ -684,6 +685,7 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $client->connect($this->settings());
 
         $callback = static function (): void {
+            // Intentionally empty callback for subscription bookkeeping assertions.
         };
 
         // S1 (QoS 2), U (unsubscribe), S2 (QoS 1 back to the active QoS).
@@ -729,6 +731,7 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $client1->connect($this->settings());
 
         $callback = static function (): void {
+            // Intentionally empty callback for subscription bookkeeping assertions.
         };
 
         $client1->subscribe('events/#', $callback, 1);

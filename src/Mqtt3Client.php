@@ -997,46 +997,7 @@ class Mqtt3Client implements MqttClient
     {
         // PUBLISH (incoming)
         if ($message->getType() === MessageType::PUBLISH) {
-            $messageId = $message->getMessageId();
-
-            if ($message->getQualityOfService() === QualityOfService::EXACTLY_ONCE && $messageId !== null) {
-                // QoS 2, part 1. Snapshot the matching subscription records before acknowledging so
-                // later subscribe/unsubscribe changes cannot alter the recipients of this exchange.
-                $receivedMessage = new ReceivedMessage(
-                    topic: (string) $message->getTopic(),
-                    payload: (string) $message->getContent(),
-                    qualityOfService: QualityOfService::EXACTLY_ONCE,
-                    retain: $message->getRetained(),
-                    packetId: $messageId
-                );
-
-                $this->repository->insertPendingIncoming(new PendingIncomingPublish(
-                    messageId: $messageId,
-                    message: $receivedMessage,
-                    expiresAt: null,
-                    matchingSubscriptions: $this->matchingSubscriptions((string) $message->getTopic(), includePendingWithActive: true),
-                    receivedAt: $this->runtime->currentDateTimeImmutable()
-                ));
-
-                // Always acknowledge, even if we received it multiple times.
-                $this->sendPublishReceived($messageId);
-
-                // We only deliver this published message as soon as we receive a publish release.
-                return;
-            }
-
-            // For QoS 0 and QoS 1 we can deliver right away.
-            $this->deliverPublishedMessage(
-                (string) $message->getTopic(),
-                (string) $message->getContent(),
-                $message->getQualityOfService(),
-                $message->getRetained()
-            );
-
-            if ($message->getQualityOfService() === QualityOfService::AT_LEAST_ONCE && $messageId !== null) {
-                // Acknowledge only after all matching callbacks and hooks had the chance to process the message.
-                $this->sendPublishAcknowledgement($messageId);
-            }
+            $this->handleIncomingPublish($message);
 
             return;
         }
@@ -1250,6 +1211,55 @@ class Mqtt3Client implements MqttClient
             // Set the ping response expectation to null, so we know the broker responded.
             $this->logger->debug('Received ping response from the broker.');
             $this->runtime->clearPingResponseExpectation();
+        }
+    }
+
+    /**
+     * Handles an incoming PUBLISH packet.
+     *
+     * @throws DataTransferException
+     */
+    private function handleIncomingPublish(Message $message): void
+    {
+        $messageId = $message->getMessageId();
+
+        if ($message->getQualityOfService() === QualityOfService::EXACTLY_ONCE && $messageId !== null) {
+            // QoS 2, part 1. Snapshot the matching subscription records before acknowledging so
+            // later subscribe/unsubscribe changes cannot alter the recipients of this exchange.
+            $receivedMessage = new ReceivedMessage(
+                topic: (string) $message->getTopic(),
+                payload: (string) $message->getContent(),
+                qualityOfService: QualityOfService::EXACTLY_ONCE,
+                retain: $message->getRetained(),
+                packetId: $messageId
+            );
+
+            $this->repository->insertPendingIncoming(new PendingIncomingPublish(
+                messageId: $messageId,
+                message: $receivedMessage,
+                expiresAt: null,
+                matchingSubscriptions: $this->matchingSubscriptions((string) $message->getTopic(), includePendingWithActive: true),
+                receivedAt: $this->runtime->currentDateTimeImmutable()
+            ));
+
+            // Always acknowledge, even if we received it multiple times.
+            $this->sendPublishReceived($messageId);
+
+            // We only deliver this published message as soon as we receive a publish release.
+            return;
+        }
+
+        // For QoS 0 and QoS 1 we can deliver right away.
+        $this->deliverPublishedMessage(
+            (string) $message->getTopic(),
+            (string) $message->getContent(),
+            $message->getQualityOfService(),
+            $message->getRetained()
+        );
+
+        if ($message->getQualityOfService() === QualityOfService::AT_LEAST_ONCE && $messageId !== null) {
+            // Acknowledge only after all matching callbacks and hooks had the chance to process the message.
+            $this->sendPublishAcknowledgement($messageId);
         }
     }
 

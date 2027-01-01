@@ -447,7 +447,7 @@ class Mqtt5RegressionTest extends TestCase
         $repository = new MemoryRepository();
         $delivered  = [];
 
-        $pendingSubscribe = $repository->createPendingSubscribe([
+        $repository->createPendingSubscribe([
             new \PhpMqtt\Client\Persistence\SubscriptionRecord('events/#', 1),
         ]);
 

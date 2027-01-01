@@ -71,6 +71,7 @@ class QoS2RetransmissionTest extends TestCase
         $client     = new class (Endpoint::createTcp('localhost', 1883), 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, repository: $repository, transport: $transport, clock: $clockRef) extends Mqtt3Client {
             protected function performConnectionHandshake(bool $useCleanSession = false): void
             {
+                // Connection handshake is intentionally skipped for this retry test.
             }
 
             public function retry(): void

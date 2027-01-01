@@ -191,6 +191,7 @@ class Mqtt3DurableRepositoryTest extends TestCase
 
         $transport->written = [];
         $client->subscribe('events/#', static function (): void {
+            // Intentionally empty callback for subscription bookkeeping assertions.
         }, 1);
         $this->assertSame([], $transport->written);
 
@@ -201,14 +202,17 @@ class Mqtt3DurableRepositoryTest extends TestCase
 
         $transport->written = [];
         $client->subscribe('events/#', static function (): void {
+            // Intentionally empty callback for subscription bookkeeping assertions.
         }, 1);
         $this->assertSame([], $transport->written);
 
         // A pending request with a different QoS is not equivalent and must trigger a new request.
         $client->subscribe('alerts/#', static function (): void {
+            // Intentionally empty callback for subscription bookkeeping assertions.
         }, 1);
         $transport->written = [];
         $client->subscribe('alerts/#', static function (): void {
+            // Intentionally empty callback for subscription bookkeeping assertions.
         }, 2);
 
         $this->assertCount(1, $transport->written);
@@ -394,6 +398,7 @@ class Mqtt3DurableRepositoryTest extends TestCase
         $client->connect();
 
         $callback = static function (): void {
+            // Intentionally empty callback for subscription bookkeeping assertions.
         };
 
         $client->subscribe('events/#', $callback, 1);
