@@ -1636,6 +1636,20 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $message = 'The session was not resumed by the broker. The pending operation was discarded.';
 
         $pendingUnsubscribeFilters = [];
+        $latestSubscribeSequences  = [];
+
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if (!$pending instanceof PendingSubscribe) {
+                continue;
+            }
+
+            foreach ($pending->subscriptions as $subscription) {
+                $latestSubscribeSequences[$subscription->topicFilter] = max(
+                    $latestSubscribeSequences[$subscription->topicFilter] ?? 0,
+                    $pending->sequence
+                );
+            }
+        }
 
         foreach ($repository->getPendingOutgoingMessages() as $pending) {
             if (!$pending instanceof PendingUnsubscribe) {
@@ -1643,7 +1657,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             foreach ($pending->topicFilters as $topicFilter) {
-                if (!isset($this->pendingUnsubscribes[$pending->messageId]['replaced'][$topicFilter])) {
+                $replacedDurably = isset($latestSubscribeSequences[$topicFilter])
+                    && $latestSubscribeSequences[$topicFilter] > $pending->sequence;
+                $replacedRuntime = isset($this->pendingUnsubscribes[$pending->messageId]['replaced'][$topicFilter]);
+
+                if (!$replacedDurably && !$replacedRuntime) {
                     $pendingUnsubscribeFilters[$topicFilter] = true;
                 }
             }
@@ -2240,14 +2258,22 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $packetId = $pending->messageId;
 
-        if ($session->isPublishInFlight($packetId) || !$this->hasPublishCredit($session)) {
+        if ($session->isPublishInFlight($packetId)) {
+            return;
+        }
+
+        $isPubRel = $pending->isAwaitingPubComp();
+
+        // PUBREL is not a PUBLISH and does not consume Receive Maximum credit; replaying
+        // all PUBREL-pending records first must not stop at the credit limit.
+        if (!$isPubRel && !$this->hasPublishCredit($session)) {
             return;
         }
 
         $now       = $runtime->currentDateTimeImmutable();
         $nowMicros = UtcTime::fromDateTimeImmutable($now)->toMicroseconds();
 
-        if ($pending->isAwaitingPubComp()) {
+        if ($isPubRel) {
             $encoded = $this->encodeOutboundPacket($session, new PubRelPacket($packetId));
 
             $session->markPublishInFlight($packetId);

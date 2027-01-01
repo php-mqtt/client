@@ -118,6 +118,31 @@ class Mqtt5Client implements MqttClient
         $this->runtime->setReconnectHandler(function (bool $isAutoReconnect): void {
             $this->connectInternal($isAutoReconnect);
         });
+        $this->runtime->setConnectionClosedHandler(function (): void {
+            $this->recordSessionExpiryOnConnectionClosed();
+        });
+    }
+
+    /**
+     * Persists the local MQTT 5 session-expiry deadline when a live connection ends.
+     */
+    private function recordSessionExpiryOnConnectionClosed(): void
+    {
+        $metadata = $this->repository->getSessionMetadata();
+
+        if ($metadata === null
+            || $metadata->sessionExpiresAt !== null
+            || ($metadata->sessionExpiryInterval ?? 0) <= 0
+        ) {
+            return;
+        }
+
+        $interval  = $metadata->sessionExpiryInterval;
+        $expiresAt = UtcTime::now($this->runtime->getClock())
+            ->plusSeconds($interval)
+            ->toDateTimeImmutable();
+
+        $this->repository->saveSessionMetadata($metadata->withSessionExpiry($interval, $expiresAt));
     }
 
     /**
@@ -217,17 +242,17 @@ class Mqtt5Client implements MqttClient
 
         $metadata = $this->repository->initializeSession($descriptor);
 
-        // Network loss has no explicit disconnect event. On the first automatic reconnect
-        // attempt after a live connection, approximate the disconnect time with now and
-        // persist the local expiry deadline once; later retry attempts keep that deadline.
-        if ($isAutoReconnect
-            && $metadata->sessionExpiresAt === null
+        // A live connection persists no deadline. When a fresh process starts after an abrupt
+        // exit, no disconnect handler ran, so approximate the end of the previous connection
+        // with its last known connected time plus the negotiated interval. Same-process
+        // disconnects persist the exact deadline through the runtime closed-connection handler.
+        if ($metadata->sessionExpiresAt === null
             && ($metadata->sessionExpiryInterval ?? 0) > 0
             && $metadata->lastConnectedAt !== null
         ) {
             $metadata = $metadata->withSessionExpiry(
                 $metadata->sessionExpiryInterval,
-                UtcTime::fromDateTimeImmutable($runtime->currentDateTimeImmutable())
+                UtcTime::fromDateTimeImmutable($metadata->lastConnectedAt)
                     ->plusSeconds($metadata->sessionExpiryInterval)
                     ->toDateTimeImmutable()
             );

@@ -46,6 +46,9 @@ class ClientRuntime
     private ?int $connectionKeepAliveInterval = null;
     private int $connectionGeneration         = 0;
 
+    /** @var \Closure(): void|null */
+    private ?\Closure $connectionClosedHandler = null;
+
     /** @var \Closure(bool): void|null */
     private ?\Closure $reconnectHandler = null;
 
@@ -199,11 +202,17 @@ class ClientRuntime
      */
     public function closeTransport(): void
     {
+        $wasConnected = $this->connected;
+
         $this->transport->close();
         $this->connected                   = false;
         $this->connectionKeepAliveInterval = null;
         $this->lastPingAt                  = null;
         $this->pingResponseExpectedUntil   = null;
+
+        if ($wasConnected) {
+            $this->notifyConnectionClosed();
+        }
     }
 
     /**
@@ -215,11 +224,37 @@ class ClientRuntime
             $this->logger->debug('Closing the socket to the broker.');
         }
 
+        $wasConnected = $this->connected;
+
         $this->transport->shutdownWrite();
         $this->connected                   = false;
         $this->connectionKeepAliveInterval = null;
         $this->lastPingAt                  = null;
         $this->pingResponseExpectedUntil   = null;
+
+        if ($wasConnected) {
+            $this->notifyConnectionClosed();
+        }
+    }
+
+    /**
+     * Registers a callback invoked when an established connection transitions to disconnected.
+     *
+     * @param \Closure(): void|null $handler
+     */
+    public function setConnectionClosedHandler(?\Closure $handler): void
+    {
+        $this->connectionClosedHandler = $handler;
+    }
+
+    /**
+     * Invokes the connection-closed handler once for a live-to-disconnected transition.
+     */
+    private function notifyConnectionClosed(): void
+    {
+        if ($this->connectionClosedHandler !== null) {
+            ($this->connectionClosedHandler)();
+        }
     }
 
     /**
@@ -506,7 +541,12 @@ class ClientRuntime
             $written = $this->transport->write($data, $length);
         } catch (DataTransferException $e) {
             if (!$this->transport->isConnected()) {
+                $wasConnected    = $this->connected;
                 $this->connected = false;
+
+                if ($wasConnected) {
+                    $this->notifyConnectionClosed();
+                }
             }
 
             throw $e;
@@ -577,7 +617,12 @@ class ClientRuntime
             $result = $this->transport->read($limit, $withoutBlocking, $timeout);
         } catch (DataTransferException $e) {
             if (!$this->transport->isConnected()) {
+                $wasConnected    = $this->connected;
                 $this->connected = false;
+
+                if ($wasConnected) {
+                    $this->notifyConnectionClosed();
+                }
             }
 
             throw $e;

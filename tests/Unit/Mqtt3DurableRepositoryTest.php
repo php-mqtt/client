@@ -246,6 +246,55 @@ class Mqtt3DurableRepositoryTest extends TestCase
         $this->assertCount(1, $repository->getPendingOutgoingMessages());
     }
 
+    public function testLateOlderSubscribeAckDoesNotOverwriteNewerSubscriptionOrCallback(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 0));
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(true));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect();
+
+        $delivered = [];
+        $oldCb     = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = ['old', $message];
+        };
+        $midCb     = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = ['mid', $message];
+        };
+        $newCb     = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = ['new', $message];
+        };
+
+        $client->subscribe('events/#', $oldCb, 0);
+        $transport->written = [];
+        $client->subscribe('events/#', $midCb, 1);
+        $client->subscribe('events/#', $newCb, 2);
+
+        $pending = array_values(array_filter(
+            $repository->getPendingOutgoingMessages(),
+            static fn ($record): bool => $record instanceof \PhpMqtt\Client\Persistence\PendingSubscribe
+        ));
+        $this->assertCount(2, $pending);
+
+        // Acknowledge the newest request first, then deliver the late older SUBACK.
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($pending[1]->messageId)
+            ->setAcknowledgedQualityOfServices([2]));
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($pending[0]->messageId)
+            ->setAcknowledgedQualityOfServices([1]));
+
+        $subscriptions = $repository->getSubscriptions();
+        $this->assertCount(1, $subscriptions);
+        $this->assertSame(2, $subscriptions[0]->qualityOfService);
+
+        $client->receive((new Message(MessageType::PUBLISH, 0))->setTopic('events/a')->setContent('value'));
+        $this->assertSame([['new', 'value']], $delivered);
+    }
+
     public function testSessionPresentZeroClearsPendingIncomingReplaysOutgoingAndResubscribes(): void
     {
         $repository = new MemoryRepository();

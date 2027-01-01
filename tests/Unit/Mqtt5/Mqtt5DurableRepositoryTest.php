@@ -519,4 +519,85 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $this->assertInstanceOf(PendingPublish::class, $repository->getPendingOutgoing($publish->messageId));
         $this->assertSame(1, $repository->countPendingOutgoing());
     }
+
+    public function testAbruptProcessRestartAfterExpiryDiscardsStateAndForcesCleanStart(): void
+    {
+        $peer                 = new ScriptedPeer();
+        $peer->autoAckPublish = false;
+        $clock                = new FakeClock(1_700_000_000.0);
+        $repository           = new MemoryRepository();
+
+        $client1 = $this->createClient($peer, $repository, $clock);
+        $client1->connect($this->settings());
+        $client1->publishWithOptions('events/pending', 'old', QualityOfService::AT_LEAST_ONCE);
+
+        $this->assertSame(1, $repository->countPendingOutgoing());
+
+        // Simulate a crash without disconnect: a fresh client sees the last known connection
+        // time plus the negotiated interval and treats the local session as expired.
+        $clock->advance(61.0);
+        $client2 = $this->createClient($peer, $repository, $clock);
+        $client2->connect($this->settings());
+
+        $connects = $peer->receivedPacketsOfType(Mqtt5Wire::CONNECT);
+        $this->assertCount(2, $connects);
+        $this->assertTrue($connects[1]->decoded['cleanStart']);
+        $this->assertSame(0, $repository->countPendingOutgoing());
+    }
+
+    public function testReplaySendsAllPubRelPendingRecordsBeforeSequenceOrderedRecordsAtReceiveMaximumOne(): void
+    {
+        $peer                        = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+        $peer->connackProperties     = ['receiveMaximum' => 1];
+
+        $repository = new MemoryRepository();
+        $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $time     = new \DateTimeImmutable('@1700000000');
+        $publish1 = $repository->createPendingPublish('events/q2a', 'one', QualityOfService::EXACTLY_ONCE, false);
+        $publish2 = $repository->createPendingPublish('events/q2b', 'two', QualityOfService::EXACTLY_ONCE, false);
+
+        foreach ([$publish1, $publish2] as $publish) {
+            $repository->recordOutgoingTransmission($publish->messageId, $time);
+            $repository->markOutgoingPublishReceived($publish->messageId, $time);
+        }
+
+        $client = $this->createClient($peer, $repository);
+        $peer->clearReceivedPackets();
+        $client->connect($this->settings());
+
+        $this->assertSame(
+            [Mqtt5Wire::CONNECT, Mqtt5Wire::PUBREL, Mqtt5Wire::PUBREL, Mqtt5Wire::SUBSCRIBE],
+            $peer->receivedTypes()
+        );
+
+        $pubRelIds = array_map(
+            static fn ($packet): int => $packet->decoded['packetId'],
+            $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL)
+        );
+        $this->assertSame([$publish1->messageId, $publish2->messageId], $pubRelIds);
+    }
+
+    public function testFreshRestartDuringSessionLossKeepsSubscriptionReplacedByNewerPendingSubscribe(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+        $repository->createPendingUnsubscribe(['events/#']);
+        $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+
+        $peer                        = new ScriptedPeer();
+        $peer->connackSessionPresent = false;
+
+        $client = $this->createClient($peer, $repository);
+        $peer->clearReceivedPackets();
+        $client->connect($this->settings());
+
+        $this->assertSame(1, $repository->countSubscriptions());
+        $pending = array_values(array_filter(
+            $repository->getPendingOutgoingMessages(),
+            static fn ($record): bool => $record instanceof PendingSubscribe
+        ));
+        $this->assertCount(1, $pending);
+        $this->assertSame('events/#', $pending[0]->subscriptions[0]->topicFilter);
+    }
 }

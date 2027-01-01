@@ -1077,8 +1077,9 @@ class Mqtt3Client implements MqttClient
                 ));
             }
 
-            $accepted      = [];
-            $acceptedFlags = [];
+            $accepted        = [];
+            $acceptedFlags   = [];
+            $acceptedRecords = [];
 
             foreach ($pendingMessage->subscriptions as $index => $subscription) {
                 $qualityOfService = $acknowledgedQualityOfServices[$index];
@@ -1098,14 +1099,31 @@ class Mqtt3Client implements MqttClient
                 // It may happen that the server registers our subscription
                 // with a lower quality of service than requested, in this
                 // case this is the one that we will record.
-                $accepted[]                                = $subscription->withQualityOfService($qualityOfService);
-                $acceptedFlags[$subscription->topicFilter] = true;
+                $acceptedRecord                              = $subscription->withQualityOfService($qualityOfService);
+                $accepted[]                                  = $acceptedRecord;
+                $acceptedFlags[$subscription->topicFilter]   = true;
+                $acceptedRecords[$subscription->topicFilter] = $acceptedRecord;
             }
 
             $removed = $this->repository->completeSubscribe($messageId, $accepted);
 
             if ($removed === null) {
                 return;
+            }
+
+            // A late SUBACK for an older request must not bind its callback or mark the
+            // filter verified when a newer active subscription already superseded it.
+            foreach ($acceptedFlags as $filter => $acceptedFlag) {
+                if ($acceptedFlag !== true) {
+                    continue;
+                }
+
+                $active   = $this->findActiveSubscription($filter);
+                $expected = $acceptedRecords[$filter] ?? null;
+
+                if ($active === null || $expected === null || !$active->matchesRequest($expected)) {
+                    $acceptedFlags[$filter] = null;
+                }
             }
 
             $this->applySubscribeAcknowledgement($removed, $acceptedFlags);
@@ -1155,7 +1173,7 @@ class Mqtt3Client implements MqttClient
     /**
      * Applies runtime callback binding and verification rules after a SUBACK was committed.
      *
-     * @param array<string, bool> $acceptedFlags
+     * @param array<string, bool|null> $acceptedFlags Null marks an accepted older request superseded by a newer active record.
      */
     private function applySubscribeAcknowledgement(PendingSubscribe $removed, array $acceptedFlags): void
     {
@@ -1166,8 +1184,13 @@ class Mqtt3Client implements MqttClient
         foreach ($removed->subscriptions as $subscription) {
             $filter = $subscription->topicFilter;
             $meta   = $operation[$filter] ?? null;
+            $flag   = $acceptedFlags[$filter] ?? null;
 
-            if ($acceptedFlags[$filter] ?? false) {
+            if ($flag === null) {
+                continue;
+            }
+
+            if ($flag) {
                 if ($meta !== null && !$meta['bindNow']) {
                     $registry->bind($filter, $meta['callback']);
                 }

@@ -530,5 +530,17 @@ abstract class RepositoryContractTestCase extends TestCase
         } catch (RepositorySessionMismatchException) {
             $this->assertTrue($fresh->getSessionMetadata()?->descriptor->equals($assigned));
         }
+
+        // A late SUBACK for an older request must not overwrite a newer active subscription.
+        $race = $this->createRepository();
+        $race->initializeSession($descriptor);
+        $older = $race->createPendingSubscribe([new SubscriptionRecord('race/#', 1)]);
+        $newer = $race->createPendingSubscribe([new SubscriptionRecord('race/#', 2)]);
+        $race->completeSubscribe($newer->messageId, [new SubscriptionRecord('race/#', 2)]);
+        $race->completeSubscribe($older->messageId, [new SubscriptionRecord('race/#', 1)]);
+
+        $raceSubscriptions = $race->getSubscriptions();
+        $this->assertCount(1, $raceSubscriptions);
+        $this->assertSame(2, $raceSubscriptions[0]->qualityOfService);
     }
 }

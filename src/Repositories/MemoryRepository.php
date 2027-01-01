@@ -377,6 +377,14 @@ class MemoryRepository implements Repository
         unset($this->pendingOutgoing[$messageId]);
 
         foreach ($acceptedSubscriptions as $subscription) {
+            $existingSequence = $this->subscriptionSequences[$subscription->topicFilter] ?? null;
+
+            // A newer SUBACK already established a newer active record for this filter;
+            // a late acknowledgement for an older request must not overwrite it.
+            if ($existingSequence !== null && $existingSequence > $record->sequence) {
+                continue;
+            }
+
             $this->upsertSubscription($subscription);
         }
 
