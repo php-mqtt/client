@@ -3097,6 +3097,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             if (!$reasonCode->isError()) {
+                $repository->setSubscriptionProvisional($record->topicFilter, false);
+
                 if (!$binding['bindNow']) {
                     $registry->bind($record->topicFilter, $binding['callback']);
                 }

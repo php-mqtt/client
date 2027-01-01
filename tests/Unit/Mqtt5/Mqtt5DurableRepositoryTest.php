@@ -671,6 +671,51 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $this->assertSame($before + 1, count($peer->receivedPacketsOfType(Mqtt5Wire::SUBSCRIBE)));
     }
 
+    public function testOlderAcceptedSubAckAfterUnsubAckDoesNotClearProvisionalState(): void
+    {
+        $peer                        = new ScriptedPeer();
+        $peer->connackSessionPresent = true;
+        $peer->autoAckSubscribe      = false;
+
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+
+        $client = $this->createClient($peer, $repository);
+        $client->connect($this->settings());
+
+        $callback = static function (): void {
+        };
+
+        // S1 (QoS 2), U (unsubscribe), S2 (QoS 1 back to the active QoS).
+        $client->subscribe('events/#', $callback, 2);
+        $client->unsubscribe('events/#');
+        $client->subscribe('events/#', $callback, 1);
+
+        $pendingSubscribes  = [];
+        $pendingUnsubscribe = null;
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof PendingSubscribe) {
+                $pendingSubscribes[] = $pending;
+            } elseif ($pending instanceof PendingUnsubscribe) {
+                $pendingUnsubscribe = $pending;
+            }
+        }
+        $this->assertCount(2, $pendingSubscribes);
+        $this->assertNotNull($pendingUnsubscribe);
+
+        $peer->sendUnsubAck($pendingUnsubscribe->messageId, [ReasonCode::SUCCESS->value]);
+        $client->loopOnce(0.0);
+        $this->assertTrue($repository->isSubscriptionProvisional('events/#'));
+
+        $peer->sendSubAck($pendingSubscribes[0]->messageId, [ReasonCode::GRANTED_QOS_2->value]);
+        $client->loopOnce(0.0);
+        $this->assertTrue($repository->isSubscriptionProvisional('events/#'));
+
+        $peer->sendSubAck($pendingSubscribes[1]->messageId, [ReasonCode::NOT_AUTHORIZED->value]);
+        $client->loopOnce(0.0);
+        $this->assertSame(0, $repository->countSubscriptions());
+    }
+
     public function testProvisionalSubscriptionAfterRestartIsRemovedWhenReplacementSubAckIsRejected(): void
     {
         $peer                        = new ScriptedPeer();

@@ -512,8 +512,7 @@ class MemoryRepository implements Repository
         unset(
             $this->subscriptions[$subscription->topicFilter],
             $this->subscriptionSequences[$subscription->topicFilter],
-            $this->subscriptionSourceSequences[$subscription->topicFilter],
-            $this->provisionalSubscriptions[$subscription->topicFilter]
+            $this->subscriptionSourceSequences[$subscription->topicFilter]
         );
 
         $this->subscriptions[$subscription->topicFilter]         = $subscription;
