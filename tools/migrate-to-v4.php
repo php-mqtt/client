@@ -105,7 +105,11 @@ function parseCli(array $argv): array
                 exit(2);
             }
 
-            $mode    = $argument === '--write' ? 'write' : ($argument === '--check' ? 'check' : 'dry-run');
+            $mode    = match ($argument) {
+                '--write' => 'write',
+                '--check' => 'check',
+                default  => 'dry-run',
+            };
             $modeSet = true;
             continue;
         }
@@ -271,80 +275,93 @@ function namedArgumentName(string $argument): ?string
 }
 
 /**
+ * Returns the exclusive index after a line comment starting at the given offset.
+ */
+function findLineCommentEnd(string $source, int $start): int
+{
+    $newline = strpos($source, "\n", $start);
+
+    return $newline === false ? strlen($source) : $newline + 1;
+}
+
+/**
+ * Returns the exclusive index after a block comment starting at the given offset.
+ */
+function findBlockCommentEnd(string $source, int $start): int
+{
+    $end = strpos($source, '*/', $start + 2);
+
+    return $end === false ? strlen($source) : $end + 2;
+}
+
+/**
+ * Returns the exclusive index after a quoted string starting at the given offset.
+ */
+function findQuotedStringEnd(string $source, int $start, string $quote): int
+{
+    $length = strlen($source);
+    $index  = $start + 1;
+
+    while ($index < $length) {
+        $char = $source[$index];
+
+        if ($char === '\\') {
+            $index += 2;
+            continue;
+        }
+
+        if ($char === $quote) {
+            return $index + 1;
+        }
+
+        $index++;
+    }
+
+    return $length;
+}
+
+/**
  * Splits a PHP argument list on top-level commas.
  *
  * @return string[]
  */
 function splitTopLevelArgs(string $arguments): array
 {
-    $parts     = [];
-    $current   = '';
-    $depth     = 0;
-    $quote     = null;
-    $length    = strlen($arguments);
-    $inLine    = false;
-    $inBlock   = false;
+    $parts   = [];
+    $current = '';
+    $depth   = 0;
+    $length  = strlen($arguments);
+    $index   = 0;
 
-    for ($i = 0; $i < $length; $i++) {
-        $char = $arguments[$i];
-        $next = $i + 1 < $length ? $arguments[$i + 1] : '';
-
-        if ($inLine) {
-            $current .= $char;
-            if ($char === "\n") {
-                $inLine = false;
-            }
-            continue;
-        }
-
-        if ($inBlock) {
-            $current .= $char;
-            if ($char === '*' && $next === '/') {
-                $current .= '/';
-                $i++;
-                $inBlock = false;
-            }
-            continue;
-        }
-
-        if ($quote !== null) {
-            $current .= $char;
-            if ($char === '\\') {
-                if ($i + 1 < $length) {
-                    $current .= $arguments[++$i];
-                }
-                continue;
-            }
-
-            if ($char === $quote) {
-                $quote = null;
-            }
-            continue;
-        }
+    while ($index < $length) {
+        $char = $arguments[$index];
+        $next = $index + 1 < $length ? $arguments[$index + 1] : '';
 
         if ($char === '/' && $next === '/') {
-            $current .= '//';
-            $i++;
-            $inLine = true;
+            $end      = findLineCommentEnd($arguments, $index);
+            $current .= substr($arguments, $index, $end - $index);
+            $index    = $end;
             continue;
         }
 
         if ($char === '#') {
-            $current .= $char;
-            $inLine = true;
+            $end      = findLineCommentEnd($arguments, $index);
+            $current .= substr($arguments, $index, $end - $index);
+            $index    = $end;
             continue;
         }
 
         if ($char === '/' && $next === '*') {
-            $current .= '/*';
-            $i++;
-            $inBlock = true;
+            $end      = findBlockCommentEnd($arguments, $index);
+            $current .= substr($arguments, $index, $end - $index);
+            $index    = $end;
             continue;
         }
 
         if ($char === '\'' || $char === '"' || $char === '`') {
-            $quote   = $char;
-            $current .= $char;
+            $end      = findQuotedStringEnd($arguments, $index, $char);
+            $current .= substr($arguments, $index, $end - $index);
+            $index    = $end;
             continue;
         }
 
@@ -357,10 +374,12 @@ function splitTopLevelArgs(string $arguments): array
         if ($char === ',' && $depth === 0) {
             $parts[] = trim($current);
             $current = '';
+            $index++;
             continue;
         }
 
         $current .= $char;
+        $index++;
     }
 
     $last = trim($current);
@@ -397,97 +416,39 @@ function rewriteIdentifiers(string $source): array
     }
 
     $count = count($tokens);
-    for ($i = 0; $i < $count; $i++) {
-        $token = $tokens[$i];
+    $index = 0;
+    while ($index < $count) {
+        $token = $tokens[$index];
 
         if (isIgnoredToken($token)) {
             $output .= $token['text'];
+            $index++;
             continue;
         }
 
-        $text = $token['text'];
-        $isClassToken = $token['id'] === T_STRING || $token['id'] === T_NAME_QUALIFIED || $token['id'] === T_NAME_FULLY_QUALIFIED;
-
-        // Constants such as MqttClient::MQTT_3_1 or Mqtt5Client::QOS_AT_LEAST_ONCE.
-        if ($isClassToken) {
-            $short = shortClassName($text);
-            $scopeNext = findNextSignificantToken($tokens, $i + 1);
-
-            if ($scopeNext !== null
-                && $tokens[$scopeNext]['text'] === '::'
-                && in_array($short, ['MqttClient', 'Mqtt3Client', 'Mqtt5Client', 'BaseMessageProcessor'], true)
-            ) {
-                $constNext = findNextSignificantToken($tokens, $scopeNext + 1);
-
-                if ($constNext !== null && $tokens[$constNext]['id'] === T_STRING) {
-                    $constant = $tokens[$constNext]['text'];
-
-                    if (isset(PROTOCOL_CONSTANT_MAP[$constant])) {
-                        $output .= 'Mqtt3ProtocolVersion::' . PROTOCOL_CONSTANT_MAP[$constant];
-                        $changes['Protocol constants to enum']++;
-                        $needs[] = 'PhpMqtt\\Client\\Mqtt3ProtocolVersion';
-                        $i = $constNext;
-                        continue;
-                    }
-
-                    if (isset(QOS_CONSTANT_MAP[$constant])) {
-                        $output .= 'QualityOfService::' . QOS_CONSTANT_MAP[$constant];
-                        $changes['QoS constants to QualityOfService']++;
-                        $needs[] = 'PhpMqtt\\Client\\QualityOfService';
-                        $i = $constNext;
-                        continue;
-                    }
-                }
-            }
-        }
-
-        if ($token['id'] === T_NAME_FULLY_QUALIFIED) {
-            if (ltrim($text, '\\') === 'PhpMqtt\\Client\\MqttClient') {
-                $output .= '\\PhpMqtt\\Client\\Mqtt3Client';
-                $changes['MqttClient to Mqtt3Client']++;
-                continue;
-            }
-        }
-
-        if ($token['id'] === T_NAME_QUALIFIED) {
-            if ($text === 'PhpMqtt\\Client\\MqttClient') {
-                $output .= 'PhpMqtt\\Client\\Mqtt3Client';
-                $changes['MqttClient to Mqtt3Client']++;
-                continue;
-            }
-        }
-
-        if ($token['id'] === T_STRING && $text === 'MqttClient' && !$importsContract) {
-            $output .= 'Mqtt3Client';
-            $changes['MqttClient to Mqtt3Client']++;
-            $needs[] = 'PhpMqtt\\Client\\Mqtt3Client';
+        $constantRewrite = rewriteClassConstantAccess($tokens, $index, $changes, $needs);
+        if ($constantRewrite !== null) {
+            $output .= $constantRewrite['text'];
+            $index   = $constantRewrite['nextIndex'];
             continue;
         }
 
-        // MessageType::PUBLISH() -> MessageType::PUBLISH.
-        if ($isClassToken && shortClassName($text) === 'MessageType') {
-            $scopeNext = findNextSignificantToken($tokens, $i + 1);
-            if ($scopeNext !== null && $tokens[$scopeNext]['text'] === '::') {
-                $caseNext = findNextSignificantToken($tokens, $scopeNext + 1);
-                if ($caseNext !== null && $tokens[$caseNext]['id'] === T_STRING
-                    && in_array($tokens[$caseNext]['text'], MESSAGE_TYPE_CASES, true)
-                ) {
-                    $openParen = findNextSignificantToken($tokens, $caseNext + 1);
-                    $closeParen = $openParen !== null ? findNextSignificantToken($tokens, $openParen + 1) : null;
-
-                    if ($openParen !== null && $tokens[$openParen]['text'] === '('
-                        && $closeParen !== null && $tokens[$closeParen]['text'] === ')'
-                    ) {
-                        $output .= $text . '::' . $tokens[$caseNext]['text'];
-                        $changes['MessageType enum rewrites']++;
-                        $i = $closeParen;
-                        continue;
-                    }
-                }
-            }
+        $classRewrite = rewriteClassReference($token, $importsContract, $changes, $needs);
+        if ($classRewrite !== null) {
+            $output .= $classRewrite;
+            $index++;
+            continue;
         }
 
-        $output .= $text;
+        $messageTypeRewrite = rewriteMessageTypeCall($tokens, $index, $token['text'], $changes);
+        if ($messageTypeRewrite !== null) {
+            $output .= $messageTypeRewrite['text'];
+            $index   = $messageTypeRewrite['nextIndex'];
+            continue;
+        }
+
+        $output .= $token['text'];
+        $index++;
     }
 
     // Convert simple $value->equals(MessageType::CASE) chains to === comparisons.
@@ -501,6 +462,136 @@ function rewriteIdentifiers(string $source): array
         'warnings' => $warnings,
         'needs'    => array_values(array_unique($needs)),
     ];
+}
+
+/**
+ * Rewrites protocol/QoS constant accesses such as MqttClient::MQTT_3_1.
+ *
+ * @param array<int, array{id:?int, text:string, offset:int, end:int}> $tokens
+ * @param array<string,int> $changes
+ * @param string[] $needs
+ * @return array{text:string, nextIndex:int}|null
+ */
+function rewriteClassConstantAccess(array $tokens, int $index, array &$changes, array &$needs): ?array
+{
+    $token = $tokens[$index];
+    if (!isClassNameToken($token)) {
+        return null;
+    }
+
+    $short     = shortClassName($token['text']);
+    $scopeNext = findNextSignificantToken($tokens, $index + 1);
+    if ($scopeNext === null || $tokens[$scopeNext]['text'] !== '::') {
+        return null;
+    }
+
+    if (!in_array($short, ['MqttClient', 'Mqtt3Client', 'Mqtt5Client', 'BaseMessageProcessor'], true)) {
+        return null;
+    }
+
+    $constNext = findNextSignificantToken($tokens, $scopeNext + 1);
+    if ($constNext === null || $tokens[$constNext]['id'] !== T_STRING) {
+        return null;
+    }
+
+    $constant = $tokens[$constNext]['text'];
+    if (isset(PROTOCOL_CONSTANT_MAP[$constant])) {
+        $changes['Protocol constants to enum']++;
+        $needs[] = 'PhpMqtt\\Client\\Mqtt3ProtocolVersion';
+
+        return ['text' => 'Mqtt3ProtocolVersion::' . PROTOCOL_CONSTANT_MAP[$constant], 'nextIndex' => $constNext + 1];
+    }
+
+    if (isset(QOS_CONSTANT_MAP[$constant])) {
+        $changes['QoS constants to QualityOfService']++;
+        $needs[] = 'PhpMqtt\\Client\\QualityOfService';
+
+        return ['text' => 'QualityOfService::' . QOS_CONSTANT_MAP[$constant], 'nextIndex' => $constNext + 1];
+    }
+
+    return null;
+}
+
+/**
+ * Rewrites class references to the MqttClient alias.
+ *
+ * @param array{id:?int, text:string, offset:int, end:int} $token
+ * @param array<string,int> $changes
+ * @param string[] $needs
+ */
+function rewriteClassReference(array $token, bool $importsContract, array &$changes, array &$needs): ?string
+{
+    $text = $token['text'];
+
+    if ($token['id'] === T_NAME_FULLY_QUALIFIED && ltrim($text, '\\') === 'PhpMqtt\\Client\\MqttClient') {
+        $changes['MqttClient to Mqtt3Client']++;
+
+        return '\\PhpMqtt\\Client\\Mqtt3Client';
+    }
+
+    if ($token['id'] === T_NAME_QUALIFIED && $text === 'PhpMqtt\\Client\\MqttClient') {
+        $changes['MqttClient to Mqtt3Client']++;
+
+        return 'PhpMqtt\\Client\\Mqtt3Client';
+    }
+
+    if ($token['id'] === T_STRING && $text === 'MqttClient' && !$importsContract) {
+        $changes['MqttClient to Mqtt3Client']++;
+        $needs[] = 'PhpMqtt\\Client\\Mqtt3Client';
+
+        return 'Mqtt3Client';
+    }
+
+    return null;
+}
+
+/**
+ * Rewrites MessageType::PUBLISH() to MessageType::PUBLISH.
+ *
+ * @param array<int, array{id:?int, text:string, offset:int, end:int}> $tokens
+ * @param array<string,int> $changes
+ * @return array{text:string, nextIndex:int}|null
+ */
+function rewriteMessageTypeCall(array $tokens, int $index, string $text, array &$changes): ?array
+{
+    $token = $tokens[$index];
+    if (!isClassNameToken($token) || shortClassName($text) !== 'MessageType') {
+        return null;
+    }
+
+    $scopeNext = findNextSignificantToken($tokens, $index + 1);
+    if ($scopeNext === null || $tokens[$scopeNext]['text'] !== '::') {
+        return null;
+    }
+
+    $caseNext = findNextSignificantToken($tokens, $scopeNext + 1);
+    if ($caseNext === null || $tokens[$caseNext]['id'] !== T_STRING
+        || !in_array($tokens[$caseNext]['text'], MESSAGE_TYPE_CASES, true)
+    ) {
+        return null;
+    }
+
+    $openParen  = findNextSignificantToken($tokens, $caseNext + 1);
+    $closeParen = $openParen !== null ? findNextSignificantToken($tokens, $openParen + 1) : null;
+    if ($openParen === null || $tokens[$openParen]['text'] !== '('
+        || $closeParen === null || $tokens[$closeParen]['text'] !== ')'
+    ) {
+        return null;
+    }
+
+    $changes['MessageType enum rewrites']++;
+
+    return ['text' => $text . '::' . $tokens[$caseNext]['text'], 'nextIndex' => $closeParen + 1];
+}
+
+/**
+ * @param array{id:?int, text:string, offset:int, end:int} $token
+ */
+function isClassNameToken(array $token): bool
+{
+    return $token['id'] === T_STRING
+        || $token['id'] === T_NAME_QUALIFIED
+        || $token['id'] === T_NAME_FULLY_QUALIFIED;
 }
 
 /**
@@ -572,54 +663,42 @@ function looksLikeEndpointExpression(string $expression): bool
  */
 function rewriteClientConstructors(string $source): array
 {
-    $tokens  = tokenizeWithOffsets($source);
-    $edits   = [];
-    $changes = ['Client constructor to Endpoint' => 0];
+    $tokens   = tokenizeWithOffsets($source);
+    $edits    = [];
+    $changes  = ['Client constructor to Endpoint' => 0];
     $warnings = [];
     $needs    = [];
     $count    = count($tokens);
+    $index    = 0;
 
-    for ($i = 0; $i < $count; $i++) {
-        $token = $tokens[$i];
+    while ($index < $count) {
+        $token = $tokens[$index];
         if ($token['id'] !== T_NEW) {
+            $index++;
             continue;
         }
 
-        $classIndex = findNextSignificantToken($tokens, $i + 1);
-        if ($classIndex === null) {
+        $classIndex = findNextSignificantToken($tokens, $index + 1);
+        if ($classIndex === null || !isClassNameToken($tokens[$classIndex])) {
+            $index++;
             continue;
         }
 
-        $classToken = $tokens[$classIndex];
-        if ($classToken['id'] !== T_STRING && $classToken['id'] !== T_NAME_QUALIFIED && $classToken['id'] !== T_NAME_FULLY_QUALIFIED) {
-            continue;
-        }
-
-        $className = shortClassName($classToken['text']);
+        $className = shortClassName($tokens[$classIndex]['text']);
         if (!in_array($className, ['Mqtt3Client', 'Mqtt5Client'], true)) {
+            $index++;
             continue;
         }
 
         $openIndex = findNextSignificantToken($tokens, $classIndex + 1);
         if ($openIndex === null || $tokens[$openIndex]['text'] !== '(') {
+            $index++;
             continue;
         }
 
-        $depth    = 0;
-        $closeIndex = null;
-        for ($j = $openIndex; $j < $count; $j++) {
-            if ($tokens[$j]['text'] === '(') {
-                $depth++;
-            } elseif ($tokens[$j]['text'] === ')') {
-                $depth--;
-                if ($depth === 0) {
-                    $closeIndex = $j;
-                    break;
-                }
-            }
-        }
-
+        $closeIndex = findMatchingParenthesisToken($tokens, $openIndex);
         if ($closeIndex === null) {
+            $index++;
             continue;
         }
 
@@ -627,24 +706,21 @@ function rewriteClientConstructors(string $source): array
         $argumentsEnd   = $tokens[$closeIndex]['offset'];
         $rawArguments   = substr($source, $argumentsStart, $argumentsEnd - $argumentsStart);
 
-        if (trim($rawArguments) === '') {
-            $i = $closeIndex;
-            continue;
-        }
-
-        $rewritten = rewriteConstructorArguments($className, $rawArguments, $warnings);
-        if ($rewritten !== null) {
-            $edits[] = [
-                'offset'      => $argumentsStart,
-                'length'      => $argumentsEnd - $argumentsStart,
-                'replacement' => $rewritten,
-            ];
-            $changes['Client constructor to Endpoint']++;
-            $needs[] = 'PhpMqtt\\Client\\Endpoint';
+        if (trim($rawArguments) !== '') {
+            $rewritten = rewriteConstructorArguments($className, $rawArguments, $warnings);
+            if ($rewritten !== null) {
+                $edits[] = [
+                    'offset'      => $argumentsStart,
+                    'length'      => $argumentsEnd - $argumentsStart,
+                    'replacement' => $rewritten,
+                ];
+                $changes['Client constructor to Endpoint']++;
+                $needs[] = 'PhpMqtt\\Client\\Endpoint';
+            }
         }
 
         // Skip nested constructor matches so argument edits cannot overlap.
-        $i = $closeIndex;
+        $index = $closeIndex + 1;
     }
 
     usort($edits, static fn (array $a, array $b): int => $b['offset'] <=> $a['offset']);
@@ -659,6 +735,34 @@ function rewriteClientConstructors(string $source): array
         'warnings' => $warnings,
         'needs'    => $needs,
     ];
+}
+
+/**
+ * Returns the index of the matching closing parenthesis for the given opening token.
+ *
+ * @param array<int, array{id:?int, text:string, offset:int, end:int}> $tokens
+ */
+function findMatchingParenthesisToken(array $tokens, int $openIndex): ?int
+{
+    $depth = 0;
+    $count = count($tokens);
+    $index = $openIndex;
+
+    while ($index < $count) {
+        if ($tokens[$index]['text'] === '(') {
+            $depth++;
+        } elseif ($tokens[$index]['text'] === ')') {
+            $depth--;
+
+            if ($depth === 0) {
+                return $index;
+            }
+        }
+
+        $index++;
+    }
+
+    return null;
 }
 
 /**
@@ -808,44 +912,57 @@ function findHeaderInsertOffset(string $source): int
     $tokens      = tokenizeWithOffsets($source);
     $count       = count($tokens);
     $insertAfter = 0;
+    $index       = 0;
 
-    for ($i = 0; $i < $count; $i++) {
-        $token = $tokens[$i];
+    while ($index < $count) {
+        $token = $tokens[$index];
 
         if ($token['id'] === T_OPEN_TAG) {
             $insertAfter = $token['end'];
+            $index++;
             continue;
         }
 
         if (isWhitespaceOrComment($token)) {
+            $index++;
             continue;
         }
 
-        if (in_array($token['id'], [T_DECLARE, T_NAMESPACE, T_USE], true)) {
-            $j = $i;
-            while ($j < $count) {
-                if ($tokens[$j]['text'] === ';') {
-                    $insertAfter = $tokens[$j]['end'];
-                    $i = $j;
-                    continue 2;
-                }
-
-                if ($tokens[$j]['text'] === '{') {
-                    $insertAfter = $tokens[$j]['end'];
-                    $i = $j;
-                    break;
-                }
-
-                $j++;
-            }
-
-            continue;
+        if (!in_array($token['id'], [T_DECLARE, T_NAMESPACE, T_USE], true)) {
+            break;
         }
 
-        break;
+        $statementEnd = findStatementTerminatorToken($tokens, $index);
+        if ($statementEnd === null) {
+            break;
+        }
+
+        $insertAfter = $tokens[$statementEnd]['end'];
+        $index       = $statementEnd + 1;
     }
 
     return $insertAfter;
+}
+
+/**
+ * Returns the index of the next semicolon or opening brace starting at the given token.
+ *
+ * @param array<int, array{id:?int, text:string, offset:int, end:int}> $tokens
+ */
+function findStatementTerminatorToken(array $tokens, int $start): ?int
+{
+    $count = count($tokens);
+    $index = $start;
+
+    while ($index < $count) {
+        if ($tokens[$index]['text'] === ';' || $tokens[$index]['text'] === '{') {
+            return $index;
+        }
+
+        $index++;
+    }
+
+    return null;
 }
 
 /**
@@ -955,11 +1072,9 @@ function main(array $argv): int
             fwrite(STDOUT, "    warning: {$warning}\n");
         }
 
-        if ($options['mode'] === 'write') {
-            if (file_put_contents($file, $result['source']) === false) {
-                fwrite(STDERR, "Could not write {$file}\n");
-                return 2;
-            }
+        if ($options['mode'] === 'write' && file_put_contents($file, $result['source']) === false) {
+            fwrite(STDERR, "Could not write {$file}\n");
+            return 2;
         }
     }
 
