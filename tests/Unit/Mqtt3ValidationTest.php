@@ -16,6 +16,7 @@ use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt3ProtocolVersion;
 use PhpMqtt\Client\Persistence\SubscriptionRecord;
+use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 use PHPUnit\Framework\TestCase;
 use Tests\Fakes\FakeClock;
@@ -461,16 +462,130 @@ class Mqtt3ValidationTest extends TestCase
     /**
      * @return array<string, array{string}>
      */
-    public function invalidTopicProvider(): array
+    public function invalidTopicNameProvider(): array
     {
         return [
             'empty' => [''],
-            'NUL' => ["topic\0name"],
-            'invalid UTF-8' => ["topic\xFFname"],
-            'surrogate' => ["topic\xED\xA0\x80name"],
-            'wildcard hash' => ['topic/#'],
-            'wildcard plus' => ['topic/+'],
-            'too long' => [str_repeat('t', 65_536)],
+            'NUL only' => ["\0"],
+            'NUL in topic' => ["topic\0name"],
+            'invalid UTF-8 byte' => ["topic\xFFname"],
+            'UTF-8 continuation byte' => ["topic\x80name"],
+            'truncated UTF-8 sequence' => ["topic\xC3"],
+            'overlong UTF-8 sequence' => ["topic\xC0\xAFname"],
+            'UTF-8 surrogate' => ["topic\xED\xA0\x80name"],
+            'UTF-8 beyond Unicode range' => ["topic\xF4\x90\x80\x80name"],
+            'single-level wildcard' => ['topic/+'],
+            'single-level wildcard only' => ['+'],
+            'multi-level wildcard' => ['topic/#'],
+            'multi-level wildcard only' => ['#'],
+            'mixed wildcards' => ['topic/+/#'],
+            'wildcard characters inside levels' => ['topic/level+/level#'],
+            'ASCII length 65536' => [str_repeat('t', 65_536)],
+            'multibyte length 65536' => [str_repeat('é', 32_768)],
+        ];
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function validTopicNameProvider(): array
+    {
+        return [
+            'single character' => ['a'],
+            'multiple levels' => ['sensors/temperature'],
+            'leading separator' => ['/sensors/temperature'],
+            'trailing separator' => ['sensors/temperature/'],
+            'adjacent separators' => ['sensors//temperature'],
+            'separator only' => ['/'],
+            'space' => ['Accounts payable'],
+            'multibyte UTF-8' => ["sensors/\xC3\xA9"],
+            'BOM preserved' => ["\xEF\xBB\xBFsensors/temperature"],
+            'dollar prefix' => ['$SYS/broker/load'],
+            'ASCII length 65535' => [str_repeat('t', 65_535)],
+            'multibyte length 65535' => [str_repeat('é', 32_767) . 'a'],
+        ];
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function invalidTopicFilterProvider(): array
+    {
+        return [
+            'empty' => [''],
+            'NUL only' => ["\0"],
+            'NUL in filter' => ["filter\0name"],
+            'invalid UTF-8 byte' => ["filter\xFFname"],
+            'UTF-8 continuation byte' => ["filter\x80name"],
+            'truncated UTF-8 sequence' => ["filter\xC3"],
+            'overlong UTF-8 sequence' => ["filter\xC0\xAFname"],
+            'UTF-8 surrogate' => ["filter\xED\xA0\x80name"],
+            'UTF-8 beyond Unicode range' => ["filter\xF4\x90\x80\x80name"],
+            'multi-level wildcard not last' => ['invalid/#/filter'],
+            'multi-level wildcard at first level' => ['#/filter'],
+            'multi-level wildcard trailing separator' => ['#/'],
+            'multi-level wildcard with suffix' => ['filter#'],
+            'multi-level wildcard partial level' => ['invalid/#filter'],
+            'multi-level wildcard in middle level' => ['a/#/b'],
+            'multi-level wildcard followed by single-level' => ['a/#/+'],
+            'single-level wildcard embedded in text' => ['invalid+filter'],
+            'single-level wildcard prefix text' => ['+filter'],
+            'single-level wildcard suffix text' => ['filter+'],
+            'single-level wildcard partial middle level' => ['a/+filter/b'],
+            'single-level wildcard partial last level' => ['a/filter+'],
+            'single-level wildcard doubled' => ['a/++/b'],
+            'single-level wildcard with space' => ['a/+ /b'],
+            'single-level wildcard partial level before multi-level' => ['a/+filter/#'],
+            'ASCII length 65536' => [str_repeat('f', 65_536)],
+            'multibyte length 65536' => [str_repeat('é', 32_768)],
+        ];
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public function validTopicFilterProvider(): array
+    {
+        return [
+            'single character' => ['a'],
+            'multi-level wildcard only' => ['#'],
+            'multi-level wildcard after level' => ['a/#'],
+            'multi-level wildcard after nested level' => ['sport/tennis/player1/#'],
+            'leading separator multi-level wildcard' => ['/#'],
+            'single-level wildcard only' => ['+'],
+            'single-level wildcard first level' => ['+/a'],
+            'single-level wildcard last level' => ['a/+'],
+            'single-level wildcard middle level' => ['sport/+/player1'],
+            'multiple single-level wildcards' => ['+/+/+'],
+            'single-level and multi-level wildcards' => ['a/+/#'],
+            'leading separator single-level wildcard' => ['/+'],
+            'trailing separator single-level wildcard' => ['+/'],
+            'separator only' => ['/'],
+            'adjacent separators' => ['a//b'],
+            'double separator only' => ['//'],
+            'leading separator' => ['/finance'],
+            'trailing separator' => ['finance/'],
+            'space and wildcard' => ['Accounts payable/+'],
+            'multibyte UTF-8' => ["sensors/\xC3\xA9/+"],
+            'BOM preserved' => ["\xEF\xBB\xBFsensors/#"],
+            'dollar prefix' => ['$SYS/#'],
+            'ASCII length 65535' => [str_repeat('f', 65_535)],
+            'multibyte length 65535' => [str_repeat('é', 32_767) . 'a'],
+        ];
+    }
+
+    /**
+     * @return array<string, array{string, string, string}>
+     */
+    public function wildcardFilterGoldenProvider(): array
+    {
+        return [
+            '#' => ['#', '8206002a0001', 'a205002a0001'],
+            'a/#' => ['a/#', '8208002a0003', 'a207002a0003'],
+            '+' => ['+', '8206002a0001', 'a205002a0001'],
+            'a/+/b' => ['a/+/b', '820a002a0005', 'a209002a0005'],
+            'a/+/#' => ['a/+/#', '820a002a0005', 'a209002a0005'],
+            '+/+' => ['+/+', '8208002a0003', 'a207002a0003'],
         ];
     }
 
@@ -480,19 +595,42 @@ class Mqtt3ValidationTest extends TestCase
     public function testProcessorsRejectInvalidPublishTopics(Mqtt3ProtocolVersion $protocol): void
     {
         $processor     = $this->processorFor($protocol);
-        $invalidTopics = $this->invalidTopicProvider();
+        $invalidTopics = $this->invalidTopicNameProvider();
         $rejected      = 0;
 
         foreach ($invalidTopics as [$topic]) {
             try {
                 $processor->buildPublishMessage($topic, 'payload', 0, false);
                 $this->fail('Expected an invalid publish topic to be rejected.');
-            } catch (\InvalidArgumentException) {
+            } catch (\InvalidArgumentException $exception) {
+                $this->assertStringContainsString('topic name', $exception->getMessage());
                 $rejected++;
             }
         }
 
-        $this->assertSame(7, $rejected);
+        $this->assertSame(17, $rejected);
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testProcessorsAcceptValidPublishTopicNames(Mqtt3ProtocolVersion $protocol): void
+    {
+        $processor = $this->processorFor($protocol);
+
+        foreach ($this->validTopicNameProvider() as [$topic]) {
+            $packet = $processor->buildPublishMessage($topic, 'payload', 0, false);
+            $body   = pack('n', strlen($topic)) . $topic . 'payload';
+
+            $this->assertSame(chr(0x30) . $this->encodeRemainingLength(strlen($body)) . $body, $packet);
+
+            $parsed = $processor->parseAndValidateMessage($this->publishPacket($topic, 'payload'));
+
+            $this->assertNotNull($parsed);
+            $this->assertSame(MessageType::PUBLISH, $parsed->getType());
+            $this->assertSame($topic, $parsed->getTopic());
+            $this->assertSame('payload', $parsed->getContent());
+        }
     }
 
     /**
@@ -500,11 +638,14 @@ class Mqtt3ValidationTest extends TestCase
      */
     public function testProcessorsRejectInvalidInboundPublishTopics(Mqtt3ProtocolVersion $protocol): void
     {
-        $processor    = $this->processorFor($protocol);
-        $invalidTopics = ['', "topic\0name", "topic\xFFname", "topic\xED\xA0\x80name", 'topic/#', 'topic/+'];
-        $rejected     = 0;
+        $processor     = $this->processorFor($protocol);
+        $invalidTopics = array_filter(
+            $this->invalidTopicNameProvider(),
+            static fn (array $case): bool => strlen($case[0]) <= 65_535
+        );
+        $rejected      = 0;
 
-        foreach ($invalidTopics as $topic) {
+        foreach ($invalidTopics as [$topic]) {
             try {
                 $processor->parseAndValidateMessage($this->publishPacket($topic, 'payload'));
                 $this->fail('Expected an invalid PUBLISH topic to be rejected.');
@@ -513,7 +654,35 @@ class Mqtt3ValidationTest extends TestCase
             }
         }
 
-        $this->assertSame(6, $rejected);
+        $this->assertSame(15, $rejected);
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testProcessorsRejectMalformedInboundPublishTopicLengths(Mqtt3ProtocolVersion $protocol): void
+    {
+        $processor = $this->processorFor($protocol);
+        $packets   = [
+            'empty body' => chr(0x30) . chr(0x00),
+            'one-byte body' => chr(0x30) . chr(0x01) . chr(0x00),
+            'zero-length topic without payload' => chr(0x30) . chr(0x02) . chr(0x00) . chr(0x00),
+            'declared topic length exceeds packet' => chr(0x30) . chr(0x04) . chr(0x00) . chr(0x05) . 'ab',
+            'declared maximum topic length exceeds packet' => chr(0x30) . chr(0x04) . chr(0xFF) . chr(0xFF) . 'ab',
+        ];
+        $rejected  = 0;
+
+        foreach ($packets as $label => $packet) {
+            try {
+                $processor->parseAndValidateMessage($packet);
+                $this->fail(sprintf('Expected %s to be rejected.', $label));
+            } catch (ProtocolViolationException $exception) {
+                $this->assertNotSame('', $exception->getMessage());
+                $rejected++;
+            }
+        }
+
+        $this->assertSame(5, $rejected);
     }
 
     /**
@@ -521,36 +690,70 @@ class Mqtt3ValidationTest extends TestCase
      */
     public function testProcessorsRejectInvalidTopicFilters(Mqtt3ProtocolVersion $protocol): void
     {
-        $processor = $this->processorFor($protocol);
-
-        $invalidFilters = [
-            '',
-            "filter\0name",
-            "filter\xFFname",
-            "filter\xC0\xAFname",
-            'invalid/#/filter',
-            'invalid+filter',
-            str_repeat('f', 65_536),
-        ];
+        $processor      = $this->processorFor($protocol);
+        $invalidFilters = $this->invalidTopicFilterProvider();
         $rejected       = 0;
 
-        foreach ($invalidFilters as $filter) {
+        foreach ($invalidFilters as [$filter]) {
             try {
                 $processor->buildSubscribeMessage(1, [new SubscriptionRecord($filter, 0)]);
                 $this->fail('Expected an invalid SUBSCRIBE topic filter to be rejected.');
-            } catch (\InvalidArgumentException) {
+            } catch (\InvalidArgumentException $exception) {
+                $this->assertStringContainsString('topic filter', $exception->getMessage());
                 $rejected++;
             }
 
             try {
                 $processor->buildUnsubscribeMessage(1, [$filter]);
                 $this->fail('Expected an invalid UNSUBSCRIBE topic filter to be rejected.');
-            } catch (\InvalidArgumentException) {
+            } catch (\InvalidArgumentException $exception) {
+                $this->assertStringContainsString('topic filter', $exception->getMessage());
                 $rejected++;
             }
         }
 
-        $this->assertSame(14, $rejected);
+        $this->assertSame(52, $rejected);
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testProcessorsAcceptValidTopicFilters(Mqtt3ProtocolVersion $protocol): void
+    {
+        $processor = $this->processorFor($protocol);
+
+        foreach ($this->validTopicFilterProvider() as [$filter]) {
+            $subscribeBody = pack('n', 42) . pack('n', strlen($filter)) . $filter . "\x01";
+            $this->assertSame(
+                chr(0x82) . $this->encodeRemainingLength(strlen($subscribeBody)) . $subscribeBody,
+                $processor->buildSubscribeMessage(42, [new SubscriptionRecord($filter, 1)])
+            );
+
+            $unsubscribeBody = pack('n', 42) . pack('n', strlen($filter)) . $filter;
+            $this->assertSame(
+                chr(0xa2) . $this->encodeRemainingLength(strlen($unsubscribeBody)) . $unsubscribeBody,
+                $processor->buildUnsubscribeMessage(42, [$filter])
+            );
+        }
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testProcessorsEncodeWildcardFiltersAsGoldenWireBytes(Mqtt3ProtocolVersion $protocol): void
+    {
+        $processor = $this->processorFor($protocol);
+
+        foreach ($this->wildcardFilterGoldenProvider() as [$filter, $expectedSubscribeHex, $expectedUnsubscribeHex]) {
+            $this->assertSame(
+                hex2bin($expectedSubscribeHex) . $filter . "\x01",
+                $processor->buildSubscribeMessage(42, [new SubscriptionRecord($filter, 1)])
+            );
+            $this->assertSame(
+                hex2bin($expectedUnsubscribeHex) . $filter,
+                $processor->buildUnsubscribeMessage(42, [$filter])
+            );
+        }
     }
 
     /**
@@ -581,14 +784,33 @@ class Mqtt3ValidationTest extends TestCase
     /**
      * @dataProvider protocolProvider
      */
-    public function testProcessorsAcceptValidTopicAndFilterLengthBoundary(Mqtt3ProtocolVersion $protocol): void
+    public function testProcessorsEncodeBoundaryTopicAndFilterLengthsAsGoldenWireBytes(Mqtt3ProtocolVersion $protocol): void
     {
         $processor = $this->processorFor($protocol);
-        $value     = str_repeat('a', 65_535);
+        $value     = str_repeat('t', 65_535);
 
-        $this->assertNotSame('', $processor->buildPublishMessage($value, 'payload', 0, false));
-        $this->assertNotSame('', $processor->buildSubscribeMessage(1, [new SubscriptionRecord($value, 0)]));
-        $this->assertNotSame('', $processor->buildUnsubscribeMessage(1, [$value]));
+        $this->assertSame(
+            hex2bin('30828004ffff') . $value . 'p',
+            $processor->buildPublishMessage($value, 'p', 0, false)
+        );
+        $this->assertSame(
+            hex2bin('82848004002affff') . $value . "\x01",
+            $processor->buildSubscribeMessage(42, [new SubscriptionRecord($value, 1)])
+        );
+        $this->assertSame(
+            hex2bin('a2838004002affff') . $value,
+            $processor->buildUnsubscribeMessage(42, [$value])
+        );
+
+        $multibyteValue = str_repeat('é', 32_767) . 'a';
+        $this->assertSame(
+            hex2bin('30828004ffff') . $multibyteValue . 'p',
+            $processor->buildPublishMessage($multibyteValue, 'p', 0, false)
+        );
+        $this->assertSame(
+            hex2bin('82848004002affff') . $multibyteValue . "\x01",
+            $processor->buildSubscribeMessage(42, [new SubscriptionRecord($multibyteValue, 1)])
+        );
 
         $parsed = $processor->parseAndValidateMessage($this->publishPacket($value, 'payload'));
         $this->assertSame($value, $parsed?->getTopic());
@@ -597,20 +819,58 @@ class Mqtt3ValidationTest extends TestCase
     /**
      * @dataProvider protocolProvider
      */
+    public function testProcessorsEncodeUtf8TopicsAndFiltersAsGoldenWireBytes(Mqtt3ProtocolVersion $protocol): void
+    {
+        $processor = $this->processorFor($protocol);
+        $topic     = "sensors/\xC3\xA9";
+        $filter    = "sensors/\xC3\xA9/#";
+
+        $this->assertSame(
+            hex2bin('300d000a') . $topic . 'x',
+            $processor->buildPublishMessage($topic, 'x', 0, false)
+        );
+        $this->assertSame(
+            hex2bin('8211002a000c') . $filter . "\x01",
+            $processor->buildSubscribeMessage(42, [new SubscriptionRecord($filter, 1)])
+        );
+        $this->assertSame(
+            hex2bin('a210002a000c') . $filter,
+            $processor->buildUnsubscribeMessage(42, [$filter])
+        );
+        $this->assertSame(
+            hex2bin('820e002a0003612f23010003622f2b02'),
+            $processor->buildSubscribeMessage(42, [
+                new SubscriptionRecord('a/#', 1),
+                new SubscriptionRecord('b/+', 2),
+            ])
+        );
+        $this->assertSame(
+            hex2bin('a20c002a0003612f230003622f2b'),
+            $processor->buildUnsubscribeMessage(42, ['a/#', 'b/+'])
+        );
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
     public function testClientRejectsInvalidPublishTopicsBeforeAnyWireWrite(Mqtt3ProtocolVersion $protocol): void
     {
-        $client = $this->connectedClient($protocol);
+        $client     = $this->connectedClient($protocol);
+        $sentBefore = $client->getSentBytes();
 
-        foreach (['', "topic\0name", "topic\xFFname", "topic\xED\xA0\x80name", 'topic/#', 'topic/+', str_repeat('t', 65_536)] as $topic) {
-            try {
-                $client->publish($topic, 'payload');
-                $this->fail('Expected an invalid publish topic to be rejected.');
-            } catch (\InvalidArgumentException) {
-                // Expected.
+        foreach ($this->invalidTopicNameProvider() as [$topic]) {
+            foreach ([QualityOfService::AT_MOST_ONCE, QualityOfService::AT_LEAST_ONCE, QualityOfService::EXACTLY_ONCE] as $qualityOfService) {
+                try {
+                    $client->publish($topic, 'payload', $qualityOfService, true);
+                    $this->fail('Expected an invalid publish topic to be rejected.');
+                } catch (\InvalidArgumentException $exception) {
+                    $this->assertStringContainsString('topic name', $exception->getMessage());
+                }
             }
         }
 
         $this->assertSame([], $client->testTransport->written);
+        $this->assertSame($sentBefore, $client->getSentBytes());
         $this->assertSame(0, $client->testRepository->countPendingOutgoing());
     }
 
@@ -619,43 +879,138 @@ class Mqtt3ValidationTest extends TestCase
      */
     public function testClientRejectsInvalidSubscribeAndUnsubscribeFiltersBeforeAnyWireWrite(Mqtt3ProtocolVersion $protocol): void
     {
-        $client = $this->connectedClient($protocol);
+        $client     = $this->connectedClient($protocol);
+        $sentBefore = $client->getSentBytes();
+        $delivered  = [];
+        $callback   = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = [$topic, $message];
+        };
 
-        $invalidFilters = [
-            '',
-            "filter\0name",
-            "filter\xFFname",
-            "filter\xC0\xAFname",
-            'invalid/#/filter',
-            'invalid+filter',
-            str_repeat('f', 65_536),
-        ];
-
-        foreach ($invalidFilters as $filter) {
+        foreach ($this->invalidTopicFilterProvider() as [$filter]) {
             foreach (['subscribe', 'unsubscribe'] as $method) {
                 try {
                     if ($method === 'subscribe') {
-                        $client->subscribe($filter);
+                        $client->subscribe($filter, $callback, QualityOfService::AT_LEAST_ONCE);
                     } else {
                         $client->unsubscribe($filter);
                     }
                     $this->fail('Expected an invalid topic filter to be rejected.');
-                } catch (\InvalidArgumentException) {
-                    // Expected.
+                } catch (\InvalidArgumentException $exception) {
+                    $this->assertStringContainsString('topic filter', $exception->getMessage());
                 }
             }
         }
 
         $this->assertSame([], $client->testTransport->written);
+        $this->assertSame($sentBefore, $client->getSentBytes());
+        $this->assertSame([], $delivered);
         $this->assertSame(0, $client->testRepository->countPendingOutgoing());
+        $this->assertSame(0, $client->testRepository->countSubscriptions());
+    }
 
-        $boundaryFilter = str_repeat('f', 65_535);
-        $client->subscribe($boundaryFilter);
-        $this->assertCount(1, $client->testTransport->written);
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testClientAcceptsValidPublishTopicsAndWritesExactWireBytes(Mqtt3ProtocolVersion $protocol): void
+    {
+        foreach ($this->validTopicNameProvider() as $label => [$topic]) {
+            $client = $this->connectedClient($protocol);
+            $client->publish($topic, 'x', QualityOfService::AT_MOST_ONCE, false);
 
-        $client->testTransport->written = [];
-        $client->unsubscribe($boundaryFilter);
-        $this->assertCount(1, $client->testTransport->written);
+            $body     = pack('n', strlen($topic)) . $topic . 'x';
+            $expected = chr(0x30) . $this->encodeRemainingLength(strlen($body)) . $body;
+
+            $this->assertSame([$expected], $client->testTransport->written, $label);
+        }
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testClientAcceptsValidTopicFiltersAndWritesExactWireBytes(Mqtt3ProtocolVersion $protocol): void
+    {
+        foreach ($this->validTopicFilterProvider() as $label => [$filter]) {
+            $subscriber = $this->connectedClient($protocol);
+            $subscriber->subscribe($filter, null, QualityOfService::AT_LEAST_ONCE);
+
+            $subscribeBody = pack('n', 1) . pack('n', strlen($filter)) . $filter . "\x01";
+            $expected      = chr(0x82) . $this->encodeRemainingLength(strlen($subscribeBody)) . $subscribeBody;
+
+            $this->assertSame([$expected], $subscriber->testTransport->written, $label);
+
+            $unsubscriber = $this->connectedClient($protocol);
+            $unsubscriber->unsubscribe($filter);
+
+            $unsubscribeBody = pack('n', 1) . pack('n', strlen($filter)) . $filter;
+            $expected        = chr(0xa2) . $this->encodeRemainingLength(strlen($unsubscribeBody)) . $unsubscribeBody;
+
+            $this->assertSame([$expected], $unsubscriber->testTransport->written, $label);
+        }
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testClientEncodesTopicsAndFiltersAsGoldenWireBytes(Mqtt3ProtocolVersion $protocol): void
+    {
+        $topic  = "sensors/\xC3\xA9";
+        $filter = "sensors/\xC3\xA9/#";
+
+        $publisher = $this->connectedClient($protocol);
+        $publisher->publish($topic, 'x');
+        $this->assertSame(hex2bin('300d000a') . $topic . 'x', $publisher->testTransport->written[0]);
+
+        $subscriber = $this->connectedClient($protocol);
+        $subscriber->subscribe($filter, null, QualityOfService::AT_LEAST_ONCE);
+        $this->assertSame(hex2bin('82110001000c') . $filter . "\x01", $subscriber->testTransport->written[0]);
+
+        $unsubscriber = $this->connectedClient($protocol);
+        $unsubscriber->unsubscribe($filter);
+        $this->assertSame(hex2bin('a2100001000c') . $filter, $unsubscriber->testTransport->written[0]);
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testClientEncodesBoundaryTopicAndFilterLengthsAsGoldenWireBytes(Mqtt3ProtocolVersion $protocol): void
+    {
+        $value = str_repeat('t', 65_535);
+
+        $publisher = $this->connectedClient($protocol);
+        $publisher->publish($value, 'p');
+        $this->assertSame(hex2bin('30828004ffff') . $value . 'p', $publisher->testTransport->written[0]);
+
+        $subscriber = $this->connectedClient($protocol);
+        $subscriber->subscribe($value, null, QualityOfService::AT_LEAST_ONCE);
+        $this->assertSame(hex2bin('828480040001ffff') . $value . "\x01", $subscriber->testTransport->written[0]);
+
+        $unsubscriber = $this->connectedClient($protocol);
+        $unsubscriber->unsubscribe($value);
+        $this->assertSame(hex2bin('a28380040001ffff') . $value, $unsubscriber->testTransport->written[0]);
+
+        $multibytePublisher = $this->connectedClient($protocol);
+        $multibyteValue     = str_repeat('é', 32_767) . 'a';
+        $multibytePublisher->publish($multibyteValue, 'p');
+        $this->assertSame(hex2bin('30828004ffff') . $multibyteValue . 'p', $multibytePublisher->testTransport->written[0]);
+
+        $multibyteSubscriber = $this->connectedClient($protocol);
+        $multibyteSubscriber->subscribe($multibyteValue, null, QualityOfService::AT_LEAST_ONCE);
+        $this->assertSame(hex2bin('828480040001ffff') . $multibyteValue . "\x01", $multibyteSubscriber->testTransport->written[0]);
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testClientAcceptsBoundaryLengthInboundPublishTopic(Mqtt3ProtocolVersion $protocol): void
+    {
+        $client = $this->connectedClient($protocol);
+        $topic  = str_repeat('t', 65_535);
+        $client->testTransport->reads = [$this->publishPacket($topic, 'x')];
+
+        $client->loopOnce(0.0);
+
+        $this->assertTrue($client->isConnected());
+        $this->assertSame([], $client->testTransport->written);
     }
 
     /**
@@ -699,21 +1054,37 @@ class Mqtt3ValidationTest extends TestCase
      */
     public function testClientClosesTransportOnInboundProtocolViolation(Mqtt3ProtocolVersion $protocol): void
     {
-        foreach (['', "topic\0name", "topic\xFFname", "topic\xED\xA0\x80name", 'topic/#', 'topic/+'] as $topic) {
-            $client = $this->connectedClient($protocol);
+        $packets = [];
+
+        foreach ($this->invalidTopicNameProvider() as $label => [$topic]) {
+            if (strlen($topic) <= 65_535) {
+                $packets['invalid topic: ' . $label] = $this->publishPacket($topic, 'payload');
+            }
+        }
+
+        $packets['empty body']                        = chr(0x30) . chr(0x00);
+        $packets['one-byte body']                     = chr(0x30) . chr(0x01) . chr(0x00);
+        $packets['zero-length topic without payload'] = chr(0x30) . chr(0x02) . chr(0x00) . chr(0x00);
+        $packets['declared topic length exceeds packet']         = chr(0x30) . chr(0x04) . chr(0x00) . chr(0x05) . 'ab';
+        $packets['declared maximum topic length exceeds packet'] = chr(0x30) . chr(0x04) . chr(0xFF) . chr(0xFF) . 'ab';
+
+        foreach ($packets as $label => $packet) {
+            $client     = $this->connectedClient($protocol);
+            $sentBefore = $client->getSentBytes();
             $client->testTransport->written = [];
-            $client->testTransport->reads   = [$this->publishPacket($topic, 'payload')];
+            $client->testTransport->reads   = [$packet];
 
             try {
                 $client->loopOnce(0.0);
-                $this->fail('Expected a protocol violation for an invalid inbound PUBLISH topic.');
-            } catch (ProtocolViolationException) {
-                // Expected.
+                $this->fail(sprintf('Expected a protocol violation for [%s].', $label));
+            } catch (ProtocolViolationException $exception) {
+                $this->assertNotSame('', $exception->getMessage(), $label);
             }
 
-            $this->assertFalse($client->isConnected());
-            $this->assertFalse($client->testTransport->isConnected());
-            $this->assertSame([], $client->testTransport->written);
+            $this->assertFalse($client->isConnected(), $label);
+            $this->assertFalse($client->testTransport->isConnected(), $label);
+            $this->assertSame([], $client->testTransport->written, $label);
+            $this->assertSame($sentBefore, $client->getSentBytes(), $label);
 
             try {
                 $client->publish('events/after', 'payload');
