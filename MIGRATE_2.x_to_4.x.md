@@ -16,6 +16,7 @@ The package requires PHP 8.3 or higher in all supported versions of this guide.
 
 ## Quick checklist for 3.x users
 
+> [!IMPORTANT]
 > **Likelihood of impact: item 1 is mandatory for every application.** Item 2 applies to TLS
 > connections, item 3 only to custom transport code and item 4 only to custom repositories.
 
@@ -30,6 +31,7 @@ The package requires PHP 8.3 or higher in all supported versions of this guide.
 
 ## Migrating from 2.x to 3.x
 
+> [!IMPORTANT]
 > **Likelihood of impact: high for 2.x applications.** Every application moving from 2.x to 3.x or
 > later must rename the client class and update enums, `MessageType` checks and QoS constants.
 
@@ -104,12 +106,14 @@ Additional v3 changes to account for:
 
 ## Migrating from 3.x to 4.x
 
+> [!IMPORTANT]
 > **Likelihood of impact: depends on the change.** Client construction is mandatory for every
 > application. TLS, custom transports and custom repositories only affect applications that use
 > those features.
 
 ### Client construction and named arguments
 
+> [!IMPORTANT]
 > **Likelihood of impact: mandatory.** Every application that constructs `Mqtt3Client` or
 > `Mqtt5Client` must replace the `host` and `port` arguments with an `Endpoint`.
 
@@ -174,6 +178,7 @@ These getters and seams are preserved:
 
 ### Endpoint schemes and TLS
 
+> [!IMPORTANT]
 > **Likelihood of impact: high for TLS users.** Applications using TLS must move their TLS settings
 > from `ConnectionSettings` to `TlsSettings`. Plain TCP applications only need the endpoint
 > constructor change from the previous section.
@@ -274,6 +279,7 @@ will, username and password, and `setMqtt5Options()`.
 
 ### Custom transports and transport factories
 
+> [!NOTE]
 > **Likelihood of impact: very low.** Only applications that construct `StreamTransport` directly,
 > subclass it or implement a custom transport factory are affected. Most applications use the default
 > transport and need no changes.
@@ -336,6 +342,7 @@ transport that needs TLS configuration must accept it in its own constructor.
 
 ### Repositories and durable session state
 
+> [!NOTE]
 > **Likelihood of impact: very low.** Most applications use the built-in repositories and are
 > unaffected. Only custom `Contracts\Repository` implementations need the migration described below.
 
@@ -388,6 +395,7 @@ records in `PhpMqtt\Client\Persistence`:
 
 ### Behavior changes to review
 
+> [!NOTE]
 > **Likelihood of impact: very low.** Most applications will not notice these changes. Review this
 > list if you depend on edge-case MQTT 3 validation, malformed packet handling, topic aliases or
 > request and response properties.
