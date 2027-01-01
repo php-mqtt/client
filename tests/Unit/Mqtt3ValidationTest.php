@@ -156,7 +156,6 @@ class Mqtt3ValidationTest extends TestCase
     public function testProcessorBuildConnectMessageEnforcesStringLimitsAndValidatesNonConnectFields(): void
     {
         $processor311 = new Mqtt311MessageProcessor('test-client', new Logger('test.local', 1883, 'test-client'));
-        $processor31  = new Mqtt31MessageProcessor('test-client', new Logger('test.local', 1883, 'test-client'));
 
         $this->assertStringStartsWith(
             "\x10",
@@ -425,7 +424,8 @@ class Mqtt3ValidationTest extends TestCase
             }
         }
 
-        $this->assertSame(count($processors) * count($invalidSettings), $rejected);
+        $expected = count($processors) * count($invalidSettings);
+        $this->assertSame($expected, $rejected);
     }
 
     /**
@@ -480,10 +480,11 @@ class Mqtt3ValidationTest extends TestCase
      */
     public function testProcessorsRejectInvalidPublishTopics(Mqtt3ProtocolVersion $protocol): void
     {
-        $processor = $this->processorFor($protocol);
-        $rejected  = 0;
+        $processor     = $this->processorFor($protocol);
+        $invalidTopics = $this->invalidTopicProvider();
+        $rejected      = 0;
 
-        foreach ($this->invalidTopicProvider() as [$topic]) {
+        foreach ($invalidTopics as [$topic]) {
             try {
                 $processor->buildPublishMessage($topic, 'payload', 0, false);
                 $this->fail('Expected an invalid publish topic to be rejected.');
@@ -492,7 +493,8 @@ class Mqtt3ValidationTest extends TestCase
             }
         }
 
-        $this->assertSame(count($this->invalidTopicProvider()), $rejected);
+        $expected = count($invalidTopics);
+        $this->assertSame($expected, $rejected);
     }
 
     /**
@@ -513,7 +515,8 @@ class Mqtt3ValidationTest extends TestCase
             }
         }
 
-        $this->assertSame(count($invalidTopics), $rejected);
+        $expected = count($invalidTopics);
+        $this->assertSame($expected, $rejected);
     }
 
     /**
@@ -550,7 +553,8 @@ class Mqtt3ValidationTest extends TestCase
             }
         }
 
-        $this->assertSame(count($invalidFilters) * 2, $rejected);
+        $expected = count($invalidFilters) * 2;
+        $this->assertSame($expected, $rejected);
     }
 
     /**
