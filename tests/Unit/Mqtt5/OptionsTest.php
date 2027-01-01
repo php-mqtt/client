@@ -11,6 +11,7 @@ use PhpMqtt\Client\DisconnectOptions;
 use PhpMqtt\Client\Exceptions\ConfigurationInvalidException;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\OutboundTopicAliasPolicy;
 use PhpMqtt\Client\PayloadFormatIndicator;
 use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\ReasonCode;
@@ -107,6 +108,32 @@ class OptionsTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
 
         new PublishOptions(topicAlias: 0); // NOSONAR
+    }
+
+    public function testOutboundTopicAliasPolicyDefaultsAndValidatesMaximumAliases(): void
+    {
+        $policy = new OutboundTopicAliasPolicy();
+
+        $this->assertSame(65535, $policy->maximumAliases);
+
+        $limited = new OutboundTopicAliasPolicy(maximumAliases: 4);
+
+        $this->assertSame(4, $limited->maximumAliases);
+
+        $this->expectException(\InvalidArgumentException::class);
+
+        new OutboundTopicAliasPolicy(maximumAliases: 0); // NOSONAR
+    }
+
+    public function testMqtt5ConnectionOptionsPreserveOutboundTopicAliasPolicyAcrossConnectionModes(): void
+    {
+        $policy  = new OutboundTopicAliasPolicy(maximumAliases: 8);
+        $options = new Mqtt5ConnectionOptions(outboundTopicAliasPolicy: $policy);
+
+        $this->assertSame($policy, $options->outboundTopicAliasPolicy);
+        $this->assertSame($policy, $options->withCleanStart(true)->outboundTopicAliasPolicy);
+        $this->assertSame($policy, $options->forReconnect(120)->outboundTopicAliasPolicy);
+        $this->assertNull((new Mqtt5ConnectionOptions())->outboundTopicAliasPolicy);
     }
 
     public function testPublishOptionsRejectTooLargeTopicAlias(): void
@@ -473,7 +500,7 @@ class OptionsTest extends TestCase
 
     public function testMqtt3ClientRejectsMqtt5ConnectionOptions(): void
     {
-        $client = new Mqtt3Client(Endpoint::createTcp('localhost', 1883), 'test-client');
+        $client   = new Mqtt3Client(Endpoint::createTcp('localhost', 1883), 'test-client');
         $settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions());
 
         $this->expectException(ConfigurationInvalidException::class);
@@ -537,7 +564,7 @@ class OptionsTest extends TestCase
 
     public function testServerDisconnectValueObjectExposesPropertiesAndRedirection(): void
     {
-        $property = new UserProperty('region', 'eu');
+        $property   = new UserProperty('region', 'eu');
         $disconnect = new ServerDisconnect(
             ReasonCode::USE_ANOTHER_SERVER,
             60,

@@ -41,18 +41,29 @@ final class Mqtt5PacketGateway
     public function encodeOutboundPacket(Mqtt5Session $session, Packet $packet): string
     {
         $encoded = $this->context->codec->encode($packet);
+
+        $this->assertOutboundPacketSize($session, $packet, strlen($encoded));
+
+        return $encoded;
+    }
+
+    /**
+     * Enforces the negotiated maximum packet size for an already encoded outbound packet.
+     *
+     * @throws ProtocolViolationException
+     */
+    public function assertOutboundPacketSize(Mqtt5Session $session, Packet $packet, int $size): void
+    {
         $maximum = $session->getConnectionInfo()?->maximumPacketSize;
 
-        if ($maximum !== null && strlen($encoded) > $maximum) {
+        if ($maximum !== null && $size > $maximum) {
             throw new ProtocolViolationException(sprintf(
                 'The outbound %s packet size [%d] exceeds the maximum packet size [%d] negotiated by the broker',
                 $packet->getType()->value,
-                strlen($encoded),
+                $size,
                 $maximum
             ));
         }
-
-        return $encoded;
     }
 
     /**
@@ -196,10 +207,12 @@ final class Mqtt5PacketGateway
      *
      * @throws DataTransferException
      */
-    public function writePublishPacket(ClientRuntime $runtime, string $encoded, PublishPacket $packet): void
+    public function writePublishPacket(ClientRuntime $runtime, string $encoded, PublishPacket $packet): bool
     {
         try {
             $runtime->writeToSocket($encoded);
+
+            return true;
         } catch (DataTransferException $e) {
             if (!$runtime->getSettings()->shouldReconnectAutomatically()) {
                 throw $e;
@@ -214,11 +227,11 @@ final class Mqtt5PacketGateway
             if ($packet->qualityOfService === QualityOfService::AT_MOST_ONCE) {
                 // QoS 0 has no retry semantics. Reconnect may restore the client, but the
                 // ambiguous QoS 0 PUBLISH is not sent again.
-                return;
+                return false;
             }
 
             // QoS 1/2 messages were replayed from logical pending state while connecting.
-            return;
+            return false;
         }
     }
 

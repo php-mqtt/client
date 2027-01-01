@@ -10,6 +10,7 @@ use PhpMqtt\Client\AcknowledgementResult;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\OutboundTopicAliasPolicy;
 use PhpMqtt\Client\PayloadFormatIndicator;
 use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\ReasonCode;
@@ -119,6 +120,46 @@ class Mqtt5ClientPublishTest extends TestCase
         $this->assertSame('text/plain', $incoming['properties']['contentType']);
 
         $subscriber->send(Mqtt5Wire::puback((int) $incoming['packetId']));
+
+        $client->disconnect();
+    }
+
+    public function testClientCompressesRepeatedPublishesWithAutomaticTopicAliases(): void
+    {
+        $topic = $this->uniqueTopic('alias-compression');
+
+        $subscriber = $this->openConnection();
+        $this->connectRawClient($subscriber, $this->uniqueClientId('mqtt5-alias-sub'));
+        $subscriber->send(Mqtt5Wire::subscribe(1, [[$topic, Mqtt5Wire::subscriptionOptions(0)]]));
+        $this->assertSame([0x00], Mqtt5Wire::decodeSuback($subscriber->readPacket())['reasonCodes']);
+
+        $client = $this->createClient('mqtt5-alias-pub');
+        $client->connect((new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
+            cleanStart: true,
+            outboundTopicAliasPolicy: new OutboundTopicAliasPolicy()
+        )));
+
+        if (($client->getConnectionInfo()?->topicAliasMaximum ?? 0) < 1) {
+            $client->disconnect();
+            $this->markTestSkipped('The broker does not advertise any outbound topic alias capacity.');
+        }
+
+        $first  = $client->publishWithOptions($topic, 'first', qualityOfService: 1);
+        $second = $client->publishWithOptions($topic, 'second', qualityOfService: 1);
+
+        $this->assertNotNull($first);
+        $this->assertNotNull($second);
+
+        $this->waitForAcknowledgement($client, $first);
+        $this->waitForAcknowledgement($client, $second);
+
+        $incomingFirst  = Mqtt5Wire::decodePublish($subscriber->readPacket());
+        $incomingSecond = Mqtt5Wire::decodePublish($subscriber->readPacket());
+
+        $this->assertSame($topic, $incomingFirst['topic']);
+        $this->assertSame('first', $incomingFirst['payload']);
+        $this->assertSame($topic, $incomingSecond['topic']);
+        $this->assertSame('second', $incomingSecond['payload']);
 
         $client->disconnect();
     }
