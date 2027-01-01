@@ -39,6 +39,8 @@ class ClientRuntime
     private int $bytesSent                = 0;
     private int $connectionGeneration     = 0;
 
+    private static ?DateTimeZone $utcTimezone = null;
+
     /** @var \Closure(): void|null */
     private ?\Closure $connectionClosedHandler = null;
 
@@ -334,18 +336,10 @@ class ClientRuntime
             $microseconds = 0;
         }
 
-        $timezone = new DateTimeZone('UTC');
-        $dateTime = DateTimeImmutable::createFromFormat(
-            format: 'U.u',
-            datetime: sprintf('%d.%06d', $seconds, $microseconds),
-            timezone: $timezone
-        );
+        self::$utcTimezone ??= new DateTimeZone('UTC');
 
-        if ($dateTime === false) {
-            return (new DateTimeImmutable('@' . $seconds))->setTimezone($timezone);
-        }
-
-        return $dateTime->setTimezone($timezone);
+        return (new DateTimeImmutable(sprintf('@%d.%06d', $seconds, $microseconds)))
+            ->setTimezone(self::$utcTimezone);
     }
 
     /**

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhpMqtt\Client\Persistence;
 
 use DateTimeImmutable;
+use DateTimeZone;
 
 /**
  * Durable metadata for one logical MQTT session.
@@ -27,8 +28,12 @@ final readonly class SessionMetadata
         ?DateTimeImmutable $lastConnectedAt = null,
     )
     {
-        $this->sessionExpiresAt = $sessionExpiresAt === null ? null : UtcTime::normalize($sessionExpiresAt);
-        $this->lastConnectedAt  = $lastConnectedAt === null ? null : UtcTime::normalize($lastConnectedAt);
+        $this->sessionExpiresAt = $sessionExpiresAt === null || $sessionExpiresAt->getTimezone()->getName() === 'UTC'
+            ? $sessionExpiresAt
+            : $sessionExpiresAt->setTimezone(new DateTimeZone('UTC'));
+        $this->lastConnectedAt  = $lastConnectedAt === null || $lastConnectedAt->getTimezone()->getName() === 'UTC'
+            ? $lastConnectedAt
+            : $lastConnectedAt->setTimezone(new DateTimeZone('UTC'));
     }
 
     /**

@@ -34,7 +34,6 @@ use PhpMqtt\Client\Persistence\ProtocolFamily;
 use PhpMqtt\Client\Persistence\SessionDescriptor;
 use PhpMqtt\Client\Persistence\SubscriptionRecord;
 use PhpMqtt\Client\Persistence\UtcTime;
-use PhpMqtt\Client\Protocol\Mqtt3\ConnectValidator;
 use PhpMqtt\Client\Protocol\Mqtt3\Wire as Mqtt3Wire;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 use PhpMqtt\Client\Runtime\ClientRuntime;
@@ -91,6 +90,11 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
      * Whether the current connection was opened with the Clean Session flag set.
      */
     private bool $cleanSessionActive = false;
+
+    /**
+     * Prebuilt and validated CONNECT packet for the initial connect attempt, consumed by the handshake.
+     */
+    private ?string $pendingConnectPacket = null;
 
     /**
      * Constructs a new MQTT 3 client which subsequently supports publishing and subscribing.
@@ -179,7 +183,7 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
             throw new ConfigurationInvalidException('MQTT 5 connection options cannot be used with the MQTT 3 client.');
         }
 
-        ConnectValidator::validate($this->clientId, $settings, $this->protocol, $useCleanSession);
+        $connectPacket = $this->messageProcessor->buildConnectMessage($settings, $useCleanSession);
 
         $this->runtime->setSettings($settings);
 
@@ -194,7 +198,13 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
             $this->resetCleanSessionState();
         }
 
-        $this->connectInternal($useCleanSession);
+        $this->pendingConnectPacket = $connectPacket;
+
+        try {
+            $this->connectInternal($useCleanSession);
+        } finally {
+            $this->pendingConnectPacket = null;
+        }
 
         // Clean Session state MUST NOT be reused in a subsequent Session (MQTT-3.1.2-6).
         // Mark the session after a successful connect so disconnect and connection loss discard it.
@@ -470,7 +480,8 @@ class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone 
         try {
             $connectionHandshakeStartedAt = $this->runtime->now();
 
-            $data = $this->messageProcessor->buildConnectMessage($settings, $useCleanSession);
+            $data                       = $this->pendingConnectPacket ?? $this->messageProcessor->buildConnectMessage($settings, $useCleanSession);
+            $this->pendingConnectPacket = null;
 
             $this->logger->debug('Sending connection handshake to broker.');
 
