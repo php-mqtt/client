@@ -44,7 +44,7 @@ use PhpMqtt\Client\UserProperty;
  * - `outgoing`: hash mapping decimal packet identifiers to pending-outgoing records
  * - `incoming`: hash mapping decimal packet identifiers to pending-incoming records
  * - `subscriptions`: hash mapping topic filters to active subscription records
- * - `sequences`: set of live sequence numbers for outgoing records, PUBREC transitions and active subscriptions
+ * - `sequences`: sorted set of live sequence numbers for outgoing records, PUBREC transitions and active subscriptions
  *
  * Packet identifier and sequence allocation uses one small Lua script; all other transitions use
  * WATCH/MULTI/EXEC transactions with prevalidated key types and atomic HSET/HDEL/DEL operations.
@@ -100,14 +100,25 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
 
     private const MESSAGE_CONTEXT_SUFFIX = ' message';
 
+    private const CORRUPT_UNEXPECTED_KEY_TYPE = 'key [%s] has unexpected Redis type [%s].';
+
+    private const CORRUPT_MISSING_COUNTERS = 'pending outgoing state exists without repository counters.';
+
+    private const CORRUPT_MISSING_LIVE_SEQUENCE = 'live outgoing sequence is missing from the sequence set.';
+
+    private const CORRUPT_STALE_SEQUENCE = 'repository sequence counter is stale.';
+
+    private const CORRUPT_MISSING_SUBSCRIPTION_SEQUENCES = 'active subscriptions exist without live sequences.';
+
     /**
      * Atomically allocates a packet identifier and sequence and inserts a pending outgoing record.
      *
-     * KEYS[1] is the outgoing hash and KEYS[2] is the state hash. ARGV[1] is the pre-encoded record
-     * JSON with `"messageId":null` and `"sequence":null` placeholders. Key types and the two state
-     * fields are validated before any write; the record and updated cursor/sequence are then written
-     * in one atomic script execution. Returns `{0, 0}` when the pending queue is full and `{-1, -1}`
-     * when stored state is corrupt.
+     * KEYS[1] is the outgoing hash, KEYS[2] the state hash, KEYS[3] the subscriptions hash and
+     * KEYS[4] the live sequence sorted set. ARGV[1] is the pre-encoded record JSON with
+     * `"messageId":null` and `"sequence":null` placeholders. Key types, counters, live sequence
+     * high-water mark and candidate uniqueness are validated before any write; the record, updated
+     * cursor/sequence and sequence index are then written in one atomic script execution. Returns
+     * `{0, 0}` when the pending queue is full and `{-1, -1}` when stored state is corrupt.
      */
     private const ALLOCATE_PENDING_LUA = <<<'LUA'
         local outgoing_key = KEYS[1]
@@ -162,13 +173,13 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         if (outgoing_type ~= 'none' and outgoing_type ~= 'hash')
             or (state_type ~= 'none' and state_type ~= 'hash')
             or (subscriptions_type ~= 'none' and subscriptions_type ~= 'hash')
-            or (sequences_type ~= 'none' and sequences_type ~= 'set') then
+            or (sequences_type ~= 'none' and sequences_type ~= 'zset') then
             return {-1, -1}
         end
 
         local pending_count = redis.call('HLEN', outgoing_key)
         local subscription_count = redis.call('HLEN', subscriptions_key)
-        local sequence_count = redis.call('SCARD', sequences_key)
+        local sequence_count = redis.call('ZCARD', sequences_key)
 
         if pending_count > max_id then
             return {-1, -1}
@@ -197,6 +208,25 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             return {-1, -1}
         end
 
+        local highest_live_sequence = 0
+        local highest_entries = redis.call('ZREVRANGE', sequences_key, 0, 0, 'WITHSCORES')
+
+        if highest_entries and #highest_entries >= 2 then
+            highest_live_sequence = tonumber(highest_entries[2])
+
+            if highest_live_sequence == nil then
+                return {-1, -1}
+            end
+
+            if highest_live_sequence > max_safe then
+                return {-1, -1}
+            end
+        end
+
+        if next_sequence < highest_live_sequence then
+            return {-1, -1}
+        end
+
         if pending_count >= max_id then
             return {0, 0}
         end
@@ -209,7 +239,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
 
         local sequence_text = format_integer(sequence)
 
-        if redis.call('SISMEMBER', sequences_key, sequence_text) == 1 then
+        if redis.call('ZSCORE', sequences_key, sequence_text) ~= false then
             return {-1, -1}
         end
 
@@ -258,7 +288,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
 
         redis.call('HSET', outgoing_key, selected_text, record)
         redis.call('HSET', state_key, 'packet_id_cursor', selected_text, 'next_sequence', sequence_text)
-        redis.call('SADD', sequences_key, sequence_text)
+        redis.call('ZADD', sequences_key, sequence, sequence_text)
 
         return {selected, sequence}
 
@@ -526,7 +556,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                     $this->assertHashOrMissing($key);
                 }
 
-                $this->assertSetOrMissing($this->sequencesKey);
+                $this->assertSequenceIndexOrMissing($this->sequencesKey);
 
                 $hasData = $state['exists'] && ($state['cursor'] !== 0 || $state['nextSequence'] !== 0);
 
@@ -536,7 +566,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                     }
                 }
 
-                if ($this->setCardinality($this->sequencesKey) > 0) {
+                if ($this->sequenceCount($this->sequencesKey) > 0) {
                     $hasData = true;
                 }
 
@@ -581,7 +611,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                     }
 
                     for ($sequence = 1; $sequence <= $nextSequence; $sequence++) {
-                        $connection->sAdd($this->sequencesKey, (string) $sequence);
+                        $connection->zAdd($this->sequencesKey, $sequence, (string) $sequence);
                     }
 
                     $connection->hMset($this->stateKey, [
@@ -603,7 +633,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
 
             if ($type !== 'none' && $type !== 'hash') {
                 throw new RepositoryException(sprintf(
-                    self::CORRUPT_PREFIX . 'key [%s] has unexpected Redis type [%s].',
+                    self::CORRUPT_PREFIX . self::CORRUPT_UNEXPECTED_KEY_TYPE,
                     $this->incomingKey,
                     $type
                 ));
@@ -773,10 +803,10 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
         $state = $this->readStateCore();
 
         if (!$state['exists']) {
-            throw new RepositoryException(self::CORRUPT_PREFIX . 'pending outgoing state exists without repository counters.');
+            throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_COUNTERS);
         }
 
-        if ($this->setCardinality($this->sequencesKey) === 0) {
+        if ($this->sequenceCount($this->sequencesKey) === 0) {
             throw new RepositoryException(self::CORRUPT_PREFIX . 'pending outgoing records exist without live sequences.');
         }
 
@@ -858,7 +888,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             $state = $this->readStateCore();
 
             if (!$state['exists']) {
-                throw new RepositoryException(self::CORRUPT_PREFIX . 'pending outgoing state exists without repository counters.');
+                throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_COUNTERS);
             }
 
             $record         = $this->decodePendingOutgoing($json, $messageId);
@@ -915,19 +945,21 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                 $state = $this->readStateCore();
 
                 if (!$state['exists']) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'pending outgoing state exists without repository counters.');
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_COUNTERS);
                 }
 
-                $this->assertSetOrMissing($this->sequencesKey);
+                $this->assertSequenceIndexOrMissing($this->sequencesKey);
 
-                if (!$this->setContains($this->sequencesKey, (string) $record->sequence)) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'live outgoing sequence is missing from the sequence set.');
+                if (!$this->sequenceExists($this->sequencesKey, (string) $record->sequence)) {
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_LIVE_SEQUENCE);
                 }
+
+                $this->assertSequenceCounterNotStale($state['nextSequence']);
 
                 $pubRecSequence = $this->incrementSequence($state['nextSequence']);
 
-                if ($this->setContains($this->sequencesKey, (string) $pubRecSequence)) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'repository sequence counter is stale.');
+                if ($this->sequenceExists($this->sequencesKey, (string) $pubRecSequence)) {
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_STALE_SEQUENCE);
                 }
 
                 $updated = $record->withPublishReceived($pubRecSequence);
@@ -936,7 +968,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                 return [$updated, function (object $connection) use ($messageId, $encoded, $state, $pubRecSequence): void {
                     $connection->hSet($this->outgoingKey, (string) $messageId, $encoded);
                     $connection->hMset($this->stateKey, $this->stateFields($state['cursor'], $pubRecSequence));
-                    $connection->sAdd($this->sequencesKey, (string) $pubRecSequence);
+                    $connection->zAdd($this->sequencesKey, $pubRecSequence, (string) $pubRecSequence);
                 },];
             }
         );
@@ -963,10 +995,10 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                 $state = $this->readStateCore();
 
                 if (!$state['exists']) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'pending outgoing state exists without repository counters.');
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_COUNTERS);
                 }
 
-                $this->assertSetOrMissing($this->sequencesKey);
+                $this->assertSequenceIndexOrMissing($this->sequencesKey);
 
                 $record = $this->decodePendingOutgoing($json, $messageId);
 
@@ -988,7 +1020,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                     $connection->hDel($this->outgoingKey, (string) $messageId);
 
                     foreach ($sequencesToRemove as $sequence) {
-                        $connection->sRem($this->sequencesKey, (string) $sequence);
+                        $connection->zRem($this->sequencesKey, (string) $sequence);
                     }
                 },];
             }
@@ -1024,117 +1056,165 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                 $state = $this->readStateCore();
 
                 if (!$state['exists']) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'pending outgoing state exists without repository counters.');
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_COUNTERS);
                 }
 
                 $this->assertHashOrMissing($this->subscriptionsKey);
-                $this->assertSetOrMissing($this->sequencesKey);
+                $this->assertSequenceIndexOrMissing($this->sequencesKey);
 
-                if ($this->hashLength($this->subscriptionsKey) > 0 && $this->setCardinality($this->sequencesKey) === 0) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'active subscriptions exist without live sequences.');
+                if ($this->hashLength($this->subscriptionsKey) > 0 && $this->sequenceCount($this->sequencesKey) === 0) {
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_SUBSCRIPTION_SEQUENCES);
                 }
 
-                if (!$this->setContains($this->sequencesKey, (string) $record->sequence)) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'live outgoing sequence is missing from the sequence set.');
+                if (!$this->sequenceExists($this->sequencesKey, (string) $record->sequence)) {
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_LIVE_SEQUENCE);
                 }
 
-                $nextSequence = $state['nextSequence'];
-                $existing     = [];
-                $original     = [];
-                $updates      = [];
-                $finalSeqs    = [];
+                $prepared = $this->collectAcceptedSubscriptionUpdates($record, $accepted, $state);
 
-                foreach ($accepted as $subscription) {
-                    $filter = $subscription->topicFilter;
-
-                    if (!array_key_exists($filter, $existing)) {
-                        $raw = $this->hGetValue($this->subscriptionsKey, $filter);
-
-                        if ($raw === null || $raw === '') {
-                            $existing[$filter] = null;
-                        } else {
-                            $decoded           = $this->decodeActiveSubscription($filter, $raw);
-                            $existing[$filter] = [
-                                'sourceSequence' => $decoded['sourceSequence'],
-                                'sequence'       => $decoded['sequence'],
-                                'provisional'    => $decoded['provisional'],
-                            ];
-                        }
-
-                        $original[$filter] = $existing[$filter];
-                    }
-
-                    $current = $existing[$filter];
-                    $source  = $current !== null ? ($current['sourceSequence'] ?? 0) : 0;
-
-                    // Compare request sequences (not active ordering sequences). A late SUBACK for
-                    // an older request must not overwrite a record established by a newer request.
-                    if ($source > $record->sequence) {
-                        continue;
-                    }
-
-                    $nextSequence = $this->incrementSequence($nextSequence);
-
-                    if ($this->setContains($this->sequencesKey, (string) $nextSequence)) {
-                        throw new RepositoryException(self::CORRUPT_PREFIX . 'repository sequence counter is stale.');
-                    }
-
-                    $provisional = $current !== null && $current['provisional'];
-
-                    $updates[$filter]   = $this->encodeActiveSubscription(
-                        $subscription,
-                        $nextSequence,
-                        $record->sequence,
-                        $provisional
-                    );
-                    $finalSeqs[$filter] = $nextSequence;
-
-                    $existing[$filter] = [
-                        'sourceSequence' => $record->sequence,
-                        'sequence'       => $nextSequence,
-                        'provisional'    => $provisional,
-                    ];
-                }
-
-                $sequencesToRemove = [$record->sequence => true];
-                $sequencesToAdd    = [];
-
-                foreach ($finalSeqs as $filter => $sequence) {
-                    if (($original[$filter] ?? null) !== null) {
-                        $sequencesToRemove[$original[$filter]['sequence']] = true;
-                    }
-
-                    $sequencesToAdd[$sequence] = true;
-                }
-
-                return [$record, function (object $connection) use (
-                    $messageId,
-                    $updates,
-                    $nextSequence,
-                    $state,
-                    $sequencesToRemove,
-                    $sequencesToAdd
-                ): void {
-                    $connection->hDel($this->outgoingKey, (string) $messageId);
-
-                    if ($updates !== []) {
-                        $connection->hMset($this->subscriptionsKey, $updates);
-                    }
-
-                    if ($nextSequence !== $state['nextSequence']) {
-                        $connection->hMset($this->stateKey, $this->stateFields($state['cursor'], $nextSequence));
-                    }
-
-                    foreach (array_keys($sequencesToRemove) as $sequence) {
-                        $connection->sRem($this->sequencesKey, (string) $sequence);
-                    }
-
-                    foreach (array_keys($sequencesToAdd) as $sequence) {
-                        $connection->sAdd($this->sequencesKey, (string) $sequence);
-                    }
+                return [$record, function (object $connection) use ($messageId, $prepared, $state): void {
+                    $this->queueCompleteSubscribe($connection, $messageId, $prepared, $state);
                 },];
             }
         );
+    }
+
+    /**
+     * Collects accepted subscription updates and sequence-set mutations for one SUBACK transition.
+     *
+     * @param list<SubscriptionRecord> $accepted
+     * @param array{exists: bool, cursor: int, nextSequence: int} $state
+     * @return array{
+     *     updates: array<string, string>,
+     *     nextSequence: int,
+     *     sequencesToRemove: array<int, bool>,
+     *     sequencesToAdd: array<int, bool>
+     * }
+     * @throws RepositoryException
+     */
+    private function collectAcceptedSubscriptionUpdates(PendingSubscribe $record, array $accepted, array $state): array
+    {
+        $nextSequence = $state['nextSequence'];
+        $existing     = [];
+        $original     = [];
+        $updates      = [];
+        $finalSeqs    = [];
+
+        $this->assertSequenceCounterNotStale($state['nextSequence']);
+
+        foreach ($accepted as $subscription) {
+            $filter  = $subscription->topicFilter;
+            $current = $this->loadSubscriptionForAcceptedUpdate($filter, $existing, $original);
+            $source  = $current !== null ? ($current['sourceSequence'] ?? 0) : 0;
+
+            // Compare request sequences (not active ordering sequences). A late SUBACK for
+            // an older request must not overwrite a record established by a newer request.
+            if ($source > $record->sequence) {
+                continue;
+            }
+
+            $nextSequence = $this->incrementSequence($nextSequence);
+
+            if ($this->sequenceExists($this->sequencesKey, (string) $nextSequence)) {
+                throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_STALE_SEQUENCE);
+            }
+
+            $provisional = $current !== null && $current['provisional'];
+
+            $updates[$filter]   = $this->encodeActiveSubscription(
+                $subscription,
+                $nextSequence,
+                $record->sequence,
+                $provisional
+            );
+            $finalSeqs[$filter] = $nextSequence;
+
+            $existing[$filter] = [
+                'sourceSequence' => $record->sequence,
+                'sequence'       => $nextSequence,
+                'provisional'    => $provisional,
+            ];
+        }
+
+        $sequencesToRemove = [$record->sequence => true];
+        $sequencesToAdd    = [];
+
+        foreach ($finalSeqs as $filter => $sequence) {
+            if (($original[$filter] ?? null) !== null) {
+                $sequencesToRemove[$original[$filter]['sequence']] = true;
+            }
+
+            $sequencesToAdd[$sequence] = true;
+        }
+
+        return [
+            'updates'           => $updates,
+            'nextSequence'      => $nextSequence,
+            'sequencesToRemove' => $sequencesToRemove,
+            'sequencesToAdd'    => $sequencesToAdd,
+        ];
+    }
+
+    /**
+     * Loads one active subscription snapshot once per topic filter for accepted SUBACK processing.
+     *
+     * @param array<string, array{sourceSequence: ?int, sequence: int, provisional: bool}|null> $existing
+     * @param array<string, array{sourceSequence: ?int, sequence: int, provisional: bool}|null> $original
+     * @return array{sourceSequence: ?int, sequence: int, provisional: bool}|null
+     * @throws RepositoryException
+     */
+    private function loadSubscriptionForAcceptedUpdate(string $filter, array &$existing, array &$original): ?array
+    {
+        if (!array_key_exists($filter, $existing)) {
+            $raw = $this->hGetValue($this->subscriptionsKey, $filter);
+
+            if ($raw === null || $raw === '') {
+                $existing[$filter] = null;
+            } else {
+                $decoded           = $this->decodeActiveSubscription($filter, $raw);
+                $existing[$filter] = [
+                    'sourceSequence' => $decoded['sourceSequence'],
+                    'sequence'       => $decoded['sequence'],
+                    'provisional'    => $decoded['provisional'],
+                ];
+            }
+
+            $original[$filter] = $existing[$filter];
+        }
+
+        return $existing[$filter];
+    }
+
+    /**
+     * Queues the subscription and sequence-set writes for one SUBACK transition.
+     *
+     * @param array{
+     *     updates: array<string, string>,
+     *     nextSequence: int,
+     *     sequencesToRemove: array<int, bool>,
+     *     sequencesToAdd: array<int, bool>
+     * } $prepared
+     * @param array{exists: bool, cursor: int, nextSequence: int} $state
+     */
+    private function queueCompleteSubscribe(object $connection, int $messageId, array $prepared, array $state): void
+    {
+        $connection->hDel($this->outgoingKey, (string) $messageId);
+
+        if ($prepared['updates'] !== []) {
+            $connection->hMset($this->subscriptionsKey, $prepared['updates']);
+        }
+
+        if ($prepared['nextSequence'] !== $state['nextSequence']) {
+            $connection->hMset($this->stateKey, $this->stateFields($state['cursor'], $prepared['nextSequence']));
+        }
+
+        foreach (array_keys($prepared['sequencesToRemove']) as $sequence) {
+            $connection->zRem($this->sequencesKey, (string) $sequence);
+        }
+
+        foreach (array_keys($prepared['sequencesToAdd']) as $sequence) {
+            $connection->zAdd($this->sequencesKey, $sequence, (string) $sequence);
+        }
     }
 
     /**
@@ -1160,14 +1240,14 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                 $state = $this->readStateCore();
 
                 if (!$state['exists']) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'pending outgoing state exists without repository counters.');
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_COUNTERS);
                 }
 
                 $this->assertHashOrMissing($this->subscriptionsKey);
-                $this->assertSetOrMissing($this->sequencesKey);
+                $this->assertSequenceIndexOrMissing($this->sequencesKey);
 
-                if (!$this->setContains($this->sequencesKey, (string) $record->sequence)) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'live outgoing sequence is missing from the sequence set.');
+                if (!$this->sequenceExists($this->sequencesKey, (string) $record->sequence)) {
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_LIVE_SEQUENCE);
                 }
 
                 $remove            = [];
@@ -1195,7 +1275,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                     }
 
                     foreach (array_keys($sequencesToRemove) as $sequence) {
-                        $connection->sRem($this->sequencesKey, (string) $sequence);
+                        $connection->zRem($this->sequencesKey, (string) $sequence);
                     }
                 },];
             }
@@ -1297,8 +1377,8 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             throw new RepositoryException(self::CORRUPT_PREFIX . 'active subscriptions exist without repository counters.');
         }
 
-        if ($this->setCardinality($this->sequencesKey) === 0) {
-            throw new RepositoryException(self::CORRUPT_PREFIX . 'active subscriptions exist without live sequences.');
+        if ($this->sequenceCount($this->sequencesKey) === 0) {
+            throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_SUBSCRIPTION_SEQUENCES);
         }
 
         $entries = $this->decodeSubscriptions($raw);
@@ -1319,34 +1399,35 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
                 $state   = $this->readStateCore();
                 $raw     = $this->hGetValue($this->subscriptionsKey, $subscription->topicFilter);
                 $subsLen = $this->hashLength($this->subscriptionsKey);
-                $seqLen  = $this->setCardinality($this->sequencesKey);
+                $seqLen  = $this->sequenceCount($this->sequencesKey);
 
                 if (!$state['exists'] && ($raw !== null || $subsLen > 0 || $seqLen > 0)) {
                     throw new RepositoryException(self::CORRUPT_PREFIX . 'active subscriptions exist without repository counters.');
                 }
 
                 if ($state['exists'] && $subsLen > 0 && $seqLen === 0) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'active subscriptions exist without live sequences.');
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_MISSING_SUBSCRIPTION_SEQUENCES);
                 }
 
                 $existing    = ($raw === null || $raw === '') ? null : $this->decodeActiveSubscription($subscription->topicFilter, $raw);
                 $provisional = $existing !== null && $existing['provisional'];
-                $sequence    = $this->incrementSequence($state['nextSequence']);
+                $this->assertSequenceCounterNotStale($state['nextSequence']);
+                $sequence = $this->incrementSequence($state['nextSequence']);
 
-                if ($this->setContains($this->sequencesKey, (string) $sequence)) {
-                    throw new RepositoryException(self::CORRUPT_PREFIX . 'repository sequence counter is stale.');
+                if ($this->sequenceExists($this->sequencesKey, (string) $sequence)) {
+                    throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_STALE_SEQUENCE);
                 }
 
                 $encoded = $this->encodeActiveSubscription($subscription, $sequence, null, $provisional);
 
                 return [null, function (object $connection) use ($subscription, $encoded, $state, $sequence, $existing): void {
                     if ($existing !== null) {
-                        $connection->sRem($this->sequencesKey, (string) $existing['sequence']);
+                        $connection->zRem($this->sequencesKey, (string) $existing['sequence']);
                     }
 
                     $connection->hSet($this->subscriptionsKey, $subscription->topicFilter, $encoded);
                     $connection->hMset($this->stateKey, $this->stateFields($state['cursor'], $sequence));
-                    $connection->sAdd($this->sequencesKey, (string) $sequence);
+                    $connection->zAdd($this->sequencesKey, $sequence, (string) $sequence);
                 },];
             }
         );
@@ -1365,11 +1446,11 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             }
 
             $decoded = $this->decodeActiveSubscription($topicFilter, $raw);
-            $this->assertSetOrMissing($this->sequencesKey);
+            $this->assertSequenceIndexOrMissing($this->sequencesKey);
 
             return [true, function (object $connection) use ($topicFilter, $decoded): void {
                 $connection->hDel($this->subscriptionsKey, $topicFilter);
-                $connection->sRem($this->sequencesKey, (string) $decoded['sequence']);
+                $connection->zRem($this->sequencesKey, (string) $decoded['sequence']);
             },];
         });
     }
@@ -1558,7 +1639,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
             }
         }
 
-        if ($this->setCardinality($this->sequencesKey) > 0) {
+        if ($this->sequenceCount($this->sequencesKey) > 0) {
             return false;
         }
 
@@ -1856,7 +1937,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
 
         if ($type !== 'none' && $type !== 'hash') {
             throw new RepositoryException(sprintf(
-                self::CORRUPT_PREFIX . 'key [%s] has unexpected Redis type [%s].',
+                self::CORRUPT_PREFIX . self::CORRUPT_UNEXPECTED_KEY_TYPE,
                 $key,
                 $type
             ));
@@ -2033,7 +2114,7 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
 
                     $suffix = substr($key, strlen($this->keyPrefix));
 
-                    if (preg_match('/^\\{[0-9a-f]{64}\\}:(?:meta|state|outgoing|incoming|subscriptions)$/', $suffix) === 1) {
+                    if (preg_match('/^\\{[0-9a-f]{64}\\}:(?:meta|state|outgoing|incoming|subscriptions|sequences)$/', $suffix) === 1) {
                         return true;
                     }
                 }
@@ -3379,17 +3460,17 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
     }
 
     /**
-     * Rejects a key that exists with a type other than set.
+     * Rejects a key that exists with a type other than sorted set.
      *
      * @throws RepositoryException
      */
-    private function assertSetOrMissing(string $key): void
+    private function assertSequenceIndexOrMissing(string $key): void
     {
         $type = $this->keyType($key);
 
-        if ($type !== 'none' && $type !== 'set') {
+        if ($type !== 'none' && $type !== 'zset') {
             throw new RepositoryException(sprintf(
-                self::CORRUPT_PREFIX . 'key [%s] has unexpected Redis type [%s].',
+                self::CORRUPT_PREFIX . self::CORRUPT_UNEXPECTED_KEY_TYPE,
                 $key,
                 $type
             ));
@@ -3397,29 +3478,29 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
     }
 
     /**
-     * Returns the number of members in a Redis set (`0` for a missing key).
+     * Returns the number of live sequences in the sequence sorted set (`0` for a missing key).
      *
      * @throws RepositoryException
      */
-    private function setCardinality(string $key): int
+    private function sequenceCount(string $key): int
     {
         $this->clearLastError();
         $result = $this->guardRedisCommand(
-            fn (): mixed => $this->connection->sCard($key),
-            'SCARD',
+            fn (): mixed => $this->connection->zCard($key),
+            'ZCARD',
             $key
         );
 
         if ($result === false) {
             if ($this->currentError() !== null) {
-                throw $this->translateRedisError('SCARD', $key);
+                throw $this->translateRedisError('ZCARD', $key);
             }
 
             return 0;
         }
 
         if (!is_int($result)) {
-            throw new RepositoryException(sprintf('Redis repository storage error: unexpected SCARD result for key [%s].', $key));
+            throw new RepositoryException(sprintf('Redis repository storage error: unexpected ZCARD result for key [%s].', $key));
         }
 
         return $result;
@@ -3430,23 +3511,80 @@ final class RedisRepository implements Repository // NOSONAR: cohesive Repositor
      *
      * @throws RepositoryException
      */
-    private function setContains(string $key, string $member): bool
+    private function sequenceExists(string $key, string $member): bool
     {
         $this->clearLastError();
         $result = $this->guardRedisCommand(
-            fn (): mixed => $this->connection->sIsMember($key, $member),
-            'SISMEMBER',
+            fn (): mixed => $this->connection->zScore($key, $member),
+            'ZSCORE',
             $key
         );
 
         if ($result === false) {
             if ($this->currentError() !== null) {
-                throw $this->translateRedisError('SISMEMBER', $key);
+                throw $this->translateRedisError('ZSCORE', $key);
             }
 
             return false;
         }
 
-        return (bool) $result;
+        return true;
+    }
+
+    /**
+     * Returns the highest live sequence number (`0` when the sequence index is empty).
+     *
+     * @throws RepositoryException
+     */
+    private function highestLiveSequence(string $key): int
+    {
+        $this->clearLastError();
+        $result = $this->guardRedisCommand(
+            fn (): mixed => $this->connection->zRevRange($key, 0, 0, true),
+            'ZREVRANGE',
+            $key
+        );
+
+        if ($result === false) {
+            if ($this->currentError() !== null) {
+                throw $this->translateRedisError('ZREVRANGE', $key);
+            }
+
+            return 0;
+        }
+
+        if (!is_array($result)) {
+            throw new RepositoryException(sprintf('Redis repository storage error: unexpected ZREVRANGE result for key [%s].', $key));
+        }
+
+        if ($result === []) {
+            return 0;
+        }
+
+        $score = reset($result);
+
+        if (!is_int($score) && !is_float($score) && !(is_string($score) && is_numeric($score))) {
+            throw new RepositoryException(self::CORRUPT_PREFIX . 'live sequence high-water mark is invalid.');
+        }
+
+        $value = (int) $score;
+
+        if ($value < 1 || $value > self::MAX_LUA_SAFE_INTEGER || (float) $value !== (float) $score) {
+            throw new RepositoryException(self::CORRUPT_PREFIX . 'live sequence high-water mark is out of range.');
+        }
+
+        return $value;
+    }
+
+    /**
+     * Rejects a next-sequence counter that is lower than the highest live sequence.
+     *
+     * @throws RepositoryException
+     */
+    private function assertSequenceCounterNotStale(int $nextSequence): void
+    {
+        if ($this->highestLiveSequence($this->sequencesKey) > $nextSequence) {
+            throw new RepositoryException(self::CORRUPT_PREFIX . self::CORRUPT_STALE_SEQUENCE);
+        }
     }
 }

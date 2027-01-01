@@ -467,6 +467,14 @@ class RedisRepositoryPersistenceTest extends TestCase
      */
     public function corruptRowProvider(): array
     {
+        return array_merge($this->corruptOutgoingRecordProvider(), $this->corruptSubscriptionAndStateProvider());
+    }
+
+    /**
+     * @return array<string, array{0: callable(\Redis, array<string, string>): void, 1: callable(RedisRepository): mixed}>
+     */
+    private function corruptOutgoingRecordProvider(): array
+    {
         return [
             'invalid pending kind' => [
                 static function (\Redis $redis, array $keys): void {
@@ -545,6 +553,15 @@ class RedisRepositoryPersistenceTest extends TestCase
                 },
                 static fn (RedisRepository $repository): mixed => $repository->getPendingOutgoing(1),
             ],
+        ];
+    }
+
+    /**
+     * @return array<string, array{0: callable(\Redis, array<string, string>): void, 1: callable(RedisRepository): mixed}>
+     */
+    private function corruptSubscriptionAndStateProvider(): array
+    {
+        return [
             'invalid active subscription retain handling' => [
                 static function (\Redis $redis, array $keys): void {
                     $field                  = 'active/#';
@@ -1123,7 +1140,7 @@ class RedisRepositoryPersistenceTest extends TestCase
         }
 
         $this->assertSame(1, $repository->countPendingOutgoing());
-        $this->assertSame(1, $connection->sCard($keys['sequences']));
+        $this->assertSame(1, $connection->zCard($keys['sequences']));
 
         try {
             $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
@@ -1133,12 +1150,55 @@ class RedisRepositoryPersistenceTest extends TestCase
         }
 
         $this->assertSame(0, $repository->countSubscriptions());
-        $this->assertSame(1, $connection->sCard($keys['sequences']));
+        $this->assertSame(1, $connection->zCard($keys['sequences']));
 
         $connection->hSet($stateKey, 'next_sequence', '1');
         $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
         $this->assertSame(1, $repository->countSubscriptions());
-        $this->assertSame(2, $connection->sCard($keys['sequences']));
+        $this->assertSame(2, $connection->zCard($keys['sequences']));
+    }
+
+    public function testStaleSequenceCounterBelowLiveHighWaterIsRejected(): void
+    {
+        $repository = $this->createRepository('stale-gap-sequence-session');
+        $first      = $repository->createPendingPublish('events/one', 'one', QualityOfService::AT_LEAST_ONCE, false);
+        $second     = $repository->createPendingPublish('events/two', 'two', QualityOfService::AT_LEAST_ONCE, false);
+        $third      = $repository->createPendingPublish('events/three', 'three', QualityOfService::AT_LEAST_ONCE, false);
+
+        $connection = $this->createRedisConnection();
+        $keys       = $this->sessionKeys($connection);
+        $stateKey   = $keys['state'] ?? null;
+        $this->assertIsString($stateKey);
+
+        $repository->removePendingOutgoing($second->messageId);
+        $this->assertSame([$first->sequence, $third->sequence], array_map(static fn ($record): int => $record->sequence, $repository->getPendingOutgoingMessages()));
+
+        // Candidate sequence 2 is unused, but is below the live high-water mark 3.
+        $connection->hSet($stateKey, 'next_sequence', '1');
+
+        try {
+            $repository->createPendingPublish('events/stale', 'x', QualityOfService::AT_LEAST_ONCE, false);
+            $this->fail('Expected a stale counter below the live high-water mark to be rejected.');
+        } catch (RepositoryException $exception) {
+            $this->assertStringContainsString('counters are', $exception->getMessage());
+        }
+
+        $this->assertSame(2, $repository->countPendingOutgoing());
+        $this->assertSame(2, $connection->zCard($keys['sequences']));
+
+        try {
+            $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+            $this->fail('Expected subscription advancement with a stale counter to be rejected.');
+        } catch (RepositoryException $exception) {
+            $this->assertStringContainsString('stale', $exception->getMessage());
+        }
+
+        $this->assertSame(0, $repository->countSubscriptions());
+
+        $connection->hSet($stateKey, 'next_sequence', '3');
+        $next = $repository->createPendingPublish('events/after', 'x', QualityOfService::AT_LEAST_ONCE, false);
+        $this->assertSame(4, $next->sequence);
+        $this->assertSame(3, $connection->zCard($keys['sequences']));
     }
 
     public function testDuplicateSequencesAreRejectedOnCollectionReads(): void
@@ -1240,7 +1300,7 @@ class RedisRepositoryPersistenceTest extends TestCase
         $this->assertFalse($connection->hExists($keys['subscriptions'], 'events/#'));
         $this->assertSame(0, $repository->countSubscriptions());
 
-        $this->assertSame(0, $connection->sCard($keys['sequences']));
+        $this->assertSame(0, $connection->zCard($keys['sequences']));
 
         $repository->clearPendingIncoming();
         $this->assertSame(0, $repository->countPendingIncoming());
@@ -1272,7 +1332,7 @@ class RedisRepositoryPersistenceTest extends TestCase
         $this->assertFalse($repository->isSubscriptionProvisional('keep/#'));
         $this->assertSame('0', $connection->hGet($keys['state'], 'packet_id_cursor'));
         $this->assertSame('1', $connection->hGet($keys['state'], 'next_sequence'));
-        $this->assertSame(['1'], $connection->sMembers($keys['sequences']));
+        $this->assertSame(['1'], $connection->zRange($keys['sequences'], 0, -1));
         $this->assertNotNull($repository->getSessionMetadata());
 
         $next = $repository->createPendingPublish('events/after', 'x', QualityOfService::AT_LEAST_ONCE, false);

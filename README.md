@@ -305,7 +305,7 @@ Behaviour and operational notes:
 `RedisRepository` stores the same durable records in simple per-collection Redis keys beneath a
 configurable key prefix and a per-session namespace: one key for session metadata, one small hash for
 packet-id/sequence counters, one hash each for pending outgoing, pending incoming and active
-subscriptions, and one set for live sequence numbers. All keys share a hash tag derived from the
+subscriptions, and one sorted set for live sequence numbers. All session keys share a hash tag derived from the
 session namespace so optimistic transactions stay in one Redis Cluster slot. Multiple independent
 sessions can share one Redis server and database by using different session namespaces or key
 prefixes. It accepts an injected connected `\Redis` client from the optional `ext-redis` extension;
@@ -355,9 +355,9 @@ Behaviour and operational notes:
   reads use one `HGETALL` snapshot. Single-record transitions commit one `HSET`/`HDEL` inside
   `WATCH`/`MULTI`/`EXEC`; compound transitions queue their `HSET`/`HDEL`/`DEL` commands in one
   transaction after validating every involved key type; `reset()` is one atomic `DEL`. Packet
-  identifier/sequence allocation uses one small Lua script that validates key types, both counters and
-  sequence uniqueness against the live sequence set, then writes the record, updated cursor/sequence
-  and sequence-set membership (not guarded by `WATCH`). Concurrent writers that invalidate a watched
+  identifier/sequence allocation uses one small Lua script that validates key types, both counters, the
+  live sequence high-water mark and sequence uniqueness, then writes the record, updated
+  cursor/sequence and sequence-index entry (not guarded by `WATCH`). Concurrent writers that invalidate a watched
   key are retried up to `watchRetries` times with `retryDelayMs` between attempts and then fail with
   `RepositoryLockedException`. Optimistic locking protects Redis state transitions, not the protocol
   itself: run only one MQTT client per logical session at a time, as with the SQLite repository.
@@ -375,13 +375,13 @@ Behaviour and operational notes:
   committed state on the Redis server; it does not configure Redis persistence itself.
 - **Corruption handling.** Malformed JSON, invalid enum values, wrong Redis key types, missing or
   invalid counters, stale sequence counters, duplicate outgoing/PUBREC/subscription sequence numbers,
-  missing live sequence state, impossible values (including sequences above the supported integer
+  missing live sequence state, a next-sequence counter below the live high-water mark, impossible values (including sequences above the supported integer
   range) or malformed/missing schema metadata (missing only when session data exists for the exact
   prefix) throw `RepositoryException` (or a subclass) instead of being silently skipped or coerced.
   Prefixes are matched literally and nested prefixes initialize independently. Repository keys are
   owned exclusively by the repository; out-of-band edits are detected when the affected record,
   collection or live sequence state is read or used by a transition. Allocation does not scan all
-  records, so arbitrary out-of-band corruption that preserves every counter, sequence-set entry and
+  records, so arbitrary out-of-band corruption that preserves every counter, sequence-index entry and
   record shape is not guaranteed to be detected on the next allocation.
 
 ## MQTT 5 support

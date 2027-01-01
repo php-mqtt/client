@@ -44,10 +44,14 @@ $repository->initializeSession(new SessionDescriptor(ProtocolFamily::MQTT5, '5.0
 
 $now = new \DateTimeImmutable('2027-01-01T00:00:00.000000+00:00');
 
-const CRASH_TOPIC        = 'events/crash';
+const CRASH_TOPIC         = 'events/crash';
 const SUBSCRIPTION_FILTER = 'events/#';
 
 $dieAbruptly = static function (): never {
+    if (function_exists('posix_kill') && function_exists('getmypid')) {
+        posix_kill(getmypid(), 9);
+    }
+
     exit(137);
 };
 
