@@ -45,6 +45,9 @@ jobs:
       - name: Install Composer dependencies
         run: composer install --prefer-dist
 
+      - name: Lint examples
+        run: find examples -name '*.php' -print0 | xargs -0 -n1 php -l
+
       - name: Generate certificates for tests
         run: |
           sh create-certificates.sh
