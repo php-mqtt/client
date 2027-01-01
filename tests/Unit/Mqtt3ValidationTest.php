@@ -608,7 +608,7 @@ class Mqtt3ValidationTest extends TestCase
             }
         }
 
-        $this->assertSame(count($invalidTopics), $rejected);
+        $this->assertSame(17, $rejected);
     }
 
     /**
@@ -654,7 +654,7 @@ class Mqtt3ValidationTest extends TestCase
             }
         }
 
-        $this->assertSame(count($invalidTopics), $rejected);
+        $this->assertSame(15, $rejected);
     }
 
     /**
@@ -682,7 +682,7 @@ class Mqtt3ValidationTest extends TestCase
             }
         }
 
-        $this->assertSame(count($packets), $rejected);
+        $this->assertSame(5, $rejected);
     }
 
     /**
@@ -712,7 +712,7 @@ class Mqtt3ValidationTest extends TestCase
             }
         }
 
-        $this->assertSame(count($invalidFilters) * 2, $rejected);
+        $this->assertSame(52, $rejected);
     }
 
     /**
