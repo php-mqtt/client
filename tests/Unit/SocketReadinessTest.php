@@ -22,6 +22,7 @@ class SocketReadinessTest extends TestCase
         $client    = new class (Endpoint::createTcp('localhost', 1883), 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, transport: $transport, clock: $clock) extends Mqtt3Client {
             protected function performConnectionHandshake(bool $useCleanSession = false): void
             {
+                // The test double skips the network handshake to exercise socket readiness directly.
             }
         };
 
@@ -40,6 +41,7 @@ class SocketReadinessTest extends TestCase
 
             protected function performConnectionHandshake(bool $useCleanSession = false): void
             {
+                // The test double skips the network handshake to control the peer socket directly.
             }
 
             protected function readAllAvailableDataFromSocket(bool $withAutoReconnectIfConfigured = false): string

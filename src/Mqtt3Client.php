@@ -995,222 +995,247 @@ class Mqtt3Client implements MqttClient
      */
     protected function handleMessage(Message $message): void
     {
-        // PUBLISH (incoming)
-        if ($message->getType() === MessageType::PUBLISH) {
-            $this->handleIncomingPublish($message);
+        switch ($message->getType()) {
+            case MessageType::PUBLISH:
+                $this->handleIncomingPublish($message);
+                break;
+            case MessageType::PUBLISH_ACKNOWLEDGEMENT:
+                $this->handlePublishAcknowledgementMessage($message);
+                break;
+            case MessageType::PUBLISH_RECEIPT:
+                $this->handlePublishReceiptMessage($message);
+                break;
+            case MessageType::PUBLISH_RELEASE:
+                $this->handlePublishReleaseMessage($message);
+                break;
+            case MessageType::PUBLISH_COMPLETE:
+                $this->handlePublishCompleteMessage($message);
+                break;
+            case MessageType::SUBSCRIBE_ACKNOWLEDGEMENT:
+                $this->handleSubscribeAcknowledgementMessage($message);
+                break;
+            case MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT:
+                $this->handleUnsubscribeAcknowledgementMessage($message);
+                break;
+            case MessageType::PING_REQUEST:
+                // Respond with PINGRESP.
+                $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPingResponseMessage());
+                break;
+            case MessageType::PING_RESPONSE:
+                // Set the ping response expectation to null, so we know the broker responded.
+                $this->logger->debug('Received ping response from the broker.');
+                $this->runtime->clearPingResponseExpectation();
+                break;
+        }
+    }
 
-            return;
+    /**
+     * Handles a PUBACK response to an outgoing QoS 1 publish.
+     *
+     * Receiving an acknowledgement allows us to remove the published message from the retry queue.
+     */
+    private function handlePublishAcknowledgementMessage(Message $message): void
+    {
+        $removed = $this->repository->removePendingOutgoing(
+            (int) $message->getMessageId(),
+            OutgoingKind::PUBLISH,
+            OutgoingState::AWAITING_ACK
+        );
+
+        if ($removed === null) {
+            $this->logger->notice(message: 'Received publish acknowledgement from the broker for already acknowledged message.', context: [
+                'messageId' => $message->getMessageId()
+            ]);
+        }
+    }
+
+    /**
+     * Handles a PUBREC response to an outgoing QoS 2 publish.
+     *
+     * Receiving a receipt allows us to mark the published message as received.
+     */
+    private function handlePublishReceiptMessage(Message $message): void
+    {
+        $messageId         = (int) $message->getMessageId();
+        $pendingRecord     = $this->repository->getPendingOutgoing($messageId);
+        $isDuplicatePubRel = !$pendingRecord instanceof PendingPublish || $pendingRecord->isAwaitingPubComp();
+        $now               = $this->runtime->currentDateTimeImmutable();
+        $updated           = $this->repository->markOutgoingPublishReceived($messageId, $now);
+
+        if ($updated === null) {
+            $this->logger->notice(message: 'Received publish receipt from the broker for already acknowledged message.', context: [
+                'messageId' => $message->getMessageId()
+            ]);
+        } else {
+            $this->repository->recordOutgoingTransmission($updated->messageId, $now);
         }
 
-        // PUBACK (outgoing, QoS 1)
-        // Receiving an acknowledgement allows us to remove the published message from the retry queue.
-        if ($message->getType() === MessageType::PUBLISH_ACKNOWLEDGEMENT) {
-            $removed = $this->repository->removePendingOutgoing(
-                (int) $message->getMessageId(),
-                OutgoingKind::PUBLISH,
-                OutgoingState::AWAITING_ACK
+        // We always reply blindly to keep the flow moving. A PUBREC for an exchange that
+        // is already awaiting PUBCOMP is a retransmission and requires DUP on MQTT 3.1.
+        $this->sendPublishRelease($messageId, $isDuplicatePubRel);
+    }
+
+    /**
+     * Handles an incoming PUBREL packet for a QoS 2 incoming publish.
+     *
+     * When the broker tells us we can release the received published message, we deliver it to subscribed callbacks.
+     */
+    private function handlePublishReleaseMessage(Message $message): void
+    {
+        $messageId      = (int) $message->getMessageId();
+        $pendingMessage = $this->repository->getPendingIncoming($messageId);
+
+        if ($pendingMessage === null) {
+            $this->logger->notice(message: 'Received publish release from the broker for already released message.', context: [
+                'messageId' => $messageId,
+            ]);
+        } else {
+            $this->deliverPublishedMessage(
+                topic: $pendingMessage->message->topic,
+                message: $pendingMessage->message->payload,
+                qualityOfServiceLevel: QualityOfService::EXACTLY_ONCE,
+                retained: $pendingMessage->message->retain,
+                subscriptionRecords: $pendingMessage->matchingSubscriptions
             );
 
-            if ($removed === null) {
-                $this->logger->notice(message: 'Received publish acknowledgement from the broker for already acknowledged message.', context: [
-                    'messageId' => $message->getMessageId()
-                ]);
-            }
+            $this->repository->removePendingIncoming($messageId);
+        }
+
+        // Always reply with the PUBCOMP packet so it stops resending it.
+        $this->sendPublishComplete($messageId);
+    }
+
+    /**
+     * Handles a PUBCOMP response to an outgoing QoS 2 publish.
+     *
+     * Receiving a completion allows us to remove a published message from the retry queue.
+     */
+    private function handlePublishCompleteMessage(Message $message): void
+    {
+        $removed = $this->repository->removePendingOutgoing(
+            (int) $message->getMessageId(),
+            OutgoingKind::PUBLISH,
+            OutgoingState::AWAITING_PUBCOMP
+        );
+
+        if ($removed === null) {
+            $this->logger->notice(message: 'Received publish completion from the broker for already acknowledged message.', context: [
+                'messageId' => $message->getMessageId(),
+            ]);
+        }
+    }
+
+    /**
+     * Handles a SUBACK response to an outgoing SUBSCRIBE request.
+     *
+     * @throws ProtocolViolationException If the broker acknowledged more or fewer subscriptions than requested.
+     */
+    private function handleSubscribeAcknowledgementMessage(Message $message): void
+    {
+        $messageId      = (int) $message->getMessageId();
+        $pendingMessage = $this->repository->getPendingOutgoing($messageId);
+
+        if (!$pendingMessage instanceof PendingSubscribe) {
+            $this->logger->notice(message: 'Received subscribe acknowledgement from the broker for already acknowledged request.', context: [
+                'messageId' => $messageId,
+            ]);
 
             return;
         }
 
-        // PUBREC (outgoing, QoS 2, part 1)
-        // Receiving a receipt allows us to mark the published message as received.
-        if ($message->getType() === MessageType::PUBLISH_RECEIPT) {
-            $messageId         = (int) $message->getMessageId();
-            $pendingRecord     = $this->repository->getPendingOutgoing($messageId);
-            $isDuplicatePubRel = !$pendingRecord instanceof PendingPublish || $pendingRecord->isAwaitingPubComp();
-            $now               = $this->runtime->currentDateTimeImmutable();
-            $updated           = $this->repository->markOutgoingPublishReceived($messageId, $now);
+        $acknowledgedQualityOfServices = $message->getAcknowledgedQualityOfServices();
 
-            if ($updated === null) {
-                $this->logger->notice(message: 'Received publish receipt from the broker for already acknowledged message.', context: [
-                    'messageId' => $message->getMessageId()
-                ]);
-            } else {
-                $this->repository->recordOutgoingTransmission($updated->messageId, $now);
-            }
-
-            // We always reply blindly to keep the flow moving. A PUBREC for an exchange that
-            // is already awaiting PUBCOMP is a retransmission and requires DUP on MQTT 3.1.
-            $this->sendPublishRelease($messageId, $isDuplicatePubRel);
-
-            return;
+        if (count($pendingMessage->subscriptions) !== count($acknowledgedQualityOfServices)) {
+            throw new ProtocolViolationException(sprintf(
+                'The MQTT broker responded with a different amount of QoS acknowledgements (%d) than we expected (%d).',
+                count($acknowledgedQualityOfServices),
+                count($pendingMessage->subscriptions)
+            ));
         }
 
-        // PUBREL (incoming, QoS 2, part 2)
-        // When the broker tells us we can release the received published message, we deliver it to subscribed callbacks.
-        if ($message->getType() === MessageType::PUBLISH_RELEASE) {
-            $messageId      = (int) $message->getMessageId();
-            $pendingMessage = $this->repository->getPendingIncoming($messageId);
+        $accepted      = [];
+        $acceptedFlags = [];
 
-            if ($pendingMessage === null) {
-                $this->logger->notice(message: 'Received publish release from the broker for already released message.', context: [
-                    'messageId' => $messageId,
-                ]);
-            } else {
-                $this->deliverPublishedMessage(
-                    topic: $pendingMessage->message->topic,
-                    message: $pendingMessage->message->payload,
-                    qualityOfServiceLevel: QualityOfService::EXACTLY_ONCE,
-                    retained: $pendingMessage->message->retain,
-                    subscriptionRecords: $pendingMessage->matchingSubscriptions
-                );
+        foreach ($pendingMessage->subscriptions as $index => $subscription) {
+            $filter = $subscription->topicFilter;
+            $source = $this->repository->getSubscriptionSourceSequence($filter);
 
-                $this->repository->removePendingIncoming($messageId);
+            // A late SUBACK for an older request must not bind its callback or mark the
+            // filter verified when a newer request already established the active record.
+            if ($source !== null && $source > $pendingMessage->sequence) {
+                $acceptedFlags[$filter] = null;
+
+                continue;
             }
 
-            // Always reply with the PUBCOMP packet so it stops resending it.
-            $this->sendPublishComplete($messageId);
+            $qualityOfService = $acknowledgedQualityOfServices[$index];
 
-            return;
-        }
-
-        // PUBCOMP (outgoing, QoS 2 part 3)
-        // Receiving a completion allows us to remove a published message from the retry queue.
-        // At this point, the publish process is complete.
-        if ($message->getType() === MessageType::PUBLISH_COMPLETE) {
-            $removed = $this->repository->removePendingOutgoing(
-                (int) $message->getMessageId(),
-                OutgoingKind::PUBLISH,
-                OutgoingState::AWAITING_PUBCOMP
-            );
-
-            if ($removed === null) {
-                $this->logger->notice(message: 'Received publish completion from the broker for already acknowledged message.', context: [
-                    'messageId' => $message->getMessageId(),
-                ]);
-            }
-
-            return;
-        }
-
-        // SUBACK
-        if ($message->getType() === MessageType::SUBSCRIBE_ACKNOWLEDGEMENT) {
-            $messageId      = (int) $message->getMessageId();
-            $pendingMessage = $this->repository->getPendingOutgoing($messageId);
-
-            if (!$pendingMessage instanceof PendingSubscribe) {
-                $this->logger->notice(message: 'Received subscribe acknowledgement from the broker for already acknowledged request.', context: [
-                    'messageId' => $messageId,
+            // Starting from MQTT 3.1.1, the broker is able to reject individual subscriptions.
+            // Instead of failing the whole bulk, we log the incident and skip the single subscription.
+            if ($qualityOfService === 128) {
+                $this->logger->notice(message: 'The broker rejected the subscription to [{topicFilter}].', context: [
+                    'topicFilter' => $subscription->topicFilter,
                 ]);
 
-                return;
+                $acceptedFlags[$filter] = false;
+
+                continue;
             }
 
-            $acknowledgedQualityOfServices = $message->getAcknowledgedQualityOfServices();
+            // It may happen that the server registers our subscription
+            // with a lower quality of service than requested, in this
+            // case this is the one that we will record.
+            $accepted[]             = $subscription->withQualityOfService($qualityOfService);
+            $acceptedFlags[$filter] = true;
+        }
 
-            if (count($pendingMessage->subscriptions) !== count($acknowledgedQualityOfServices)) {
-                throw new ProtocolViolationException(sprintf(
-                    'The MQTT broker responded with a different amount of QoS acknowledgements (%d) than we expected (%d).',
-                    count($acknowledgedQualityOfServices),
-                    count($pendingMessage->subscriptions)
-                ));
-            }
+        $removed = $this->repository->completeSubscribe($messageId, $accepted);
 
-            $accepted      = [];
-            $acceptedFlags = [];
+        if ($removed === null) {
+            return;
+        }
 
-            foreach ($pendingMessage->subscriptions as $index => $subscription) {
-                $filter = $subscription->topicFilter;
-                $source = $this->repository->getSubscriptionSourceSequence($filter);
+        $this->applySubscribeAcknowledgement($removed, $acceptedFlags);
+    }
 
-                // A late SUBACK for an older request must not bind its callback or mark the
-                // filter verified when a newer request already established the active record.
-                if ($source !== null && $source > $pendingMessage->sequence) {
-                    $acceptedFlags[$filter] = null;
+    /**
+     * Handles an UNSUBACK response to an outgoing UNSUBSCRIBE request.
+     */
+    private function handleUnsubscribeAcknowledgementMessage(Message $message): void
+    {
+        $messageId      = (int) $message->getMessageId();
+        $pendingMessage = $this->repository->getPendingOutgoing($messageId);
 
-                    continue;
-                }
-
-                $qualityOfService = $acknowledgedQualityOfServices[$index];
-
-                // Starting from MQTT 3.1.1, the broker is able to reject individual subscriptions.
-                // Instead of failing the whole bulk, we log the incident and skip the single subscription.
-                if ($qualityOfService === 128) {
-                    $this->logger->notice(message: 'The broker rejected the subscription to [{topicFilter}].', context: [
-                        'topicFilter' => $subscription->topicFilter,
-                    ]);
-
-                    $acceptedFlags[$filter] = false;
-
-                    continue;
-                }
-
-                // It may happen that the server registers our subscription
-                // with a lower quality of service than requested, in this
-                // case this is the one that we will record.
-                $accepted[]             = $subscription->withQualityOfService($qualityOfService);
-                $acceptedFlags[$filter] = true;
-            }
-
-            $removed = $this->repository->completeSubscribe($messageId, $accepted);
-
-            if ($removed === null) {
-                return;
-            }
-
-            $this->applySubscribeAcknowledgement($removed, $acceptedFlags);
+        if (!$pendingMessage instanceof PendingUnsubscribe) {
+            $this->logger->notice(message: 'Received unsubscribe acknowledgement from the broker for already acknowledged request.', context: [
+                'messageId' => $messageId,
+            ]);
 
             return;
         }
 
-        // UNSUBACK
-        if ($message->getType() === MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT) {
-            $messageId      = (int) $message->getMessageId();
-            $pendingMessage = $this->repository->getPendingOutgoing($messageId);
+        $keepFilters = [];
+        foreach ($pendingMessage->topicFilters as $topicFilter) {
+            $activeSourceSequence = $this->repository->getSubscriptionSourceSequence($topicFilter);
 
-            if (!$pendingMessage instanceof PendingUnsubscribe) {
-                $this->logger->notice(message: 'Received unsubscribe acknowledgement from the broker for already acknowledged request.', context: [
-                    'messageId' => $messageId,
-                ]);
-
-                return;
+            // Only an already-completed newer subscription survives a successful UNSUBACK.
+            // A newer pending SUBSCRIBE is not safe to retain: if its SUBACK is rejected,
+            // the broker subscription is gone and the local state must reflect that.
+            if ($activeSourceSequence !== null && $activeSourceSequence > $pendingMessage->sequence) {
+                $keepFilters[] = $topicFilter;
             }
+        }
 
-            $keepFilters = [];
-            foreach ($pendingMessage->topicFilters as $topicFilter) {
-                $activeSourceSequence = $this->repository->getSubscriptionSourceSequence($topicFilter);
+        $removed = $this->repository->completeUnsubscribe($messageId, $keepFilters);
 
-                // Only an already-completed newer subscription survives a successful UNSUBACK.
-                // A newer pending SUBSCRIBE is not safe to retain: if its SUBACK is rejected,
-                // the broker subscription is gone and the local state must reflect that.
-                if ($activeSourceSequence !== null && $activeSourceSequence > $pendingMessage->sequence) {
-                    $keepFilters[] = $topicFilter;
-                }
-            }
-
-            $removed = $this->repository->completeUnsubscribe($messageId, $keepFilters);
-
-            if ($removed !== null) {
-                foreach ($removed->topicFilters as $topicFilter) {
-                    if (!in_array($topicFilter, $keepFilters, true)) {
-                        unset($this->verifiedSubscriptionFilters[$topicFilter]);
-                    }
-                }
-            }
-
+        if ($removed === null) {
             return;
         }
 
-        // PINGREQ
-        if ($message->getType() === MessageType::PING_REQUEST) {
-            // Respond with PINGRESP.
-            $this->writeToSocketWithAutoReconnect($this->messageProcessor->buildPingResponseMessage());
-            return;
-        }
-
-        // PINGRESP
-        if ($message->getType() === MessageType::PING_RESPONSE) {
-            // Set the ping response expectation to null, so we know the broker responded.
-            $this->logger->debug('Received ping response from the broker.');
-            $this->runtime->clearPingResponseExpectation();
+        foreach ($removed->topicFilters as $topicFilter) {
+            if (!in_array($topicFilter, $keepFilters, true)) {
+                unset($this->verifiedSubscriptionFilters[$topicFilter]);
+            }
         }
     }
 

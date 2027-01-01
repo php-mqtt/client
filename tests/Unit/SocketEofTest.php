@@ -30,6 +30,7 @@ class SocketEofTest extends TestCase
         $client = new class (Endpoint::createTcp('localhost', 1883), 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, transport: $transport, clock: new FakeClock()) extends Mqtt3Client {
             protected function performConnectionHandshake(bool $useCleanSession = false): void
             {
+                // The test double skips the network handshake to exercise EOF detection directly.
             }
         };
 

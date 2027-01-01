@@ -308,6 +308,7 @@ class ProxyConnectionTest extends TestCase
 
         $previousAsyncSignals = pcntl_async_signals(true);
         pcntl_signal(SIGALRM, static function (): void {
+            // The signal handler only interrupts stream_select(); no cleanup is required here.
         });
         pcntl_alarm(1);
 

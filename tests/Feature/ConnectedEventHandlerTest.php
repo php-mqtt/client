@@ -9,6 +9,7 @@ namespace Tests\Feature;
 use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt3ProtocolVersion;
+use Tests\Fakes\HandlerException;
 use Tests\TestCase;
 
 /**
@@ -106,7 +107,7 @@ class ConnectedEventHandlerTest extends TestCase
             $handlerCallCount++;
         };
         $handler2 = function () {
-            throw new \Exception('Something went wrong!');
+            throw new HandlerException('Something went wrong!');
         };
 
         $client->registerConnectedEventHandler($handler1);

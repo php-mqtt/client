@@ -132,66 +132,90 @@ final class Wire
         $offset = 0;
 
         while ($offset < $length) {
-            $first = ord($value[$offset]);
+            [$codePoint, $bytes] = self::decodeCodePoint($value, $offset, $length, $field);
 
-            if ($first <= 0x7F) {
-                $codePoint = $first;
-                $bytes     = 1;
-            } elseif ($first >= 0xC2 && $first <= 0xDF) {
-                $codePoint = $first & 0x1F;
-                $bytes     = 2;
-            } elseif ($first >= 0xE0 && $first <= 0xEF) {
-                $codePoint = $first & 0x0F;
-                $bytes     = 3;
-            } elseif ($first >= 0xF0 && $first <= 0xF4) {
-                $codePoint = $first & 0x07;
-                $bytes     = 4;
-            } else {
+            self::assertValidCodePoint($codePoint, $bytes, $field, $mqttString);
+
+            $offset += $bytes;
+        }
+    }
+
+    /**
+     * Decodes a single UTF-8 code point starting at the given byte offset.
+     *
+     * @return array{0: int, 1: int} The decoded code point and the number of bytes it occupies.
+     *
+     * @throws InvalidMessageException If the byte sequence is truncated or not valid UTF-8.
+     */
+    private static function decodeCodePoint(string $value, int $offset, int $length, string $field): array
+    {
+        $first = ord($value[$offset]);
+
+        if ($first <= 0x7F) {
+            $codePoint = $first;
+            $bytes     = 1;
+        } elseif ($first >= 0xC2 && $first <= 0xDF) {
+            $codePoint = $first & 0x1F;
+            $bytes     = 2;
+        } elseif ($first >= 0xE0 && $first <= 0xEF) {
+            $codePoint = $first & 0x0F;
+            $bytes     = 3;
+        } elseif ($first >= 0xF0 && $first <= 0xF4) {
+            $codePoint = $first & 0x07;
+            $bytes     = 4;
+        } else {
+            throw new InvalidMessageException(sprintf('The %s contains invalid UTF-8.', $field));
+        }
+
+        if ($offset + $bytes > $length) {
+            throw new InvalidMessageException(sprintf('The %s contains truncated UTF-8.', $field));
+        }
+
+        for ($index = 1; $index < $bytes; $index++) {
+            $continuation = ord($value[$offset + $index]);
+
+            if (($continuation & 0xC0) !== 0x80) {
                 throw new InvalidMessageException(sprintf('The %s contains invalid UTF-8.', $field));
             }
 
-            if ($offset + $bytes > $length) {
-                throw new InvalidMessageException(sprintf('The %s contains truncated UTF-8.', $field));
-            }
+            $codePoint = ($codePoint << 6) | ($continuation & 0x3F);
+        }
 
-            for ($index = 1; $index < $bytes; $index++) {
-                $continuation = ord($value[$offset + $index]);
+        return [$codePoint, $bytes];
+    }
 
-                if (($continuation & 0xC0) !== 0x80) {
-                    throw new InvalidMessageException(sprintf('The %s contains invalid UTF-8.', $field));
-                }
+    /**
+     * Validates a decoded code point against the MQTT UTF-8 Encoded String rules.
+     *
+     * @throws InvalidMessageException If the code point violates the UTF-8 encoding rules.
+     */
+    private static function assertValidCodePoint(int $codePoint, int $bytes, string $field, bool $mqttString): void
+    {
+        if (($bytes === 2 && $codePoint < 0x80)
+            || ($bytes === 3 && $codePoint < 0x800)
+            || ($bytes === 4 && $codePoint < 0x10000)
+        ) {
+            throw new InvalidMessageException(sprintf('The %s contains overlong UTF-8.', $field));
+        }
 
-                $codePoint = ($codePoint << 6) | ($continuation & 0x3F);
-            }
+        if ($codePoint > 0x10FFFF) {
+            throw new InvalidMessageException(sprintf('The %s contains an invalid code point.', $field));
+        }
 
-            if (($bytes === 2 && $codePoint < 0x80)
-                || ($bytes === 3 && $codePoint < 0x800)
-                || ($bytes === 4 && $codePoint < 0x10000)
-            ) {
-                throw new InvalidMessageException(sprintf('The %s contains overlong UTF-8.', $field));
-            }
+        if ($codePoint >= 0xD800 && $codePoint <= 0xDFFF) {
+            throw new InvalidMessageException(sprintf('The %s contains a UTF-16 surrogate code point.', $field));
+        }
 
-            if ($codePoint > 0x10FFFF) {
-                throw new InvalidMessageException(sprintf('The %s contains an invalid code point.', $field));
-            }
+        if ($mqttString && $codePoint === 0) {
+            throw new InvalidMessageException(sprintf('The %s contains a null character.', $field));
+        }
 
-            if ($codePoint >= 0xD800 && $codePoint <= 0xDFFF) {
-                throw new InvalidMessageException(sprintf('The %s contains a UTF-16 surrogate code point.', $field));
-            }
-
-            if ($mqttString && $codePoint === 0) {
-                throw new InvalidMessageException(sprintf('The %s contains a null character.', $field));
-            }
-
-            if ($mqttString
-                && (($codePoint >= 0xFDD0 && $codePoint <= 0xFDEF)
-                    || ($codePoint & 0xFFFF) === 0xFFFE
-                    || ($codePoint & 0xFFFF) === 0xFFFF)
-            ) {
-                throw new InvalidMessageException(sprintf('The %s contains a Unicode noncharacter.', $field));
-            }
-
-            $offset += $bytes;
+        if ($mqttString
+            && (($codePoint >= 0xFDD0 && $codePoint <= 0xFDEF)
+                || ($codePoint & 0xFFFF) === 0xFFFE
+                || ($codePoint & 0xFFFF) === 0xFFFF)
+        ) {
+            throw new InvalidMessageException(sprintf('The %s contains a Unicode noncharacter.', $field));
         }
     }
 

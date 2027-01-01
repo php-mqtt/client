@@ -1046,7 +1046,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     ): void
     {
         try {
-            $this->loopOnceInternal($session, $runtime, $loopStartedAt, $allowSleep, $sleepMicroseconds);
+            $this->loopOnceInternal($session, $runtime, $allowSleep, $sleepMicroseconds);
         } catch (ProtocolViolationException|InvalidMessageException $e) {
             // A protocol-violating or malformed broker packet makes the connection unusable.
             // Close it locally before reporting the violation so the client cannot continue
@@ -1069,7 +1069,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function loopOnceInternal(
         Session $session,
         ClientRuntime $runtime,
-        float $loopStartedAt,
         bool $allowSleep = false,
         int $sleepMicroseconds = 100000,
     ): void
@@ -1335,8 +1334,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                     reauthentication: false,
                     round: $handshake->getAuthPacketCount()
                 );
-
-                continue;
             }
         }
 

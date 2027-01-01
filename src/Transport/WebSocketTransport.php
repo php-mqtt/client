@@ -242,56 +242,65 @@ final class WebSocketTransport extends StreamTransport
         }
 
         if ($withoutBlocking) {
-            try {
-                $this->processBufferedFrames();
-            } catch (DataTransferException $exception) {
-                $this->pendingFailure = $exception;
+            return $this->readWithoutBlocking($limit);
+        }
 
-                return '';
-            }
+        return $this->readBlocking($limit, $timeout);
+    }
 
-            if ($this->payloadBuffer !== '') {
-                return $this->takePayload($limit);
-            }
+    /**
+     * Reads currently available WebSocket payload without waiting for new socket data.
+     */
+    private function readWithoutBlocking(int $limit): string
+    {
+        $exception = $this->tryProcessBufferedFrames();
+        if ($exception !== null) {
+            $this->pendingFailure = $exception;
 
-            try {
-                $chunk = parent::read(8192, true);
-            } catch (DataTransferException $exception) {
-                $this->pendingFailure = $exception;
+            return '';
+        }
 
-                return '';
-            }
-
-            if ($chunk !== '') {
-                $this->rawBuffer .= $chunk;
-
-                try {
-                    $this->processBufferedFrames();
-                } catch (DataTransferException $exception) {
-                    $this->pendingFailure = $exception;
-
-                    return '';
-                }
-            }
-
+        if ($this->payloadBuffer !== '') {
             return $this->takePayload($limit);
         }
 
+        try {
+            $chunk = parent::read(8192, true);
+        } catch (DataTransferException $exception) {
+            $this->pendingFailure = $exception;
+
+            return '';
+        }
+
+        if ($chunk !== '') {
+            $this->rawBuffer .= $chunk;
+
+            $exception = $this->tryProcessBufferedFrames();
+            if ($exception !== null) {
+                $this->pendingFailure = $exception;
+
+                return '';
+            }
+        }
+
+        return $this->takePayload($limit);
+    }
+
+    /**
+     * Reads WebSocket payload while waiting for socket data until the timeout deadline.
+     *
+     * @throws DataTransferException
+     */
+    private function readBlocking(int $limit, ?float $timeout): string
+    {
         $result        = '';
         $socketTimeout = $timeout ?? ($this->settings !== null ? $this->settings->getSocketTimeout() : 5);
         $deadline      = $this->webSocketClock->monotonicNanoseconds() + (int) max(0.0, $socketTimeout * 1_000_000_000);
 
         while (strlen($result) < $limit) {
-            try {
-                $this->processBufferedFrames();
-            } catch (DataTransferException $exception) {
-                if ($result !== '') {
-                    $this->pendingFailure = $exception;
-
-                    return $result;
-                }
-
-                throw $exception;
+            $exception = $this->tryProcessBufferedFrames();
+            if ($exception !== null) {
+                return $this->deferOrThrow($exception, $result);
             }
 
             if ($this->payloadBuffer !== '') {
@@ -307,31 +316,17 @@ final class WebSocketTransport extends StreamTransport
 
                 $this->close();
 
-                if ($result !== '') {
-                    $this->pendingFailure = $failure;
-
-                    return $result;
-                }
-
-                throw $failure;
+                return $this->deferOrThrow($failure, $result);
             }
 
             $remaining = $deadline - $this->webSocketClock->monotonicNanoseconds();
             if ($remaining <= 0) {
                 $this->webSocketLogger->error('Reading data from the WebSocket of the broker timed out.');
 
-                $failure = new DataTransferException(
+                return $this->deferOrThrow(new DataTransferException(
                     code: DataTransferException::EXCEPTION_RX_DATA,
                     error: 'Reading data from the WebSocket timed out.'
-                );
-
-                if ($result !== '') {
-                    $this->pendingFailure = $failure;
-
-                    return $result;
-                }
-
-                throw $failure;
+                ), $result);
             }
 
             $readable = parent::waitForReadable((int) intdiv($remaining, 1_000));
@@ -340,30 +335,16 @@ final class WebSocketTransport extends StreamTransport
             }
 
             if ($readable === null) {
-                $failure = new DataTransferException(
+                return $this->deferOrThrow(new DataTransferException(
                     code: DataTransferException::EXCEPTION_RX_DATA,
                     error: 'Waiting for data from the WebSocket failed.'
-                );
-
-                if ($result !== '') {
-                    $this->pendingFailure = $failure;
-
-                    return $result;
-                }
-
-                throw $failure;
+                ), $result);
             }
 
             try {
                 $chunk = parent::read(8192, true);
             } catch (DataTransferException $exception) {
-                if ($result !== '') {
-                    $this->pendingFailure = $exception;
-
-                    return $result;
-                }
-
-                throw $exception;
+                return $this->deferOrThrow($exception, $result);
             }
 
             if ($chunk !== '') {
@@ -372,6 +353,36 @@ final class WebSocketTransport extends StreamTransport
         }
 
         return $result;
+    }
+
+    /**
+     * Processes buffered frames and returns a transfer failure instead of throwing it, if any.
+     */
+    private function tryProcessBufferedFrames(): ?DataTransferException
+    {
+        try {
+            $this->processBufferedFrames();
+        } catch (DataTransferException $exception) {
+            return $exception;
+        }
+
+        return null;
+    }
+
+    /**
+     * Defers a transfer failure until the next call when data was already read, or throws it immediately.
+     *
+     * @throws DataTransferException
+     */
+    private function deferOrThrow(DataTransferException $failure, string $alreadyRead): string
+    {
+        if ($alreadyRead !== '') {
+            $this->pendingFailure = $failure;
+
+            return $alreadyRead;
+        }
+
+        throw $failure;
     }
 
     /**

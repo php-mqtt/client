@@ -874,9 +874,7 @@ class Mqtt5SubscribeTest extends TestCase
             Mqtt5Client $mqtt,
             string $topic,
             string $message,
-            int $qualityOfService,
-            bool $retained,
-            MessageContext $context
+            int $qualityOfService
         ) use (&$deliveries): void {
             $deliveries[] = [$topic, $message, $qualityOfService];
         });
@@ -916,10 +914,7 @@ class Mqtt5SubscribeTest extends TestCase
         $client->registerMessageReceivedEventHandler(static function (
             Mqtt5Client $mqtt,
             string $topic,
-            string $message,
-            int $qualityOfService,
-            bool $retained,
-            MessageContext $context
+            string $message
         ) use (&$deliveries): void {
             $deliveries[] = [$topic, $message];
         });
