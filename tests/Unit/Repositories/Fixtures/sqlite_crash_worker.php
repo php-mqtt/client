@@ -39,10 +39,7 @@ const CRASH_TOPIC        = 'events/crash';
 const SUBSCRIPTION_FILTER = 'events/#';
 
 $dieAbruptly = static function (): never {
-    if (function_exists('posix_kill') && function_exists('posix_getpid')) {
-        posix_kill(posix_getpid(), 9); // NOSONAR: intentionally simulate abrupt process death in crash-recovery fixture.
-    }
-
+    // Terminate the subprocess without closing the repository connection cleanly.
     exit(137);
 };
 

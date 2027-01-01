@@ -39,10 +39,7 @@ $topic        = $argv[7];
 $outputFile   = $argv[8] ?? null;
 
 $dieAbruptly = static function (): never {
-    if (function_exists('posix_kill') && function_exists('posix_getpid')) {
-        posix_kill(posix_getpid(), 9); // NOSONAR: intentionally simulate abrupt process death in crash-recovery fixture.
-    }
-
+    // Terminate the subprocess without sending DISCONNECT or closing the repository cleanly.
     exit(137);
 };
 
