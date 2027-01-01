@@ -119,6 +119,56 @@ class Mqtt5AuthenticationTest extends TestCase
         $this->assertStringNotContainsString('server-final', $logText);
     }
 
+    public function testEnhancedAuthHandshakeEmitsOnlyAuthPacketsBeforeConnack(): void
+    {
+        $peer              = new ScriptedPeer();
+        $peer->autoConnack = false;
+        $observedTypes     = [];
+
+        $peer->on(Mqtt5Wire::CONNECT, static function ($packet, ScriptedPeer $peer): bool {
+            $peer->sendAuth(0x18, [
+                'authenticationMethod' => 'SCRAM-SHA-1',
+                'authenticationData'   => 'first-challenge',
+            ]);
+
+            return false;
+        });
+
+        $peer->on(Mqtt5Wire::AUTH, static function ($packet, ScriptedPeer $peer) use (&$observedTypes): bool {
+            $observedTypes[] = $peer->receivedTypes();
+
+            if (count($peer->receivedPacketsOfType(Mqtt5Wire::AUTH)) < 2) {
+                $peer->sendAuth(0x18, [
+                    'authenticationMethod' => 'SCRAM-SHA-1',
+                    'authenticationData'   => 'second-challenge',
+                ]);
+            } else {
+                $peer->sendConnack(false, 0, ['authenticationMethod' => 'SCRAM-SHA-1']);
+            }
+
+            return false;
+        });
+
+        $client = $this->createClient(
+            $peer,
+            'auth-ledger-client',
+            null,
+            static fn (AuthenticationChallenge $challenge): string => 'proof-' . $challenge->round
+        );
+
+        $client->connect($this->authSettings());
+
+        $this->assertTrue($client->isConnected());
+        $this->assertSame([
+            [Mqtt5Wire::CONNECT, Mqtt5Wire::AUTH],
+            [Mqtt5Wire::CONNECT, Mqtt5Wire::AUTH, Mqtt5Wire::AUTH],
+        ], $observedTypes);
+        $this->assertSame(
+            [Mqtt5Wire::CONNECT, Mqtt5Wire::AUTH, Mqtt5Wire::AUTH],
+            $peer->receivedTypes()
+        );
+    }
+
     public function testHandshakeAuthHandlerMayOmitAuthenticationDataByReturningNull(): void
     {
         $peer = new ScriptedPeer();
@@ -340,6 +390,8 @@ class Mqtt5AuthenticationTest extends TestCase
         $client = $this->createClient($peer, 'reauth-without-method-client');
         $client->connect();
 
+        $peer->clearReceivedPackets();
+
         try {
             $client->reauthenticate();
             $this->fail('Expected a configuration exception.');
@@ -348,6 +400,8 @@ class Mqtt5AuthenticationTest extends TestCase
         }
 
         $this->assertTrue($client->isConnected());
+        $this->assertSame([], $peer->receivedPacketsOfType(Mqtt5Wire::AUTH));
+        $this->assertSame([], $peer->receivedTypes());
     }
 
     public function testReauthenticationWithMismatchedMethodIsProtocolViolationAndCloses(): void
@@ -377,6 +431,10 @@ class Mqtt5AuthenticationTest extends TestCase
             $this->assertStringContainsString('authentication method', $e->getMessage());
         }
 
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::PROTOCOL_ERROR->value, $disconnects[0]->decoded['reasonCode']);
         $this->assertFalse($client->isConnected());
     }
 
@@ -448,6 +506,10 @@ class Mqtt5AuthenticationTest extends TestCase
             $this->assertStringNotContainsString('secret-challenge', $e->getMessage());
         }
 
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::NOT_AUTHORIZED->value, $disconnects[0]->decoded['reasonCode']);
         $this->assertFalse($client->isConnected());
     }
 
@@ -485,6 +547,109 @@ class Mqtt5AuthenticationTest extends TestCase
 
         // One initial REAUTHENTICATE response plus eight AUTH continuation responses.
         $this->assertSame(9, $calls);
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::NOT_AUTHORIZED->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertFalse($client->isConnected());
+    }
+
+    /**
+     * @return array<string, array{0: array<string, mixed>}>
+     */
+    public function authProblemInformationPropertyProvider(): array
+    {
+        return [
+            'reason string' => [['reasonString' => 'not allowed']],
+            'user property' => [['userProperty' => [['trace', 'not-allowed']]]],
+        ];
+    }
+
+    /**
+     * @dataProvider authProblemInformationPropertyProvider
+     *
+     * @param array<string, mixed> $properties
+     */
+    public function testHandshakeRequestProblemInformationZeroRejectsProblemPropertiesOnAuth(array $properties): void
+    {
+        $peer              = new ScriptedPeer();
+        $peer->autoConnack = false;
+        $peer->on(Mqtt5Wire::CONNECT, static function ($packet, ScriptedPeer $peer) use ($properties): bool {
+            $peer->sendAuth(0x18, array_merge([
+                'authenticationMethod' => 'SCRAM-SHA-1',
+                'authenticationData'   => 'handshake-challenge',
+            ], $properties));
+
+            return false;
+        });
+
+        $client = $this->createClient(
+            $peer,
+            'handshake-problem-info-client',
+            null,
+            static fn (AuthenticationChallenge $challenge): ?string => 'proof'
+        );
+
+        try {
+            $client->connect((new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
+                cleanStart: true,
+                requestProblemInformation: false,
+                authenticationMethod: 'SCRAM-SHA-1',
+                authenticationData: 'initial-data'
+            )));
+            $this->fail('Expected a Request Problem Information violation.');
+        } catch (ProtocolViolationException $e) {
+            $this->assertStringContainsString('Request Problem Information', $e->getMessage());
+        }
+
+        $this->assertSame([], $peer->receivedPacketsOfType(Mqtt5Wire::AUTH));
+        $this->assertFalse($client->isConnected());
+    }
+
+    /**
+     * @dataProvider authProblemInformationPropertyProvider
+     *
+     * @param array<string, mixed> $properties
+     */
+    public function testReauthenticationRequestProblemInformationZeroRejectsProblemPropertiesOnAuth(array $properties): void
+    {
+        $peer = new ScriptedPeer();
+        $peer->on(Mqtt5Wire::AUTH, static function ($packet, ScriptedPeer $peer) use ($properties): bool {
+            $peer->sendAuth(0x18, array_merge([
+                'authenticationMethod' => 'SCRAM-SHA-1',
+                'authenticationData'   => 'reauth-challenge',
+            ], $properties));
+
+            return false;
+        });
+
+        $client = $this->createClient(
+            $peer,
+            'reauth-problem-info-client',
+            null,
+            static fn (AuthenticationChallenge $challenge): ?string => 'proof'
+        );
+        $client->connect((new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
+            cleanStart: true,
+            requestProblemInformation: false,
+            authenticationMethod: 'SCRAM-SHA-1',
+            authenticationData: 'initial-data'
+        )));
+        $peer->clearReceivedPackets();
+
+        try {
+            $client->reauthenticate();
+            $this->fail('Expected a Request Problem Information violation.');
+        } catch (ProtocolViolationException) {
+            // Expected.
+        }
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::PROTOCOL_ERROR->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertCount(1, $peer->receivedPacketsOfType(Mqtt5Wire::AUTH));
         $this->assertFalse($client->isConnected());
     }
 

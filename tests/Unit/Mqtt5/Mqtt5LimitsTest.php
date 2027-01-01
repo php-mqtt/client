@@ -272,6 +272,12 @@ class Mqtt5LimitsTest extends TestCase
         } catch (ProtocolViolationException $e) {
             $this->assertStringContainsString('maximum packet size', $e->getMessage());
         }
+
+        $disconnects = $peer->receivedPacketsOfType(Mqtt5Wire::DISCONNECT);
+
+        $this->assertCount(1, $disconnects);
+        $this->assertSame(ReasonCode::PACKET_TOO_LARGE->value, $disconnects[0]->decoded['reasonCode']);
+        $this->assertFalse($client->isConnected());
     }
 
     public function testInboundPacketExactlyAtMaximumPacketSizeIsAccepted(): void
@@ -371,6 +377,69 @@ class Mqtt5LimitsTest extends TestCase
 
         $this->expectException(ProtocolViolationException::class);
         $client->loopOnce(0.0);
+    }
+
+    public function testInboundTopicAliasAtNegotiatedMaximumIsAccepted(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $this->connectClient($client, new Mqtt5ConnectionOptions(cleanStart: true, topicAliasMaximum: 2));
+
+        $delivered = [];
+
+        $client->registerMessageReceivedEventHandler(static function (
+            Mqtt5Client $mqtt,
+            string $topic,
+            string $message
+        ) use (&$delivered): void {
+            $delivered[] = [$topic, $message];
+        });
+
+        $peer->sendPublish('sensors/max-alias', '21.5', properties: ['topicAlias' => 2]);
+        $client->loopOnce(0.0);
+
+        $this->assertSame([['sensors/max-alias', '21.5']], $delivered);
+        $this->assertTrue($client->isConnected());
+    }
+
+    public function testInboundTopicAliasWithoutNegotiatedMaximumIsRejected(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        // The default Mqtt5ConnectionOptions topic alias maximum is zero.
+        $this->connectClient($client);
+
+        $peer->sendPublish('sensors/no-alias', '21.5', properties: ['topicAlias' => 1]);
+
+        try {
+            $client->loopOnce(0.0);
+            $this->fail('Expected a topic alias protocol violation.');
+        } catch (ProtocolViolationException $e) {
+            $this->assertStringContainsString('topic alias', strtolower($e->getMessage()));
+        }
+
+        $this->assertFalse($client->isConnected());
+    }
+
+    public function testInboundTopicAliasWithExplicitZeroMaximumIsRejected(): void
+    {
+        $peer   = new ScriptedPeer();
+        $client = $this->createClient($peer);
+
+        $this->connectClient($client, new Mqtt5ConnectionOptions(cleanStart: true, topicAliasMaximum: 0));
+
+        $peer->sendPublish('sensors/zero-alias', '21.5', properties: ['topicAlias' => 1]);
+
+        try {
+            $client->loopOnce(0.0);
+            $this->fail('Expected a topic alias protocol violation.');
+        } catch (ProtocolViolationException $e) {
+            $this->assertStringContainsString('topic alias', strtolower($e->getMessage()));
+        }
+
+        $this->assertFalse($client->isConnected());
     }
 
     public function testInboundZeroTopicAliasIsAProtocolError(): void

@@ -192,6 +192,8 @@ final class Mqtt5InboundDispatcher
                 $expiresAt = UtcTime::fromDateTimeImmutable($now)->plusSeconds($expiry)->toDateTimeImmutable();
             }
 
+            $encoded = $this->gateway->encodeOutboundPacket($session, new PubRecPacket((int) $packet->packetId, ReasonCode::SUCCESS));
+
             $this->context->getRepository()->insertPendingIncoming(new PendingIncomingPublish(
                 messageId: (int) $packet->packetId,
                 message: $message,
@@ -200,7 +202,6 @@ final class Mqtt5InboundDispatcher
                 receivedAt: $now
             ));
 
-            $encoded = $this->gateway->encodeOutboundPacket($session, new PubRecPacket((int) $packet->packetId, ReasonCode::SUCCESS));
             $runtime->writeToSocket($encoded);
 
             return;
