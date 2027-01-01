@@ -304,6 +304,10 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     public function buildSubscribeMessage(int $messageId, array $subscriptions, bool $isDuplicate = false): string
     {
+        if ($subscriptions === []) {
+            throw new \InvalidArgumentException('The SUBSCRIBE message must contain at least one topic filter.');
+        }
+
         // Encode the message id, it always consists of two bytes.
         $buffer = $this->encodeMessageId($messageId);
 
@@ -329,6 +333,10 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
      */
     public function buildUnsubscribeMessage(int $messageId, array $topics, bool $isDuplicate = false): string
     {
+        if ($topics === []) {
+            throw new \InvalidArgumentException('The UNSUBSCRIBE message must contain at least one topic filter.');
+        }
+
         // Encode the message id, it always consists of two bytes.
         $buffer = $this->encodeMessageId($messageId);
 

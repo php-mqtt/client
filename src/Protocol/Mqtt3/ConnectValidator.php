@@ -11,11 +11,11 @@ use PhpMqtt\Client\Mqtt3ProtocolVersion;
 /**
  * Validates MQTT 3 CONNECT payload strings and credentials before any packet is built.
  *
- * The MQTT 3.1 specification keeps two legacy constraints that no longer exist in
- * MQTT 3.1.1: the client identifier is limited to 1..23 characters and the Will
- * Message must only contain 7-bit ASCII characters. MQTT 3.1.1 instead allows a
- * zero-length client identifier when Clean Session is set and treats the Will
- * Message as binary data.
+ * The MQTT 3.1 specification keeps legacy constraints that no longer exist in
+ * MQTT 3.1.1: the client identifier is limited to 1..23 characters, the Password
+ * is a UTF-8 encoded string, and the Will Message must only contain 7-bit ASCII
+ * characters. MQTT 3.1.1 instead allows a zero-length client identifier when
+ * Clean Session is set and treats the Password and Will Message as binary data.
  *
  * @internal
  * @package PhpMqtt\Client\Protocol\Mqtt3
@@ -36,7 +36,7 @@ final class ConnectValidator
     {
         try {
             self::assertClientId($clientId, $protocol, $useCleanSession);
-            self::assertCredentials($settings);
+            self::assertCredentials($settings, $protocol);
             self::assertWill($settings, $protocol);
         } catch (\InvalidArgumentException $e) {
             throw new ConfigurationInvalidException($e->getMessage());
@@ -78,7 +78,7 @@ final class ConnectValidator
      *
      * @throws \InvalidArgumentException If the credentials are invalid.
      */
-    private static function assertCredentials(ConnectionSettings $settings): void
+    private static function assertCredentials(ConnectionSettings $settings, Mqtt3ProtocolVersion $protocol): void
     {
         $username = $settings->getUsername();
         $password = $settings->getPassword();
@@ -95,6 +95,10 @@ final class ConnectValidator
 
         if ($password !== null) {
             Wire::assertLengthPrefixedLength(strlen($password), 'password');
+
+            if ($protocol === Mqtt3ProtocolVersion::MQTT_3_1) {
+                Wire::assertUtf8String($password, 'password', true);
+            }
         }
     }
 
@@ -105,24 +109,25 @@ final class ConnectValidator
      */
     private static function assertWill(ConnectionSettings $settings, Mqtt3ProtocolVersion $protocol): void
     {
-        $willTopic = $settings->getLastWillTopic();
-
-        if ($willTopic !== null) {
-            Wire::assertTopicName($willTopic, 'last will topic');
-        }
-
-        $willMessage = $settings->getLastWillMessage();
-
-        if ($willMessage === null) {
+        if (!$settings->hasLastWill()) {
             return;
         }
 
-        Wire::assertLengthPrefixedLength(strlen($willMessage), 'last will message');
+        $willTopic   = $settings->getLastWillTopic();
+        $willMessage = $settings->getLastWillMessage();
+
+        Wire::assertTopicName((string) $willTopic, 'last will topic');
+        Wire::assertLengthPrefixedLength(strlen((string) $willMessage), 'last will message');
 
         // MQTT 3.1 section 3.1.3: the Will Message is UTF-8 encoded in CONNECT but
-        // published as raw bytes, so it must only consist of 7-bit ASCII characters.
+        // published as raw bytes, so it must only consist of 7-bit ASCII characters
+        // and must not contain U+0000.
         if ($protocol === Mqtt3ProtocolVersion::MQTT_3_1) {
-            Wire::assertSevenBitAscii($willMessage, 'MQTT 3.1 last will message');
+            Wire::assertSevenBitAscii((string) $willMessage, 'MQTT 3.1 last will message');
+
+            if (str_contains(haystack: (string) $willMessage, needle: "\0")) {
+                throw new \InvalidArgumentException('The MQTT 3.1 last will message contains a null character.');
+            }
         }
     }
 }

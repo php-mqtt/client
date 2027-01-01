@@ -68,6 +68,7 @@ class Mqtt3ValidationTest extends TestCase
             'MQTT 3.1 empty' => [Mqtt3ProtocolVersion::MQTT_3_1, '', false],
             'MQTT 3.1 empty clean session' => [Mqtt3ProtocolVersion::MQTT_3_1, '', true],
             'MQTT 3.1 24 characters' => [Mqtt3ProtocolVersion::MQTT_3_1, str_repeat('a', 24), true],
+            'MQTT 3.1 24 multibyte characters' => [Mqtt3ProtocolVersion::MQTT_3_1, str_repeat('é', 24), true],
             'MQTT 3.1 NUL' => [Mqtt3ProtocolVersion::MQTT_3_1, "cli\0ent", true],
             'MQTT 3.1 invalid UTF-8' => [Mqtt3ProtocolVersion::MQTT_3_1, "cli\xFFent", true],
             'MQTT 3.1 surrogate' => [Mqtt3ProtocolVersion::MQTT_3_1, "cli\xED\xA0\x80ent", true],
@@ -112,6 +113,19 @@ class Mqtt3ValidationTest extends TestCase
         $this->assertTrue($client->isConnected());
         $this->assertCount(1, $client->testTransport->written);
         $this->assertStringContainsString(str_repeat('a', 23), $client->testTransport->written[0]);
+    }
+
+    public function testMqtt31Accepts23MultibyteCharacterClientIdBoundary(): void
+    {
+        $clientId = str_repeat('é', 23);
+        $client   = $this->createClient(Mqtt3ProtocolVersion::MQTT_3_1, $clientId);
+        $client->prepareConnack();
+
+        $client->connect();
+
+        $this->assertTrue($client->isConnected());
+        $this->assertCount(1, $client->testTransport->written);
+        $this->assertStringContainsString($clientId, $client->testTransport->written[0]);
     }
 
     public function testMqtt311AllowsZeroLengthClientIdWithCleanSessionOnly(): void
@@ -175,7 +189,7 @@ class Mqtt3ValidationTest extends TestCase
 
         $this->assertNotSame('', $processor31->buildConnectMessage($asciiSettings, true));
 
-        foreach (["offline\x80", "offline\xFF", 'offline é'] as $willMessage) {
+        foreach (["offline\x80", "offline\xFF", "offline\0", 'offline é'] as $willMessage) {
             try {
                 $processor31->buildConnectMessage(
                     (new ConnectionSettings())->setLastWillTopic('clients/will')->setLastWillMessage($willMessage),
@@ -263,6 +277,85 @@ class Mqtt3ValidationTest extends TestCase
 
         $this->assertSame([], $client->testTransport->written);
         $this->assertSame([], $client->testTransport->connectAttempts);
+    }
+
+    public function testMqtt31ClientRejectsNonUtf8PasswordBeforeAnyWireWrite(): void
+    {
+        foreach (["pass\0word", "pass\xFFword", "pass\xC0\xAFword", "pass\xED\xA0\x80word"] as $password) {
+            $client = $this->createClient(Mqtt3ProtocolVersion::MQTT_3_1);
+            $client->prepareConnack();
+
+            try {
+                $client->connect(
+                    (new ConnectionSettings())->setUsername('user')->setPassword($password),
+                    true
+                );
+                $this->fail('Expected a non-UTF-8 MQTT 3.1 password to be rejected.');
+            } catch (ConfigurationInvalidException) {
+                // Expected.
+            }
+
+            $this->assertFalse($client->isConnected());
+            $this->assertSame([], $client->testTransport->written);
+            $this->assertSame([], $client->testTransport->connectAttempts);
+        }
+    }
+
+    public function testMqtt31ClientAcceptsUtf8Password(): void
+    {
+        $client = $this->createClient(Mqtt3ProtocolVersion::MQTT_3_1);
+        $client->prepareConnack();
+
+        $client->connect(
+            (new ConnectionSettings())->setUsername("user\xC3\xA9")->setPassword("p\xC3\xA4ss"),
+            true
+        );
+
+        $this->assertTrue($client->isConnected());
+        $this->assertCount(1, $client->testTransport->written);
+        $this->assertStringContainsString("p\xC3\xA4ss", $client->testTransport->written[0]);
+    }
+
+    public function testMqtt31ProcessorRejectsNonUtf8PasswordWhileMqtt311KeepsBinaryPasswords(): void
+    {
+        $processor31 = new Mqtt31MessageProcessor('test-client', new Logger('test.local', 1883, 'test-client'));
+
+        try {
+            $processor31->buildConnectMessage(
+                (new ConnectionSettings())->setUsername('user')->setPassword("pass\xFFword"),
+                true
+            );
+            $this->fail('Expected a non-UTF-8 MQTT 3.1 password to be rejected.');
+        } catch (ConfigurationInvalidException) {
+            // Expected.
+        }
+
+        $processor311 = new Mqtt311MessageProcessor('test-client', new Logger('test.local', 1883, 'test-client'));
+        $packet       = $processor311->buildConnectMessage(
+            (new ConnectionSettings())->setUsername('user')->setPassword("\0\xFFpassword"),
+            true
+        );
+
+        $this->assertStringContainsString("\0\xFFpassword", $packet);
+    }
+
+    public function testPartialWillConfigurationIsIgnoredByConnectValidation(): void
+    {
+        $processors = [
+            new Mqtt31MessageProcessor('test-client', new Logger('test.local', 1883, 'test-client')),
+            new Mqtt311MessageProcessor('test-client', new Logger('test.local', 1883, 'test-client')),
+        ];
+
+        $partialSettings = [
+            (new ConnectionSettings())->setLastWillTopic("will/+"),
+            (new ConnectionSettings())->setLastWillMessage("offline\0\xFF"),
+        ];
+
+        foreach ($processors as $processor) {
+            foreach ($partialSettings as $settings) {
+                $this->assertNotSame('', $processor->buildConnectMessage($settings, true));
+            }
+        }
     }
 
     public function testMqtt311ClientAcceptsBinaryWillMessageAndPassword(): void
@@ -458,6 +551,31 @@ class Mqtt3ValidationTest extends TestCase
         }
 
         $this->assertSame(count($invalidFilters) * 2, $rejected);
+    }
+
+    /**
+     * @dataProvider protocolProvider
+     */
+    public function testProcessorsRejectEmptySubscribeAndUnsubscribePayloads(Mqtt3ProtocolVersion $protocol): void
+    {
+        $processor = $this->processorFor($protocol);
+        $rejected  = 0;
+
+        try {
+            $processor->buildSubscribeMessage(1, []);
+            $this->fail('Expected an empty SUBSCRIBE subscription list to be rejected.');
+        } catch (\InvalidArgumentException) {
+            $rejected++;
+        }
+
+        try {
+            $processor->buildUnsubscribeMessage(1, []);
+            $this->fail('Expected an empty UNSUBSCRIBE topic list to be rejected.');
+        } catch (\InvalidArgumentException) {
+            $rejected++;
+        }
+
+        $this->assertSame(2, $rejected);
     }
 
     /**
