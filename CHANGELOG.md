@@ -1,14 +1,22 @@
 # Changelog
 
-## Unreleased
+## Version `v4.0.0`
 
 ### Breaking Changes
 
+- The `Repository` contract was redesigned around immutable `PhpMqtt\Client\Persistence` records, session
+  descriptors, UTC microsecond timestamps and explicit atomic state transitions. Custom `Repository`
+  implementations must be rewritten. The root-level `PendingMessage`, `PublishedMessage`,
+  `PendingIncomingPublish`, `SubscribeRequest` and `UnsubscribeRequest` classes were removed, as were
+  `PendingMessageAlreadyExistsException` and `PendingMessageNotFoundException`; see
+  `MIGRATE_2.x_to_4.x.md`. Subscription callbacks are process-local runtime state and are never persisted:
+  re-bind them through declarative `subscribe()` calls after a process restart. Delivery is at-least-once
+  and callbacks must tolerate duplicate deliveries.
 - `Mqtt3Client` and `Mqtt5Client` constructors now take a single `Endpoint` instead of `host` and `port`. The endpoint is the
   single source of truth for scheme, host, port, TLS settings and WebSocket path/headers; `getHost()`, `getPort()` and logger
   metadata are derived from it. Use `Endpoint::createTcp()`, `Endpoint::createTls()`, `Endpoint::createWebSocket()` or
   `Endpoint::createSecureWebSocket()`, or construct `new Endpoint(scheme: EndpointScheme::TLS, host: ..., port: ...)` directly.
-  Positional calls with `host`/`port` and named `host:`/`port:` arguments must be migrated; the relative order of remaining constructor parameters is unchanged. See `MIGRATE_3.x_to_4.x.md`.
+  Positional calls with `host`/`port` and named `host:`/`port:` arguments must be migrated; the relative order of remaining constructor parameters is unchanged. See `MIGRATE_2.x_to_4.x.md`.
 - All TLS configuration moved from `ConnectionSettings` to the immutable `TlsSettings` attached to a TLS or secure WebSocket
   `Endpoint`. `setUseTls()`, `shouldUseTls()`, `setTlsVerifyPeer()`, `setTlsVerifyPeerName()`, `setTlsSelfSignedAllowed()`,
   `setTlsCertificateAuthorityFile()`, `setTlsCertificateAuthorityPath()`, `setTlsClientCertificateFile()`,
@@ -17,7 +25,8 @@
 - `StreamTransport` and `WebSocketTransport` constructors now take `(Endpoint, LoggerInterface, Clock)`. `WebSocketTransport`
   requires a `ws`/`wss` endpoint and `StreamTransport` requires a `tcp`/`tls` endpoint.
 - The unreleased `Mqtt3Client::createWithWebSockets()` and `Mqtt5Client::createWithWebSockets()` factories were removed without a
-  deprecation cycle in favor of a `ws`/`wss` `Endpoint` and the default transport factory.
+  deprecation cycle in favor of a `ws`/`wss` `Endpoint` and the default transport factory. WebSocket and
+  proxy support had not been released in any 3.x version; v4 is the first release that ships them.
 
 ### Added
 
@@ -49,6 +58,13 @@
   `ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_PROXY_ERROR`; socket and TLS failures retain their existing error codes.
 
 - Added `Repositories\RedisRepository` implementing the durable wire-state `Repository` contract on top of Redis (`ext-redis`, optional and listed under `suggest` only). It accepts an injected connected `\Redis` client and an explicit session namespace plus configurable key prefix, stores explicit JSON records in per-collection Redis keys under a shared session hash tag with base64 binary fields and UTC microsecond timestamps, validates schema version 1, uses one small atomic Lua script for packet-ID/sequence allocation and `WATCH`/`MULTI`/`EXEC` optimistic transactions for other transitions with bounded contention retries (`RepositoryLockedException`), and raises `RepositoryException` subclasses for storage, schema and corrupt-data failures. Includes shared contract conformance, restart/crash subprocess, contention, failure-injection, corruption/schema and namespace-isolation tests plus broker-backed MQTT 3 and MQTT 5 persistent-session tests (skipping locally when `ext-redis` or Redis is unavailable; CI runs Redis 8 with the extension installed).
+- Added `Repositories\SqliteRepository` implementing the same durable contract on PDO SQLite (`pdo_sqlite`, optional and listed under `suggest` only), with session namespaces, schema v1 forward migrations, `BEGIN IMMEDIATE` write transactions, WAL/busy-timeout/synchronous pragmas, BLOB payloads, UTC microsecond timestamps, atomic packet-ID allocation, guarded state transitions and corrupt-row detection (`RepositorySchemaMismatchException`, `RepositoryLockedException`). Includes contract conformance on in-memory and file databases, restart/crash/subprocess tests, write-ordering and failure-injection tests, and broker-backed MQTT 3/MQTT 5 persistent-session tests.
+- Added the combined migration guide [MIGRATE_2.x_to_4.x.md](MIGRATE_2.x_to_4.x.md) covering 2.x to 3.x and 3.x to 4.x changes.
+- Added the manual MQTT 5 request/response pattern to the README. Request/response helpers were evaluated and deferred beyond the initial v4 release.
+
+### Changed
+
+- Documented and aligned the v4 API across README and examples, removed stale v3 release and upgrade wording, and clarified that WebSocket and HTTP CONNECT proxy support (along with SQLite/Redis durable repositories) first ship in v4 rather than in a 3.x release.
 
 ### Performance
 
@@ -61,11 +77,10 @@
 
 ## Version `v3.0.0` (MQTT 5 support)
 
-This is the next major release after the 2.x line which was a pure MQTT 3 implementation.
+This is the major release after the 2.x line which was a pure MQTT 3 implementation.
 This release adds the MQTT 5.0 client, renames the MQTT 3 client, replaces the protocol version string constants with native enums,
-and removes the `myclabs/php-enum` dependency. `v3.0.0` is the recommended semantic version target;
-see [Release and versioning guidance](#release-and-versioning-guidance) and the README sections
-[Migrating from `php-mqtt/client` 2.x to 3.x](MIGRATE_2.x_to_3.x.md),
+and removes the `myclabs/php-enum` dependency. See the README sections
+[Migrating from `php-mqtt/client` 2.x to 3.x](MIGRATE_2.x_to_4.x.md#migrating-from-2x-to-3x),
 [MQTT 5 support matrix](README.md#mqtt-5-support-matrix) and
 [Unsupported and deferred MQTT 5 features](README.md#unsupported-and-deferred-mqtt-5-features).
 
