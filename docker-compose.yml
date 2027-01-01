@@ -25,6 +25,17 @@ services:
       retries: 30
       start_period: 5s
 
+  redis:
+    image: ${REDIS_IMAGE:-redis:8.12.2-alpine}
+    network_mode: host
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 2s
+
   tinyproxy:
     build:
       context: .ci

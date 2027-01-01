@@ -198,16 +198,26 @@ Rules for dual-protocol usage:
 - **Shared hook API, per-instance registration.** Hook callbacks are registered on the client
   instance. On `Mqtt5Client`, message-received hooks receive a sixth `MessageContext` argument.
 
-## Durable session storage with SQLite
+## Durable session storage
 
-`Repositories\SqliteRepository` implements the `Contracts\Repository` contract on top of PDO SQLite so
-pending QoS 1/2 flows, subscriptions, packet identifiers and session metadata survive process exits and
-crashes. The default `MemoryRepository` remains in-memory only. Redis is not provided.
+`Repositories\SqliteRepository` and `Repositories\RedisRepository` implement the `Contracts\Repository`
+contract on top of SQLite and Redis so pending QoS 1/2 flows, subscriptions, packet identifiers and
+session metadata survive process exits and crashes. The default `MemoryRepository` remains in-memory
+only.
 
-SQLite support is optional: it requires the `pdo_sqlite` PHP extension (listed under `suggest` in
-`composer.json`) but adds no required runtime dependency. The package autoloads without SQLite; only
-constructing `SqliteRepository` (or `SqliteRepository::createForFile()`) checks for the extension and
-driver and fails with a clear `RepositoryException` when it is missing.
+Both durable backends are optional and add no required runtime dependency. SQLite requires the
+`pdo_sqlite` PHP extension; Redis requires the `redis` PHP extension (`ext-redis`) and an injected
+connected `\Redis` client. Both extensions are listed under `suggest` in `composer.json`. The package
+autoloads without them; only constructing `SqliteRepository` or `RedisRepository` checks for the
+extension and connection and fails with a clear `RepositoryException` when they are missing or
+invalid.
+
+### SQLite
+
+`SqliteRepository` stores durable state in PDO SQLite so pending QoS 1/2 flows, subscriptions,
+packet identifiers and session metadata survive process exits and crashes. Merely autoloading the
+class never needs SQLite; constructing `SqliteRepository` (or `SqliteRepository::createForFile()`)
+checks for the extension and driver and fails with a clear `RepositoryException` when it is missing.
 
 ```php
 use PhpMqtt\Client\Endpoint;
@@ -283,11 +293,98 @@ Behaviour and operational notes:
   session data, not schema metadata. Backups before upgrading are the application's responsibility.
 - **Corruption handling.** Invalid enum values, malformed JSON, impossible values or missing schema
   tables throw `RepositoryException` (or a subclass) instead of being silently skipped or coerced.
-- **Tests and CI.** Unit tests run the shared repository contract suite against `MemoryRepository` and
-  SQLite (`:memory:` and temporary file databases), file-backed restart/crash/subprocess tests, write
-  ordering and failure injection tests, plus broker-backed MQTT 3 and MQTT 5 persistent-session tests.
-  SQLite tests skip with a clear message only when `pdo_sqlite` is unavailable; CI installs the
-  extension on the PHP 8.3–8.6 matrix.
+- **Tests and CI.** Unit tests run the shared repository contract suite against `MemoryRepository`,
+  SQLite (`:memory:` and temporary file databases) and Redis, plus file/Redis-backed restart and
+  subprocess crash tests, write ordering and failure injection tests, and broker-backed MQTT 3 and
+  MQTT 5 persistent-session tests. SQLite tests skip with a clear message only when `pdo_sqlite` is
+  unavailable and Redis tests skip when `ext-redis` or a Redis server is unavailable; CI installs the
+  extensions on the PHP 8.3–8.6 matrix and runs a local Redis service.
+
+### Redis
+
+`RedisRepository` stores the same durable records in simple per-collection Redis keys beneath a
+configurable key prefix and a per-session namespace: one key for session metadata, one small hash for
+packet-id/sequence counters, one hash each for pending outgoing, pending incoming and active
+subscriptions, and one sorted set for live sequence numbers. All session keys share a hash tag derived from the
+session namespace so optimistic transactions stay in one Redis Cluster slot. Multiple independent
+sessions can share one Redis server and database by using different session namespaces or key
+prefixes. It accepts an injected connected `\Redis` client from the optional `ext-redis` extension;
+the repository does not create its own connection.
+
+```php
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Endpoint;
+use PhpMqtt\Client\Mqtt5Client;
+use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\Repositories\RedisRepository;
+
+$clientId = 'orders-worker-1';
+$endpoint = Endpoint::createTcp(host: 'broker.example.com', port: 1883);
+
+$redis = new \Redis();
+$redis->connect(host: '127.0.0.1', port: 6379, timeout: 1.0);
+
+$repository = RedisRepository::create(
+    connection: $redis,
+    sessionId: $clientId . '@tcp://broker.example.com:1883',
+    keyPrefix: 'orders:mqtt:',
+    watchRetries: 50,
+    retryDelayMs: 10,
+);
+
+$client = new Mqtt5Client(endpoint: $endpoint, clientId: $clientId, repository: $repository);
+$settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptions(
+    cleanStart: false,
+    sessionExpiryInterval: 3600,
+));
+$client->connect($settings); // stable client id + non-zero session expiry for resumption
+```
+
+The constructor accepts the same named parameters (`connection`, `sessionId`, `keyPrefix`,
+`watchRetries`, `retryDelayMs`) as `RedisRepository::create(...)`.
+
+Behaviour and operational notes:
+
+- **Session namespaces and key prefixes.** Every key for a repository instance combines the
+  configured prefix with a hash tag derived from the explicit session namespace (for example
+  `clientId@scheme://host:port`). Reusing a namespace for a different protocol version, client id or
+  broker throws `RepositorySessionMismatchException` until `reset()` is called. Use one repository
+  instance per client; do not enable a client-side Redis key prefix or serializer on the injected
+  connection, because the repository already scopes all keys.
+- **Atomic writes and contention.** Single-record reads are atomic Redis commands and collection
+  reads use one `HGETALL` snapshot. Single-record transitions commit one `HSET`/`HDEL` inside
+  `WATCH`/`MULTI`/`EXEC`; compound transitions queue their `HSET`/`HDEL`/`DEL` commands in one
+  transaction after validating every involved key type; `reset()` is one atomic `DEL`. Packet
+  identifier/sequence allocation uses one small Lua script that validates key types, both counters, the
+  live sequence high-water mark and sequence uniqueness, then writes the record, updated
+  cursor/sequence and sequence-index entry (not guarded by `WATCH`). Concurrent writers that invalidate a watched
+  key are retried up to `watchRetries` times with `retryDelayMs` between attempts and then fail with
+  `RepositoryLockedException`. Redis transactions and Lua scripts are atomic with respect to other
+  clients, but Redis does not roll back earlier writes if a later command fails at execution time; the
+  repository validates key types under `WATCH` before queueing, uses only simple validated commands,
+  and relies on Redis rejecting out-of-memory conditions at queue/script entry so commands cannot fail
+  partway through. Optimistic locking protects Redis state transitions, not the protocol itself: run
+  only one MQTT client per logical session at a time, as with the SQLite repository.
+- **Encoding and timestamps.** Records are stored as explicit JSON documents; binary payloads and
+  MQTT 5 correlation data are base64 encoded and timestamps are UTC microseconds since the Unix
+  epoch. No PHP `serialize()` format is used.
+- **Schema versioning.** Schema metadata is stored under `<keyPrefix>schema` with version `1`. Opening
+  a newer schema version throws `RepositorySchemaMismatchException` without modifying data; an older
+  version `0` is migrated forward. `reset()` clears the session namespace only and leaves schema
+  metadata untouched.
+- **Server durability.** Redis persistence (AOF/RDB) and backups are the application's responsibility,
+  just like SQLite backups. The repository guarantees atomic transitions and recovery of the last
+  committed state on the Redis server; it does not configure Redis persistence itself.
+- **Corruption handling.** Malformed JSON, invalid enum values, wrong Redis key types, missing or
+  invalid counters, stale sequence counters, duplicate outgoing/PUBREC/subscription sequence numbers,
+  missing live sequence state, a next-sequence counter below the live high-water mark, impossible values (including sequences above the supported integer
+  range) or malformed/missing schema metadata (missing only when session data exists for the exact
+  prefix) throw `RepositoryException` (or a subclass) instead of being silently skipped or coerced.
+  Prefixes are matched literally and nested prefixes initialize independently. Repository keys are
+  owned exclusively by the repository; out-of-band edits are detected when the affected record,
+  collection or live sequence state is read or used by a transition. Allocation does not scan all
+  records, so arbitrary out-of-band corruption that preserves every counter, sequence-index entry and
+  record shape is not guaranteed to be detected on the next allocation.
 
 ## MQTT 5 support
 
@@ -333,7 +430,7 @@ Legend:
 | Username/password, TLS, keep alive | Supported | Common `ConnectionSettings`, shared transport and keep-alive runtime; a server keep alive assigned in CONNACK overrides the ping interval (0 disables ping requests). |
 | Server-assigned client identifier and response information | Supported | Exposed through `ConnectionInfo::$assignedClientIdentifier`; an assigned identifier is adopted as the effective client id for subsequent reconnects and `getClientId()`. Response information is exposed through `ConnectionInfo::$responseInformation`. |
 | Payload Format Indicator validation | Partial | The property is carried on publish and will packets and exposed on received messages; payload UTF-8 validation is not performed by the client. |
-| Durable session storage across process restarts | Supported (SQLite) | `SqliteRepository` persists pending QoS 1/2 state, subscriptions, packet identifiers and session metadata in SQLite (`pdo_sqlite`, optional) across restarts and crashes. `MemoryRepository` remains the in-memory default; Redis is not provided. |
+| Durable session storage across process restarts | Supported (SQLite, Redis) | `SqliteRepository` and `RedisRepository` persist pending QoS 1/2 state, subscriptions, packet identifiers and session metadata in SQLite (`pdo_sqlite`, optional) or Redis (`ext-redis`, optional) across restarts and crashes. `MemoryRepository` remains the in-memory default. |
 | Request/response helpers | Not supported | Response Topic and Correlation Data are passed through as properties only; the client provides no correlation routing or request/response helper API. |
 
 ### Quick start with `Mqtt5Client`
@@ -871,11 +968,11 @@ The MQTT 5 implementation deliberately stops at the boundary below. Do not rely 
 4. **Inbound Receive Maximum enforcement.** The client advertises its `receiveMaximum` in CONNECT but
    does not count or throttle inbound QoS 1/2 PUBLISH packets itself. The broker must comply with the
    advertised limit.
-5. **Durable session state across process restarts.** `SqliteRepository` (see
-   [Durable session storage with SQLite](#durable-session-storage-with-sqlite)) persists pending QoS
-   1/2 flows, packet identifiers, subscriptions and session metadata in SQLite and needs the optional
-   `pdo_sqlite` extension. The default `MemoryRepository` is process-local: with it, pending flows and
-   subscriptions do not survive when the PHP process exits. The Redis driver is not implemented.
+5. **Durable session state across process restarts.** `SqliteRepository` and `RedisRepository` (see
+   [Durable session storage](#durable-session-storage)) persist pending QoS 1/2 flows, packet
+   identifiers, subscriptions and session metadata and need the optional `pdo_sqlite` extension or
+   `ext-redis` extension respectively. The default `MemoryRepository` is process-local: with it,
+   pending flows and subscriptions do not survive when the PHP process exits.
 6. **Outbound topic-alias compression.** The client validates and registers outbound aliases and always
    includes the topic name on PUBLISH packets. It does not switch to alias-only PUBLISH packets and
    does not assign aliases automatically; the application chooses an alias in `PublishOptions`.
@@ -1048,8 +1145,8 @@ These rules apply to both clients. On `Mqtt5Client`, callbacks additionally rece
 As shown in the examples above, the `Mqtt3Client` takes the server, port and client id as first, second and third parameter.
 As fourth parameter, the MQTT 3 protocol version can be passed as `Mqtt3ProtocolVersion` enum:
 `Mqtt3ProtocolVersion::MQTT_3_1` (default) or `Mqtt3ProtocolVersion::MQTT_3_1_1`.
-The `repository` parameter accepts a repository (`MemoryRepository` by default, `SqliteRepository` for durable
-SQLite-backed session state, or a custom `Contracts\Repository` implementation).
+The `repository` parameter accepts a repository (`MemoryRepository` by default, `SqliteRepository` or
+`RedisRepository` for durable session state, or a custom `Contracts\Repository` implementation).
 Lastly, a logger can be passed as sixth parameter. If none is given, a null logger is used instead.
 For deterministic tests, optional `Transport` and `Clock` implementations can be passed as seventh and eighth parameter.
 
@@ -1340,9 +1437,10 @@ $mqtt->unregisterConnectedEventHandler(); // Unregister all event handlers
 ### MQTT 3 and MQTT 5 (both clients)
 
 - Message flows with a QoS level higher than 0 are not persisted with the default in-memory repository.
-  Use `SqliteRepository` (requires `pdo_sqlite`) for durable session state across restarts, or use the
-  clean session flag when old data can be discarded. The clean session flag tells the broker to treat
-  the connection as new and also resets the registered repository.
+  Use `SqliteRepository` (requires `pdo_sqlite`) or `RedisRepository` (requires `ext-redis` and an
+  injected `\Redis` client) for durable session state across restarts, or use the clean session flag
+  when old data can be discarded. The clean session flag tells the broker to treat the connection as
+  new and also resets the registered repository.
 - Subscription callbacks and hooks run synchronously inside the client loop. While a callback is running, the client cannot process other messages, send keep-alive pings, resend pending messages, or handle acknowledgements. Keep callbacks short, idempotent and non-blocking; QoS 1 delivery is at-least-once.
 - Pending QoS 1/2 flows, subscriptions and packet identifiers live in the repository. With the default
   `MemoryRepository` they are lost when the PHP process exits.
@@ -1377,8 +1475,9 @@ boundary. In addition:
 - Automatic server redirection is not supported. Reconnect manually if you decide to follow a server
   reference.
 - Payload Format Indicator is passed through as a property and is not validated against the payload.
-- Only `MemoryRepository` and `SqliteRepository` ship with the package; other durable backends (for
-  example Redis) need a custom `Repository` implementation. `SqliteRepository` requires `pdo_sqlite`.
+- Only `MemoryRepository`, `SqliteRepository` and `RedisRepository` ship with the package; other durable
+  backends need a custom `Repository` implementation. `SqliteRepository` requires `pdo_sqlite`;
+  `RedisRepository` requires `ext-redis`.
 
 ## Laravel wrapper and release versioning
 
@@ -1438,12 +1537,12 @@ sh create-certificates.sh
 This will create all required certificates in the `.ci/tls/` directory. The same script is used for continuous integration as well.
 Make sure the certificates are readable by the broker container (`chmod a+r .ci/tls/*`).
 
-### MQTT Broker and Proxy for Testing
+### MQTT Broker, Redis and Proxy for Testing
 
-Running the broker-backed tests expects an MQTT broker and HTTP CONNECT proxy to be running. The full
+Running the broker-backed tests expects an MQTT broker and HTTP CONNECT proxy to be running; Redis
+repository and persistent-session tests also expect a Redis server on `127.0.0.1:6379`. The full
 suite, including the MQTT 5 feature tests, requires an MQTT 5-capable broker such as Mosquitto 2.x or
-EMQX 6.x. The repository provides a `docker-compose.yml` that starts Mosquitto together with Tinyproxy
-for proxy feature tests:
+EMQX 6.x. The repository provides a `docker-compose.yml` that starts Mosquitto, Redis 8 and Tinyproxy:
 
 ```sh
 sh create-certificates.sh
@@ -1453,11 +1552,13 @@ docker compose up --detach --wait
 ```
 
 When run from the project directory, this spawns a Mosquitto MQTT broker configured with the generated
-TLS certificates and a custom configuration, plus a Tinyproxy HTTP CONNECT proxy on `127.0.0.1:3128`
-with Basic auth. Ports `9001` and `9002` expose the WebSocket and secure WebSocket listeners used by
-the WebSocket feature tests. The proxy listens on the host network so its `CONNECT` target `localhost`
-reaches the broker's published ports. Wait for the health checks before running tests. To stop and
-remove both containers when finished, run `docker compose down`.
+TLS certificates and a custom configuration, Redis 8 (`redis:8.12.2-alpine`) with persistence disabled
+for test isolation and latency-sensitive contract tests, and a Tinyproxy HTTP CONNECT proxy on
+`127.0.0.1:3128` with Basic auth. Ports `9001` and `9002` expose the WebSocket and secure WebSocket
+listeners used by the WebSocket feature tests. The proxy and Redis listen on the host network so its
+`CONNECT` target `localhost` reaches the broker's published ports and tests reach Redis without a
+port-proxy hop. Wait for the health checks before running tests. To stop and remove all containers when
+finished, run `docker compose down`.
 
 For legacy MQTT 3 coverage, select the older image through the compose image override:
 

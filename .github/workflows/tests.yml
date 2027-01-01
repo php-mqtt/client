@@ -34,7 +34,7 @@ jobs:
           php-version: ${{ matrix.php-version }}
           tools: phpunit:9.5.0
           coverage: pcov
-          extensions: pdo_sqlite
+          extensions: pdo_sqlite, redis
 
       - name: Setup problem matchers for PHP
         run: echo "::add-matcher::${{ runner.tool_cache }}/php.json"
@@ -51,7 +51,7 @@ jobs:
           chmod u+rx,g+rx ${{ github.workspace }}/.ci/tls
           chmod a+r ${{ github.workspace }}/.ci/tls/*
 
-      - name: Start Mosquitto message broker and HTTP CONNECT proxy
+      - name: Start Mosquitto message broker, Redis and HTTP CONNECT proxy
         env:
           # Matrix values are repository-controlled constants; avoid interpolating them into shell.
           MQTT_BROKER: ${{ matrix.mqtt-broker }}
@@ -118,7 +118,7 @@ jobs:
           php-version: "8.4"
           tools: phpunit:9.5.0
           coverage: pcov
-          extensions: pdo_sqlite
+          extensions: pdo_sqlite, redis
 
       - name: Setup problem matchers for PHP
         run: echo "::add-matcher::${{ runner.tool_cache }}/php.json"
@@ -150,8 +150,8 @@ jobs:
             exit 1
           fi
 
-      - name: Start HTTP CONNECT proxy
-        run: docker compose up --detach --no-deps --wait tinyproxy
+      - name: Start Redis and HTTP CONNECT proxy
+        run: docker compose up --detach --no-deps --wait tinyproxy redis
 
       - name: Run PHPUnit (MQTT 3 and MQTT 5 suites, EMQX 6.3.4)
         run: composer test:ci:mqtt5

@@ -88,8 +88,8 @@ These skips are expected and do not indicate missing coverage:
 ## Local matrix
 
 The CI matrix runs PHP 8.3, 8.4, 8.5 and 8.6 against Mosquitto 1.6 and 2.1, plus a PHP 8.4 job
-against EMQX 6.3.4. For local runs without the Docker Compose plugin, start the broker and the
-Tinyproxy image manually with host networking and run the same suites:
+against EMQX 6.3.4. For local runs without the Docker Compose plugin, start the broker, Redis 8 and
+the Tinyproxy image manually with host networking and run the same suites:
 
 ```sh
 sh create-certificates.sh
@@ -102,6 +102,7 @@ docker run -d --name mqtt-broker --network host \
   -v "$PWD/.ci/tls:/mosquitto-certs:ro" \
   "$MQTT_BROKER_IMAGE"
 docker run -d --name mqtt-tinyproxy --network host mqtt-tinyproxy
+docker run -d --name redis --network host redis:8.12.2-alpine redis-server --save "" --appendonly no
 composer test:ci:mqtt5
 ```
 
