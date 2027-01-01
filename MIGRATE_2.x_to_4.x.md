@@ -1,10 +1,9 @@
 # Migrating from `php-mqtt/client` 2.x or 3.x to 4.x
 
-Version 4 keeps the MQTT 3 and MQTT 5 clients and their protocol behavior, but replaces host/port and
-TLS configuration on `ConnectionSettings` with an immutable `Endpoint` value object, adds a transport
-factory seam, and redesigns the durable repository contract. Version 4 also introduces the first
-released form of the WebSocket transport (including secure WebSockets) and HTTP `CONNECT` proxy support,
-which were present only on unreleased 3.x development branches.
+Version 4 keeps the MQTT 3 and MQTT 5 clients and their protocol behavior, but replaces host and port
+arguments and TLS configuration on `ConnectionSettings` with an immutable `Endpoint` value object,
+adds an optional transport factory seam, and redesigns the durable repository contract. This guide
+only covers APIs from released 2.x and 3.x versions.
 
 This is the single migration guide for both older major versions:
 
@@ -12,28 +11,31 @@ This is the single migration guide for both older major versions:
 | --- | --- |
 | 2.x | [2.x to 3.x](#migrating-from-2x-to-3x) first, then [3.x to 4.x](#migrating-from-3x-to-4x) |
 | 3.0.x | [3.x to 4.x](#migrating-from-3x-to-4x) |
-| Unreleased 3.x master (after `v3.0.2`) | [3.x to 4.x](#migrating-from-3x-to-4x), especially [WebSocket and proxy](#websocket-and-proxy) |
 
 The package requires PHP 8.3 or higher in all supported versions of this guide.
 
 ## Quick checklist for 3.x users
 
+> **Likelihood of impact: item 1 is mandatory for every application.** Item 2 applies to TLS
+> connections, item 3 only to custom transport code and item 4 only to custom repositories.
+
 1. Replace `new Mqtt3Client($host, $port, ...)` and `new Mqtt5Client($host, $port, ...)` with an
-   `Endpoint`, for example `Endpoint::createTcp($host, $port)` or `Endpoint::createTls(...)`.
-2. Move every TLS setting from `ConnectionSettings` to `TlsSettings` attached to a `tls` or `wss`
-   `Endpoint`. Remove `setUseTls()` and all `setTls*()` calls.
-3. If you injected `StreamTransport`/`WebSocketTransport` or a `TransportFactory`, update constructors
-   to take `(Endpoint, LoggerInterface, Clock)` and update the factory method to `create(...)`.
+   `Endpoint`, for example `Endpoint::createTcp(host: $host, port: $port)` or `Endpoint::createTls(...)`.
+2. If you use TLS, move every TLS setting from `ConnectionSettings` to `TlsSettings` attached to a
+   `tls` endpoint. Remove `setUseTls()` and all `setTls*()` calls.
+3. If you instantiated or subclassed `StreamTransport` directly, update its constructor to take
+   `(Endpoint, LoggerInterface, Clock)`. Custom `Contracts\Transport` implementations continue to work.
 4. If you use a custom `Repository`, rewrite it for the immutable `Persistence` records and atomic
    transition contract described in [Repositories](#repositories-and-durable-session-state).
-5. If you tracked unreleased 3.x master, replace `createWithWebSockets()` with a `ws`/`wss` `Endpoint`.
-   `ConnectionSettings::setProxy()` is unchanged.
 
 ## Migrating from 2.x to 3.x
 
+> **Likelihood of impact: high for 2.x applications.** Every application moving from 2.x to 3.x or
+> later must rename the client class and update enums, `MessageType` checks and QoS constants.
+
 The v3 changes below remain necessary before applying the v4 changes. For an existing MQTT 3
 application on 2.x, the v3 code changes are the class rename, native enums, `MessageType` changes and
-QoS constant extraction; MQTT 3 wire behavior is otherwise compatible with the previous implementation.
+QoS constant extraction. MQTT 3 wire behavior is otherwise compatible with the previous implementation.
 Version 3 also added the separate `Mqtt5Client`.
 
 | 2.x | 3.x (and still 4.x) |
@@ -102,28 +104,47 @@ Additional v3 changes to account for:
 
 ## Migrating from 3.x to 4.x
 
+> **Likelihood of impact: depends on the change.** Client construction is mandatory for every
+> application. TLS, custom transports and custom repositories only affect applications that use
+> those features.
+
 ### Client construction and named arguments
 
+> **Likelihood of impact: mandatory.** Every application that constructs `Mqtt3Client` or
+> `Mqtt5Client` must replace the `host` and `port` arguments with an `Endpoint`.
+
 `Mqtt3Client` and `Mqtt5Client` take an `Endpoint` as their first argument instead of `host` and
-`port`. The endpoint is the single source of truth for scheme, host, port, TLS settings and WebSocket
-path/headers.
+`port`. The endpoint is the single source of truth for scheme, host, port and TLS settings.
+
+Before (3.x):
 
 ```php
 <?php
 
-// 3.x
-$mqtt = new \PhpMqtt\Client\Mqtt3Client('broker.example.com', 1883, 'client-id');
+use PhpMqtt\Client\Mqtt3Client;
 
-// 4.x
-$mqtt = new \PhpMqtt\Client\Mqtt3Client(
-    endpoint: \PhpMqtt\Client\Endpoint::createTcp('broker.example.com', 1883),
+$mqtt = new Mqtt3Client('broker.example.com', 1883, 'client-id');
+$mqtt->connect();
+```
+
+After (4.x):
+
+```php
+<?php
+
+use PhpMqtt\Client\Endpoint;
+use PhpMqtt\Client\Mqtt3Client;
+
+$mqtt = new Mqtt3Client(
+    endpoint: Endpoint::createTcp(host: 'broker.example.com', port: 1883),
     clientId: 'client-id',
 );
+$mqtt->connect();
 ```
 
 Named arguments other than `host` and `port` keep their names and types. Existing argument types remain
 valid and the relative order of all remaining parameters is unchanged. `host` and `port` are no longer
-constructor parameters, so calls using `host:`/`port:` fail with an unknown named parameter error.
+constructor parameters, so calls using `host:` or `port:` fail with an unknown named parameter error.
 
 | Client | 3.x positional order | 4.x positional order |
 | --- | --- | --- |
@@ -153,7 +174,11 @@ These getters and seams are preserved:
 
 ### Endpoint schemes and TLS
 
-TLS is enabled only by the endpoint scheme (`tls` or `wss`). `ConnectionSettings` no longer has any TLS
+> **Likelihood of impact: high for TLS users.** Applications using TLS must move their TLS settings
+> from `ConnectionSettings` to `TlsSettings`. Plain TCP applications only need the endpoint
+> constructor change from the previous section.
+
+TLS is enabled only by the endpoint scheme (`tls`). `ConnectionSettings` no longer has any TLS
 setters or getters:
 
 - `setUseTls()`, `shouldUseTls()`, `setTlsVerifyPeer()`, `shouldTlsVerifyPeer()`,
@@ -166,38 +191,60 @@ setters or getters:
   `setTlsClientCertificateKeyPassphrase()`, `getTlsClientCertificateKeyPassphrase()`
 - `setTlsAlpn()`, `getTlsAlpn()`, `setTlsCryptoMethod()`, `getTlsCryptoMethod()`
 
-Use `TlsSettings` attached to the `Endpoint`:
+Before (3.x):
+
+```php
+<?php
+
+use PhpMqtt\Client\ConnectionSettings;
+use PhpMqtt\Client\Mqtt3Client;
+
+$connectionSettings = (new ConnectionSettings())
+    ->setUseTls(true)
+    ->setTlsVerifyPeer(true)
+    ->setTlsVerifyPeerName(true)
+    ->setTlsCertificateAuthorityFile('/path/to/ca.crt')
+    ->setTlsClientCertificateFile('/path/to/client.crt')
+    ->setTlsClientCertificateKeyFile('/path/to/client.key')
+    ->setTlsClientCertificateKeyPassphrase('secret');
+
+$mqtt = new Mqtt3Client('broker.example.com', 8883, 'client-id');
+$mqtt->connect($connectionSettings, true);
+```
+
+After (4.x):
 
 ```php
 <?php
 
 use PhpMqtt\Client\Endpoint;
-use PhpMqtt\Client\EndpointScheme;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\TlsSettings;
 
-$mqtt = new Mqtt3Client(
-    endpoint: new Endpoint(
-        scheme: EndpointScheme::TLS,
-        host: 'broker.example.com',
-        port: 8883,
-        tls: new TlsSettings(
-            verifyPeer: true,
-            verifyPeerName: true,
-            allowSelfSigned: false,
-            certificateAuthorityFile: '/path/to/ca.crt',
-            clientCertificateFile: '/path/to/client.crt',
-            clientCertificateKeyFile: '/path/to/client.key',
-            clientCertificateKeyPassphrase: 'secret',
-        ),
+$endpoint = Endpoint::createTls(
+    host: 'broker.example.com',
+    port: 8883,
+    tls: new TlsSettings(
+        verifyPeer: true,
+        verifyPeerName: true,
+        allowSelfSigned: false,
+        certificateAuthorityFile: '/path/to/ca.crt',
+        clientCertificateFile: '/path/to/client.crt',
+        clientCertificateKeyFile: '/path/to/client.key',
+        clientCertificateKeyPassphrase: 'secret',
     ),
-    clientId: 'client-id',
 );
+
+$mqtt = new Mqtt3Client(endpoint: $endpoint, clientId: 'client-id');
+$mqtt->connect(useCleanSession: true);
 ```
+
+`Mqtt5Client` uses the same endpoint and `TlsSettings` objects. Its `Mqtt5ConnectionOptions` remain on
+`ConnectionSettings::setMqtt5Options()` as before.
 
 | 3.x (`ConnectionSettings`) | 4.x (`Endpoint` / `TlsSettings`) |
 | --- | --- |
-| `setUseTls(true)` | `EndpointScheme::TLS` or `EndpointScheme::WSS` |
+| `setUseTls(true)` | `EndpointScheme::TLS` |
 | `setTlsVerifyPeer(false)` | `new TlsSettings(verifyPeer: false)` |
 | `setTlsVerifyPeerName(false)` | `new TlsSettings(verifyPeerName: false)` |
 | `setTlsSelfSignedAllowed(true)` | `new TlsSettings(allowSelfSigned: true)` |
@@ -210,13 +257,12 @@ $mqtt = new Mqtt3Client(
 | `setTlsCryptoMethod($m)` | `new TlsSettings(cryptoMethod: $m)` |
 | `shouldUseTls()` and other TLS getters | `$endpoint->isTls()`, `$endpoint->getTlsSettings()` |
 
-`Endpoint` supports `tcp` (default port 1883), `tls` (8883), `ws` (80) and `wss` (443). Use
-`Endpoint::createTcp()`, `Endpoint::createTls()`, `Endpoint::createWebSocket()` and
-`Endpoint::createSecureWebSocket()`, or construct `Endpoint` directly. Structural contradictions (TLS
-settings on a plaintext scheme, WebSocket path/headers on a TCP scheme, a key file without a
-certificate, a passphrase without a key file, invalid hosts, ports, paths or headers) throw
-`InvalidArgumentException` when the endpoint or `TlsSettings` is constructed. Certificate and key file
-existence is still checked when `connect()` is called and throws `ConfigurationInvalidException`.
+`Endpoint` supports `tcp` (default port 1883) and `tls` (default port 8883). Use
+`Endpoint::createTcp()` or `Endpoint::createTls()`, or construct `Endpoint` directly. Structural
+contradictions such as TLS settings on a plaintext scheme, a key file without a certificate, a
+passphrase without a key file, or invalid hosts and ports throw `InvalidArgumentException` when the
+endpoint or `TlsSettings` is constructed. Certificate and key file existence is still checked when
+`connect()` is called and throws `ConfigurationInvalidException`.
 
 TLS peer verification and SNI use the endpoint host by default. `new TlsSettings(peerName: 'cert.example.com')`
 overrides the verification and SNI name independently from the host used to open the connection.
@@ -224,81 +270,45 @@ overrides the verification and SNI name independently from the host used to open
 peer verification.
 
 `ConnectionSettings` keeps its non-TLS settings unchanged: timeouts, keepalive, reconnect policy, last
-will, username/password, `setProxy()` and `setMqtt5Options()`.
+will, username and password, and `setMqtt5Options()`.
 
-### WebSocket and proxy
+### Custom transports and transport factories
 
-The unreleased `Mqtt3Client::createWithWebSockets()` and `Mqtt5Client::createWithWebSockets()` factories
-were removed in favor of endpoint schemes. WebSocket support had not been released in any 3.x release,
-so no released 3.x API is removed here.
+> **Likelihood of impact: very low.** Only applications that construct `StreamTransport` directly,
+> subclass it or implement a custom transport factory are affected. Most applications use the default
+> transport and need no changes.
+
+Before (3.x):
 
 ```php
 <?php
 
-// 3.x master (unreleased)
-$mqtt = \PhpMqtt\Client\Mqtt3Client::createWithWebSockets(
-    host: 'broker.example.com',
-    port: 8083,
-    clientId: 'client-id',
-    path: '/mqtt',
-);
+use PhpMqtt\Client\Transport\StreamTransport;
 
-// 4.x
-$mqtt = new \PhpMqtt\Client\Mqtt3Client(
-    endpoint: \PhpMqtt\Client\Endpoint::createWebSocket('broker.example.com', 8083, '/mqtt'),
-    clientId: 'client-id',
-);
+$transport = new StreamTransport($host, $port, $logger, $clock);
 ```
 
-`ws` and `wss` default to ports 80 and 443; pass broker-specific ports explicitly (for example 8083 or
-9001 for plain WebSocket and 8084 or 9002 for secure WebSocket). For secure WebSocket use
-`Endpoint::createSecureWebSocket($host, $port, new TlsSettings(...), '/mqtt')`.
-
-`ConnectionSettings::setProxy(new ProxySettings(...))` and `ProxySettings` are unchanged in v4 and tunnel
-all four endpoint schemes. TLS to the proxy itself (HTTPS proxies) remains unsupported. Proxy support
-was also unreleased on 3.x master and first ships in v4. When migrating an unreleased 3.x master
-application, replace the removed factory with a `ws`/`wss` endpoint and move TLS settings from
-`ConnectionSettings` to `TlsSettings`.
-
-Custom `WebSocketTransport` construction now takes an endpoint instead of host/port/path/headers:
+After (4.x):
 
 ```php
 <?php
 
 use PhpMqtt\Client\Endpoint;
-use PhpMqtt\Client\Transport\WebSocketTransport;
+use PhpMqtt\Client\Transport\StreamTransport;
 
-$transport = new WebSocketTransport(
-    endpoint: Endpoint::createWebSocket('broker.example.com', 8083, '/mqtt'),
+$transport = new StreamTransport(
+    endpoint: Endpoint::createTcp(host: $host, port: $port),
     logger: $logger,
     clock: $clock,
 );
 ```
 
-### Custom transports and transport factories
+`StreamTransport` requires a `tcp` or `tls` endpoint. A mismatched scheme throws
+`InvalidArgumentException`. The transport exposes `getEndpoint()`.
 
-`StreamTransport` and `WebSocketTransport` constructors take `(Endpoint, LoggerInterface, Clock)`:
-
-```php
-<?php
-
-// 3.x
-$transport = new \PhpMqtt\Client\Transport\StreamTransport($host, $port, $logger, $clock);
-
-// 4.x
-$transport = new \PhpMqtt\Client\Transport\StreamTransport(
-    new \PhpMqtt\Client\Endpoint(scheme: \PhpMqtt\Client\EndpointScheme::TCP, host: $host, port: $port),
-    $logger,
-    $clock,
-);
-```
-
-`StreamTransport` requires a `tcp` or `tls` endpoint and `WebSocketTransport` requires a `ws` or `wss`
-endpoint; a mismatched scheme throws `InvalidArgumentException`. Each built-in transport exposes
-`getEndpoint()`.
-
-Instead of constructing transports directly, most applications should use the endpoint scheme and the
-default transport factory. Custom factories implement `Contracts\TransportFactory`:
+Most applications should not construct transports directly. Let the default transport factory create
+the transport from the endpoint. A custom factory can implement `Contracts\TransportFactory` if an
+application needs to create its own transport instance:
 
 ```php
 <?php
@@ -325,6 +335,9 @@ the client and logger, and `connect(ConnectionSettings)` no longer carries TLS f
 transport that needs TLS configuration must accept it in its own constructor.
 
 ### Repositories and durable session state
+
+> **Likelihood of impact: very low.** Most applications use the built-in repositories and are
+> unaffected. Only custom `Contracts\Repository` implementations need the migration described below.
 
 The repository contract was redesigned in v4. This is a semantic API change rather than a rename, so
 custom repositories must be migrated manually to the new `Contracts\Repository` methods using immutable
@@ -375,10 +388,14 @@ records in `PhpMqtt\Client\Persistence`:
 
 ### Behavior changes to review
 
+> **Likelihood of impact: very low.** Most applications will not notice these changes. Review this
+> list if you depend on edge-case MQTT 3 validation, malformed packet handling, topic aliases or
+> request and response properties.
+
 - MQTT 3 CONNECT, topic and topic-filter validation now rejects invalid UTF-8, U+0000, oversized
   strings, wildcard/empty topic names or filters, passwords without a user name, and invalid
   last-will/credential fields before writing any wire bytes. MQTT 3.1 keeps its legacy limits
-  (1–23 character ClientIds, UTF-8 passwords, 7-bit ASCII will messages); MQTT 3.1.1 allows zero-length
+  (1 to 23 character ClientIds, UTF-8 passwords, 7-bit ASCII will messages); MQTT 3.1.1 allows zero-length
   ClientIds with Clean Session and binary passwords/will messages. Binary application payloads are
   accepted, including U+0000.
 - Malformed or protocol-violating inbound MQTT 3 packets (fixed-header flags, CONNACK, packet

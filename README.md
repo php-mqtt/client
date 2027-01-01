@@ -27,6 +27,11 @@ composer require php-mqtt/client
 
 The package requires PHP 8.3 or newer.
 
+## Upgrading from an older version
+
+Version 4 changes client construction, TLS configuration, transports and the repository contract.
+See [MIGRATE_2.x_to_4.x.md](MIGRATE_2.x_to_4.x.md) for the combined migration guide from 2.x and 3.x.
+
 ## Client classes and protocol versions
 
 | Protocol | Client class | Protocol version enum |
@@ -46,11 +51,6 @@ is expected throws a `TypeError`.
 QoS levels are available through the `PhpMqtt\Client\QualityOfService` constants:
 `QualityOfService::AT_MOST_ONCE`, `QualityOfService::AT_LEAST_ONCE` and
 `QualityOfService::EXACTLY_ONCE`.
-
-## Upgrading from an older version
-
-Version 4 changes client construction, TLS configuration, transports and the repository contract.
-See [MIGRATE_2.x_to_4.x.md](MIGRATE_2.x_to_4.x.md) for the combined migration guide from 2.x and 3.x.
 
 ## Connecting to a broker
 
