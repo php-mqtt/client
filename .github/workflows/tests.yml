@@ -45,26 +45,13 @@ jobs:
       - name: Install Composer dependencies
         run: composer install --prefer-dist
 
-      - name: Start Redis on host networking for low-latency tests
-        run: |
-          docker run --detach --rm --name redis --network host redis:7-alpine \
-            redis-server --save "" --appendonly no
-          for attempt in $(seq 1 30); do
-            if docker exec redis redis-cli ping >/dev/null 2>&1; then
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs redis
-          exit 1
-
       - name: Generate certificates for tests
         run: |
           sh create-certificates.sh
           chmod u+rx,g+rx ${{ github.workspace }}/.ci/tls
           chmod a+r ${{ github.workspace }}/.ci/tls/*
 
-      - name: Start Mosquitto message broker and HTTP CONNECT proxy
+      - name: Start Mosquitto message broker, Redis and HTTP CONNECT proxy
         env:
           # Matrix values are repository-controlled constants; avoid interpolating them into shell.
           MQTT_BROKER: ${{ matrix.mqtt-broker }}
@@ -142,19 +129,6 @@ jobs:
       - name: Install Composer dependencies
         run: composer install --prefer-dist
 
-      - name: Start Redis on host networking for low-latency tests
-        run: |
-          docker run --detach --rm --name redis --network host redis:7-alpine \
-            redis-server --save "" --appendonly no
-          for attempt in $(seq 1 30); do
-            if docker exec redis redis-cli ping >/dev/null 2>&1; then
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs redis
-          exit 1
-
       - name: Generate certificates for tests
         run: |
           sh create-certificates.sh
@@ -176,8 +150,8 @@ jobs:
             exit 1
           fi
 
-      - name: Start HTTP CONNECT proxy
-        run: docker compose up --detach --no-deps --wait tinyproxy
+      - name: Start Redis and HTTP CONNECT proxy
+        run: docker compose up --detach --no-deps --wait tinyproxy redis
 
       - name: Run PHPUnit (MQTT 3 and MQTT 5 suites, EMQX 6.3.4)
         run: composer test:ci:mqtt5

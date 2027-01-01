@@ -1536,12 +1536,12 @@ sh create-certificates.sh
 This will create all required certificates in the `.ci/tls/` directory. The same script is used for continuous integration as well.
 Make sure the certificates are readable by the broker container (`chmod a+r .ci/tls/*`).
 
-### MQTT Broker and Proxy for Testing
+### MQTT Broker, Redis and Proxy for Testing
 
-Running the broker-backed tests expects an MQTT broker and HTTP CONNECT proxy to be running. The full
+Running the broker-backed tests expects an MQTT broker and HTTP CONNECT proxy to be running; Redis
+repository and persistent-session tests also expect a Redis server on `127.0.0.1:6379`. The full
 suite, including the MQTT 5 feature tests, requires an MQTT 5-capable broker such as Mosquitto 2.x or
-EMQX 6.x. The repository provides a `docker-compose.yml` that starts Mosquitto together with Tinyproxy
-for proxy feature tests:
+EMQX 6.x. The repository provides a `docker-compose.yml` that starts Mosquitto, Redis 8 and Tinyproxy:
 
 ```sh
 sh create-certificates.sh
@@ -1551,11 +1551,13 @@ docker compose up --detach --wait
 ```
 
 When run from the project directory, this spawns a Mosquitto MQTT broker configured with the generated
-TLS certificates and a custom configuration, plus a Tinyproxy HTTP CONNECT proxy on `127.0.0.1:3128`
-with Basic auth. Ports `9001` and `9002` expose the WebSocket and secure WebSocket listeners used by
-the WebSocket feature tests. The proxy listens on the host network so its `CONNECT` target `localhost`
-reaches the broker's published ports. Wait for the health checks before running tests. To stop and
-remove both containers when finished, run `docker compose down`.
+TLS certificates and a custom configuration, Redis 8 (`redis:8.12.2-alpine`) with persistence disabled
+for test isolation and latency-sensitive contract tests, and a Tinyproxy HTTP CONNECT proxy on
+`127.0.0.1:3128` with Basic auth. Ports `9001` and `9002` expose the WebSocket and secure WebSocket
+listeners used by the WebSocket feature tests. The proxy and Redis listen on the host network so its
+`CONNECT` target `localhost` reaches the broker's published ports and tests reach Redis without a
+port-proxy hop. Wait for the health checks before running tests. To stop and remove all containers when
+finished, run `docker compose down`.
 
 For legacy MQTT 3 coverage, select the older image through the compose image override:
 
