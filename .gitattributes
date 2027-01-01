@@ -1,6 +1,7 @@
 # Development and CI-only files are not part of Composer dist archives.
 /.ci export-ignore
 /.github export-ignore
+/.sonarcloud.properties export-ignore
 /.gitattributes export-ignore
 /.gitignore export-ignore
 /.phpcs.xml export-ignore
