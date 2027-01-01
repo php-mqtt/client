@@ -5,9 +5,8 @@ declare(strict_types=1);
 namespace Tests\Unit\Mqtt5;
 
 use PhpMqtt\Client\Exceptions\RepositoryException;
+use PhpMqtt\Client\Persistence\SubscriptionRecord;
 use PhpMqtt\Client\Repositories\MemoryRepository;
-use PhpMqtt\Client\SubscribeRequest;
-use PhpMqtt\Client\Subscription;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -21,33 +20,31 @@ class MemoryRepositoryPacketIdTest extends TestCase
     {
         $repository = new MemoryRepository();
 
-        $this->assertSame(1, $repository->newMessageId());
+        $first = $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $this->assertSame(1, $first->messageId);
 
-        $repository->addPendingOutgoingMessage(new SubscribeRequest(1, [new Subscription('events/#')]));
+        $second = $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $this->assertSame(2, $second->messageId);
 
-        $this->assertSame(2, $repository->newMessageId());
+        $property = new \ReflectionProperty(MemoryRepository::class, 'packetIdCursor');
+        $property->setValue($repository, 65534);
 
-        $repository->addPendingOutgoingMessage(new SubscribeRequest(2, [new Subscription('events/#')]));
+        $third = $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $this->assertSame(65535, $third->messageId);
 
-        $property = new \ReflectionProperty(MemoryRepository::class, 'nextMessageId');
-        $property->setValue($repository, 65535);
-
-        $this->assertSame(65535, $repository->newMessageId());
-
-        $repository->addPendingOutgoingMessage(new SubscribeRequest(65535, [new Subscription('events/#')]));
-
-        $this->assertSame(3, $repository->newMessageId());
+        $fourth = $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $this->assertSame(3, $fourth->messageId);
     }
 
     public function testAllocatorRejectsFullQueue(): void
     {
         $repository = new MemoryRepository();
 
-        $property = new \ReflectionProperty(MemoryRepository::class, 'pendingOutgoingMessages');
+        $property = new \ReflectionProperty(MemoryRepository::class, 'pendingOutgoing');
         $property->setValue($repository, array_fill(1, 65535, new \stdClass()));
 
         $this->expectException(RepositoryException::class);
 
-        $repository->newMessageId();
+        $repository->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
     }
 }

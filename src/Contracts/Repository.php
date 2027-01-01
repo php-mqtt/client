@@ -4,150 +4,215 @@ declare(strict_types=1);
 
 namespace PhpMqtt\Client\Contracts;
 
-use DateTime;
-use PhpMqtt\Client\Exceptions\PendingMessageAlreadyExistsException;
-use PhpMqtt\Client\Exceptions\PendingMessageNotFoundException;
+use DateTimeImmutable;
 use PhpMqtt\Client\Exceptions\RepositoryException;
-use PhpMqtt\Client\PendingMessage;
-use PhpMqtt\Client\Subscription;
+use PhpMqtt\Client\Persistence\OutgoingKind;
+use PhpMqtt\Client\Persistence\OutgoingState;
+use PhpMqtt\Client\Persistence\PendingIncomingPublish;
+use PhpMqtt\Client\Persistence\PendingOutgoing;
+use PhpMqtt\Client\Persistence\PendingPublish;
+use PhpMqtt\Client\Persistence\PendingSubscribe;
+use PhpMqtt\Client\Persistence\PendingUnsubscribe;
+use PhpMqtt\Client\Persistence\SessionDescriptor;
+use PhpMqtt\Client\Persistence\SessionMetadata;
+use PhpMqtt\Client\Persistence\SubscriptionRecord;
+use PhpMqtt\Client\PublishOptions;
+use PhpMqtt\Client\UserProperty;
 
 /**
- * Implementations of this interface provide storage capabilities to an MQTT client.
+ * Durable wire-state repository contract for MQTT clients.
  *
- * Services of this type have three primary goals:
- *   1. Providing and keeping track of message identifiers, since they must be unique
- *      within the message flow (i.e. there may not be duplicates of different messages
- *      at the same time).
- *   2. Storing and keeping track of subscriptions, which is especially necessary in case
- *      of persisted sessions.
- *   3. Storing and keeping track of pending messages (i.e. sent messages, which have not
- *      been acknowledged yet by the broker).
+ * A repository is scoped to exactly one logical MQTT session. It stores only immutable,
+ * serializable value objects and exposes explicit atomic state transitions. Runtime state
+ * such as callbacks, acknowledgement handles, hooks, driver queues, topic aliases and
+ * receive credits is never passed to or stored by a repository.
  *
  * @package PhpMqtt\Client\Contracts
  */
 interface Repository
 {
     /**
-     * Re-initializes the repository by deleting all persisted data and restoring the original state,
-     * which was given when the repository was first created. This is used when a clean session
-     * is requested by a client during connection.
+     * Validates and initializes the session descriptor.
+     *
+     * Stores the descriptor when the repository is empty. Throws
+     * {@see \PhpMqtt\Client\Exceptions\RepositorySessionMismatchException} when an existing descriptor differs.
+     *
+     * @throws RepositoryException
+     */
+    public function initializeSession(SessionDescriptor $descriptor): SessionMetadata;
+
+    /**
+     * Returns the stored session metadata, if any.
+     */
+    public function getSessionMetadata(): ?SessionMetadata;
+
+    /**
+     * Persists updated session metadata for the bound session.
+     *
+     * @throws RepositoryException
+     */
+    public function saveSessionMetadata(SessionMetadata $metadata): void;
+
+    /**
+     * Performs a full destructive reset of pending outgoing/incoming state, subscriptions,
+     * packet identifier cursor, sequences and the stored session descriptor.
      */
     public function reset(): void;
 
     /**
-     * Returns a new message id. The message id might have been used before,
-     * but it is currently not being used (i.e. in a resend queue).
+     * Atomically discards session wire state when the broker session is gone or has ended.
+     *
+     * Clears pending outgoing and pending incoming records and resets the packet identifier cursor
+     * and sequences. When `$keepSubscriptions` is true, active local subscription records are retained
+     * for re-subscription. Session metadata and descriptor are retained.
+     */
+    public function discardSessionState(bool $keepSubscriptions): void;
+
+    /**
+     * Clears only pending incoming QoS 2 state.
+     */
+    public function clearPendingIncoming(): void;
+
+    /**
+     * Atomically allocates the next free packet identifier and inserts a pending PUBLISH record.
+     *
+     * @throws RepositoryException When 65535 pending outgoing operations already exist.
+     */
+    public function createPendingPublish(
+        string $topicName,
+        string $payload,
+        int $qualityOfService,
+        bool $retain,
+        ?PublishOptions $publishOptions = null,
+        ?DateTimeImmutable $expiresAt = null,
+    ): PendingPublish;
+
+    /**
+     * Atomically allocates the next free packet identifier and inserts a pending SUBSCRIBE record.
+     *
+     * @param SubscriptionRecord[] $subscriptions
      *
      * @throws RepositoryException
      */
-    public function newMessageId(): int;
+    public function createPendingSubscribe(array $subscriptions): PendingSubscribe;
 
     /**
-     * Returns the number of pending outgoing messages.
-     */
-    public function countPendingOutgoingMessages(): int;
-
-    /**
-     * Gets a pending outgoing message with the given message identifier, if found.
-     */
-    public function getPendingOutgoingMessage(int $messageId): ?PendingMessage;
-
-    /**
-     * Gets a list of pending outgoing messages last sent before the given date time.
+     * Atomically allocates the next free packet identifier and inserts a pending UNSUBSCRIBE record.
      *
-     * If date time is `null`, all pending messages are returned.
+     * @param string[] $topicFilters
+     * @param UserProperty[] $userProperties
      *
-     * The messages are returned in the same order they were added to the repository.
-     *
-     * @return PendingMessage[]
+     * @throws RepositoryException
      */
-    public function getPendingOutgoingMessagesLastSentBefore(?DateTime $dateTime = null): array;
+    public function createPendingUnsubscribe(array $topicFilters, array $userProperties = []): PendingUnsubscribe;
 
     /**
-     * Adds a pending outgoing message to the repository.
+     * Gets a pending outgoing record with the given packet identifier, if found.
+     */
+    public function getPendingOutgoing(int $messageId): ?PendingOutgoing;
+
+    /**
+     * Gets all pending outgoing records in ascending sequence order.
      *
-     * @throws PendingMessageAlreadyExistsException
+     * @return PendingOutgoing[]
      */
-    public function addPendingOutgoingMessage(PendingMessage $message): void;
+    public function getPendingOutgoingMessages(): array;
 
     /**
-     * Marks an existing pending outgoing published message as received in the repository.
+     * Gets pending outgoing records whose last transmission is at or before the cutoff, in ascending sequence order.
+     * Records which have never been transmitted (null lastSentAt) are excluded.
      *
-     * If the message does not exists, an exception is thrown,
-     * otherwise `true` is returned if the message was marked as received, and `false`
-     * in case it was already marked as received.
+     * @return PendingOutgoing[]
+     */
+    public function getPendingOutgoingLastSentBefore(DateTimeImmutable $cutoff): array;
+
+    /**
+     * Commits a transmission attempt before the corresponding packet is written to the socket.
      *
-     * @throws PendingMessageNotFoundException
+     * Transitions QUEUED to AWAITING_ACK (QoS 1 / SUBSCRIBE / UNSUBSCRIBE) or AWAITING_PUBREC (QoS 2 publish),
+     * keeps AWAITING_PUBCOMP in that state for PUBREL transmissions, increments sendAttempts and sets lastSentAt.
+     * Returns null when the operation is missing or must not be transmitted in its current state.
      */
-    public function markPendingOutgoingPublishedMessageAsReceived(int $messageId): bool;
+    public function recordOutgoingTransmission(int $messageId, DateTimeImmutable $at): ?PendingOutgoing;
 
     /**
-     * Removes a pending outgoing message from the repository.
+     * Commits the PUBREC transition for an outgoing QoS 2 publish.
      *
-     * If a pending message with the given identifier is found and
-     * successfully removed from the repository, `true` is returned.
-     * Otherwise `false` will be returned.
+     * Transitions AWAITING_PUBREC to AWAITING_PUBCOMP and assigns a new pubRecSequence. Idempotent for
+     * records already in AWAITING_PUBCOMP. Returns null when the record is missing, is not a QoS 2 publish
+     * or is in an incompatible state.
      */
-    public function removePendingOutgoingMessage(int $messageId): bool;
+    public function markOutgoingPublishReceived(int $messageId, DateTimeImmutable $at): ?PendingPublish;
 
     /**
-     * Returns the number of pending incoming messages.
-     */
-    public function countPendingIncomingMessages(): int;
-
-    /**
-     * Gets a pending incoming message with the given message identifier, if found.
-     */
-    public function getPendingIncomingMessage(int $messageId): ?PendingMessage;
-
-    /**
-     * Adds a pending outgoing message to the repository.
+     * Atomically deletes a pending outgoing record when its kind and state match the expectations.
      *
-     * @throws PendingMessageAlreadyExistsException
+     * Returns the removed record, or null without deleting when the record is absent or does not match.
      */
-    public function addPendingIncomingMessage(PendingMessage $message): void;
+    public function removePendingOutgoing(
+        int $messageId,
+        ?OutgoingKind $expectedKind = null,
+        ?OutgoingState $expectedState = null,
+    ): ?PendingOutgoing;
 
     /**
-     * Removes a pending incoming message from the repository.
+     * Atomically verifies and deletes a pending SUBSCRIBE and upserts all accepted subscription records.
      *
-     * If a pending message with the given identifier is found and
-     * successfully removed from the repository, `true` is returned.
-     * Otherwise `false` will be returned.
+     * @param SubscriptionRecord[] $acceptedSubscriptions
      */
-    public function removePendingIncomingMessage(int $messageId): bool;
+    public function completeSubscribe(int $messageId, array $acceptedSubscriptions): ?PendingSubscribe;
 
     /**
-     * Returns the number of registered subscriptions.
+     * Atomically verifies and deletes a pending UNSUBSCRIBE and removes the matching active subscriptions.
      */
-    public function countSubscriptions(): int;
+    public function completeUnsubscribe(int $messageId): ?PendingUnsubscribe;
 
     /**
-     * Adds a subscription to the repository.
+     * Returns the number of pending outgoing records.
      */
-    public function addSubscription(Subscription $subscription): void;
+    public function countPendingOutgoing(): int;
 
     /**
-     * Gets all subscriptions matching the given topic.
+     * Inserts a pending incoming record atomically if absent.
      *
-     * @return Subscription[]
+     * Returns true when inserted, or false when a record with the same packet identifier already exists.
      */
-    public function getSubscriptionsMatchingTopic(string $topicName): array;
+    public function insertPendingIncoming(PendingIncomingPublish $incoming): bool;
 
     /**
-     * Gets all registered subscriptions.
+     * Gets a pending incoming record with the given packet identifier, if found.
+     */
+    public function getPendingIncoming(int $messageId): ?PendingIncomingPublish;
+
+    /**
+     * Atomically deletes and returns a pending incoming record, or null when absent.
+     */
+    public function removePendingIncoming(int $messageId): ?PendingIncomingPublish;
+
+    /**
+     * Returns the number of pending incoming records.
+     */
+    public function countPendingIncoming(): int;
+
+    /**
+     * Gets all active subscriptions in ascending sequence order.
      *
-     * MQTT 5 clients use this to restore local subscriptions after a reconnect where the
-     * broker reports that no session is present.
-     *
-     * @return Subscription[]
+     * @return SubscriptionRecord[]
      */
     public function getSubscriptions(): array;
 
     /**
-     * Removes the subscription with the given topic filter from the repository.
-     *
-     * Returns `true` if a topic subscription existed and has been removed.
-     * Otherwise, `false` is returned.
+     * Replaces any existing subscription record with the same topic filter and assigns a new sequence position.
+     */
+    public function upsertSubscription(SubscriptionRecord $subscription): void;
+
+    /**
+     * Removes the active subscription with the given topic filter. Returns true when removed.
      */
     public function removeSubscription(string $topicFilter): bool;
+
+    /**
+     * Returns the number of active subscriptions.
+     */
+    public function countSubscriptions(): int;
 }

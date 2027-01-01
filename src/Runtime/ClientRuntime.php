@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PhpMqtt\Client\Runtime;
 
 use DateTime;
+use DateTimeImmutable;
 use DateTimeZone;
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Contracts\Clock;
@@ -62,6 +63,8 @@ class ClientRuntime
     /** @var \SplObjectStorage<object, null> */
     private \SplObjectStorage $serverDisconnectEventHandlers;
 
+    private SubscriptionRegistry $subscriptionRegistry;
+
     /**
      * ClientRuntime constructor.
      */
@@ -76,6 +79,7 @@ class ClientRuntime
         $this->messageReceivedEventHandlers  = new \SplObjectStorage();
         $this->connectedEventHandlers        = new \SplObjectStorage();
         $this->serverDisconnectEventHandlers = new \SplObjectStorage();
+        $this->subscriptionRegistry          = new SubscriptionRegistry();
     }
 
     /**
@@ -84,6 +88,22 @@ class ClientRuntime
     public function getLogger(): LoggerInterface
     {
         return $this->logger;
+    }
+
+    /**
+     * Returns the process-local subscription callback registry.
+     */
+    public function getSubscriptionRegistry(): SubscriptionRegistry
+    {
+        return $this->subscriptionRegistry;
+    }
+
+    /**
+     * Returns the clock used by the runtime.
+     */
+    public function getClock(): Clock
+    {
+        return $this->clock;
     }
 
     /**
@@ -363,6 +383,14 @@ class ClientRuntime
         }
 
         return $dateTime->setTimezone(new DateTimeZone(date_default_timezone_get()));
+    }
+
+    /**
+     * Returns the current wall-clock time as an immutable UTC DateTime instance.
+     */
+    public function currentDateTimeImmutable(): DateTimeImmutable
+    {
+        return \PhpMqtt\Client\Persistence\UtcTime::now($this->clock)->toDateTimeImmutable();
     }
 
     /**

@@ -17,19 +17,23 @@ use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
 use PhpMqtt\Client\Exceptions\EnhancedAuthenticationException;
 use PhpMqtt\Client\Exceptions\InvalidMessageException;
-use PhpMqtt\Client\Exceptions\PendingMessageAlreadyExistsException;
-use PhpMqtt\Client\Exceptions\PendingMessageNotFoundException;
 use PhpMqtt\Client\Exceptions\ProtocolViolationException;
 use PhpMqtt\Client\Exceptions\UnsupportedFeatureException;
 use PhpMqtt\Client\MessageContext;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\MessageType;
-use PhpMqtt\Client\PendingIncomingPublish;
+use PhpMqtt\Client\Persistence\OutgoingKind;
+use PhpMqtt\Client\Persistence\OutgoingState;
+use PhpMqtt\Client\Persistence\PendingIncomingPublish;
+use PhpMqtt\Client\Persistence\PendingPublish;
+use PhpMqtt\Client\Persistence\PendingSubscribe;
+use PhpMqtt\Client\Persistence\PendingUnsubscribe;
+use PhpMqtt\Client\Persistence\SubscriptionRecord;
+use PhpMqtt\Client\Persistence\UtcTime;
 use PhpMqtt\Client\Protocol\Packet;
 use PhpMqtt\Client\Protocol\PacketCodec;
 use PhpMqtt\Client\Protocol\ProtocolDriver;
 use PhpMqtt\Client\Protocol\Session;
-use PhpMqtt\Client\PublishedMessage;
 use PhpMqtt\Client\PublishOptions;
 use PhpMqtt\Client\PublishProperties;
 use PhpMqtt\Client\ReasonCode;
@@ -37,12 +41,10 @@ use PhpMqtt\Client\ReceivedMessage;
 use PhpMqtt\Client\Runtime\ClientRuntime;
 use PhpMqtt\Client\ServerDisconnect;
 use PhpMqtt\Client\SubscribeOptions;
-use PhpMqtt\Client\SubscribeRequest;
 use PhpMqtt\Client\Subscription;
 use PhpMqtt\Client\SubscriptionOptions;
 use PhpMqtt\Client\TopicFilterResult;
 use PhpMqtt\Client\UnsubscribeOptions;
-use PhpMqtt\Client\UnsubscribeRequest;
 use PhpMqtt\Client\UserProperty;
 use PhpMqtt\Client\WillOptions;
 
@@ -91,14 +93,34 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /** @var array<int, PendingSubscribeOperation> */
     private array $pendingSubscribeOperations = [];
 
-    /** @var array<string, Subscription> Latest pending subscription for each topic filter. */
-    private array $pendingSubscriptionsByFilter = [];
+    /**
+     * Latest pending subscription per topic filter, used for early delivery and SUBACK reconciliation.
+     *
+     * @var array<string, array{
+     *     subscription: Subscription,
+     *     record: SubscriptionRecord,
+     *     operation: PendingSubscribeOperation,
+     *     packetId: int,
+     *     callback: ?\Closure,
+     *     priorExists: bool,
+     *     priorCallback: ?\Closure,
+     *     bindNow: bool,
+     *     isNew: bool,
+     *     isChanged: bool,
+     * }>
+     */
+    private array $pendingSubscriptionBindings = [];
 
     /** @var array<int, true> */
     private array $knownSubscriptionIdentifiers = [];
 
+    /** @var array<string, true> */
+    private array $verifiedSubscriptionFilters = [];
+
     /** @var array<int, array{handle: AcknowledgementHandle, filters: string[], replaced?: array<string, true>}> */
     private array $pendingUnsubscribes = [];
+
+    private ?int $negotiatedSessionExpiryInterval = null;
 
     /**
      * Creates a new MQTT 5 protocol driver.
@@ -274,16 +296,25 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $this->validateConnectionConfiguration($settings, $options);
 
-        $this->repository                   = $repository;
-        $this->connectOptions               = $options;
-        $this->lastServerDisconnect         = null;
-        $this->knownSubscriptionIdentifiers = [];
-        $this->pendingPublishQueue          = new \SplQueue();
-        $this->expiringPublishIds           = [];
+        $this->repository                      = $repository;
+        $this->connectOptions                  = $options;
+        $this->lastServerDisconnect            = null;
+        $this->knownSubscriptionIdentifiers    = [];
+        $this->pendingPublishQueue             = new \SplQueue();
+        $this->expiringPublishIds              = [];
+        $this->negotiatedSessionExpiryInterval = null;
+
+        if ($options->cleanStart) {
+            $this->settlePendingHandles('The session was reset by a clean start.');
+            $this->pendingSubscribeOperations  = [];
+            $this->pendingSubscriptionBindings = [];
+            $this->pendingUnsubscribes         = [];
+            $this->verifiedSubscriptionFilters = [];
+        }
 
         foreach ($repository->getSubscriptions() as $subscription) {
-            if ($subscription->getSubscriptionIdentifier() !== null) {
-                $this->knownSubscriptionIdentifiers[$subscription->getSubscriptionIdentifier()] = true;
+            if ($subscription->subscriptionIdentifier !== null) {
+                $this->knownSubscriptionIdentifiers[$subscription->subscriptionIdentifier] = true;
             }
         }
 
@@ -336,6 +367,22 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $session->setConnectionInfo($connectionInfo);
         $session->markConnected();
 
+        $negotiatedInterval                    = $connectionInfo->sessionExpiryInterval ?? $options->sessionExpiryInterval;
+        $this->negotiatedSessionExpiryInterval = $negotiatedInterval;
+
+        $metadata = $repository->getSessionMetadata();
+
+        if ($metadata !== null) {
+            $now       = $runtime->currentDateTimeImmutable();
+            $expiresAt = $negotiatedInterval > 0
+                ? UtcTime::fromDateTimeImmutable($now)->plusSeconds($negotiatedInterval)->toDateTimeImmutable()
+                : null;
+
+            $repository->saveSessionMetadata(
+                $metadata->withLastConnectedAt($now)->withSessionExpiry($negotiatedInterval, $expiresAt)
+            );
+        }
+
         $runtime->setConnectionKeepAliveInterval($connectionInfo->serverKeepAlive);
 
         if ($connectionInfo->serverReference !== null) {
@@ -349,6 +396,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $isReconnect = $this->hasConnectedBefore;
 
         if ($connAck->sessionPresent) {
+            foreach ($repository->getSubscriptions() as $subscription) {
+                $this->verifiedSubscriptionFilters[$subscription->topicFilter] = true;
+            }
+
             $this->replayPendingOutgoingMessages($session, $runtime, $repository);
         } else {
             // MQTT 5 requires a client to discard all session-scoped state when the broker
@@ -401,6 +452,29 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         );
 
         $runtime->writeToSocket($this->encodeOutboundPacket($this->getSession($session), $packet));
+
+        $repository = $this->repository;
+        $metadata   = $repository?->getSessionMetadata();
+        $interval   = $options?->sessionExpiryInterval
+            ?? $this->negotiatedSessionExpiryInterval
+            ?? $connectOptions?->sessionExpiryInterval
+            ?? 0;
+
+        if ($repository !== null && $metadata !== null) {
+            $now       = $runtime->currentDateTimeImmutable();
+            $expiresAt = $interval > 0
+                ? UtcTime::fromDateTimeImmutable($now)->plusSeconds($interval)->toDateTimeImmutable()
+                : null;
+
+            $repository->saveSessionMetadata(
+                $metadata->withLastConnectedAt($now)->withSessionExpiry($interval, $expiresAt)
+            );
+        }
+
+        if ($interval === 0 && $repository !== null) {
+            $repository->discardSessionState(true);
+            $this->verifiedSubscriptionFilters = [];
+        }
     }
 
     /**
@@ -460,28 +534,28 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $pendingTopic = $resolvedTopic;
         }
 
-        $packetId       = null;
-        $pendingMessage = null;
-        $handle         = null;
+        $packetId  = null;
+        $pending   = null;
+        $handle    = null;
+        $expiresAt = null;
+
+        if ($options?->messageExpiryInterval !== null) {
+            $expiresAt = UtcTime::fromDateTimeImmutable($runtime->currentDateTimeImmutable())
+                ->plusSeconds($options->messageExpiryInterval)
+                ->toDateTimeImmutable();
+        }
 
         if ($qualityOfService > QualityOfService::AT_MOST_ONCE) {
-            $packetId = $repository->newMessageId();
-
-            $pendingMessage = new PublishedMessage(
-                messageId: $packetId,
+            $pending  = $repository->createPendingPublish(
                 topicName: $pendingTopic,
-                message: $message,
+                payload: $message,
                 qualityOfService: $qualityOfService,
                 retain: $retain,
-                publishOptions: $options
+                publishOptions: $options,
+                expiresAt: $expiresAt
             );
-            $pendingMessage->setLastSentAt($runtime->currentDateTime());
-
-            if ($options?->messageExpiryInterval !== null) {
-                $pendingMessage->setExpiresAt($runtime->now() + $options->messageExpiryInterval);
-            }
-
-            $handle = new AcknowledgementHandle(
+            $packetId = $pending->messageId;
+            $handle   = new AcknowledgementHandle(
                 packetIdentifier: $packetId,
                 messageType: $qualityOfService === QualityOfService::AT_LEAST_ONCE
                     ? MessageType::PUBLISH_ACKNOWLEDGEMENT
@@ -499,12 +573,20 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             properties: $this->buildPublishProperties($options)
         );
 
-        // Validate the outbound packet size before adding pending state or firing hooks.
-        $encoded = $this->encodeOutboundPacket($session, $packet);
+        // Validate the outbound packet size before firing hooks or transmitting. On failure,
+        // remove the freshly created queued record without sending anything.
+        try {
+            $encoded = $this->encodeOutboundPacket($session, $packet);
+        } catch (\Throwable $e) {
+            if ($pending !== null) {
+                $repository->removePendingOutgoing($pending->messageId, OutgoingKind::PUBLISH, OutgoingState::QUEUED);
+            }
 
-        if ($pendingMessage !== null && $handle !== null) {
-            $repository->addPendingOutgoingMessage($pendingMessage);
-            $this->pendingPublishHandles[$pendingMessage->getMessageId()] = $handle;
+            throw $e;
+        }
+
+        if ($pending !== null && $handle !== null) {
+            $this->pendingPublishHandles[$pending->messageId] = $handle;
         }
 
         if (($client = $runtime->getClient()) !== null) {
@@ -522,16 +604,16 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $this->registerOutboundTopicAlias($session, $packet);
             $this->writePublishPacket(runtime: $runtime, encoded: $encoded, packet: $packet);
         } elseif ($this->hasPublishCredit($session)) {
-            $pendingMessage->markAsSent();
-            $session->markPublishInFlight($pendingMessage->getMessageId());
+            $repository->recordOutgoingTransmission($packetId, $runtime->currentDateTimeImmutable());
+            $session->markPublishInFlight($packetId);
             $this->registerOutboundTopicAlias($session, $packet);
 
             $this->writePublishPacket(runtime: $runtime, encoded: $encoded, packet: $packet);
         } else {
-            $this->pendingPublishQueue->enqueue($pendingMessage->getMessageId());
+            $this->pendingPublishQueue->enqueue($packetId);
 
-            if ($pendingMessage->getExpiresAt() !== null) {
-                $this->expiringPublishIds[$pendingMessage->getMessageId()] = true;
+            if ($pending?->expiresAt !== null) {
+                $this->expiringPublishIds[$packetId] = true;
             }
         }
 
@@ -549,15 +631,18 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $session        = $this->getSession($session);
         $connectionInfo = $session->getConnectionInfo();
+        $repository     = $this->getRepository();
+        $registry       = $runtime->getSubscriptionRegistry();
 
-        $subscriptions = [];
-        foreach ($options->subscriptions as $index => $subscriptionOptions) {
+        /** @var array<int, array{subscription: Subscription, record: SubscriptionRecord, staging: array<string, mixed>}> $wireSubscriptions */
+        $wireSubscriptions = [];
+
+        foreach ($options->subscriptions as $subscriptionOptions) {
             $this->assertSubscriptionSupported($connectionInfo, $subscriptionOptions);
 
-            $subscriptions[$index] = new Subscription(
+            $requestedRecord = new SubscriptionRecord(
                 topicFilter: $subscriptionOptions->topicFilter,
                 qualityOfService: $subscriptionOptions->qualityOfService,
-                callback: $subscriptionOptions->callback,
                 subscriptionIdentifier: $subscriptionOptions->subscriptionIdentifier,
                 userProperties: $subscriptionOptions->userProperties,
                 noLocal: $subscriptionOptions->noLocal,
@@ -568,17 +653,99 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             if ($subscriptionOptions->subscriptionIdentifier !== null) {
                 $this->knownSubscriptionIdentifiers[$subscriptionOptions->subscriptionIdentifier] = true;
             }
+
+            $filter             = $requestedRecord->topicFilter;
+            $activeRecord       = $this->findActiveSubscription($filter);
+            $matchesActive      = $activeRecord !== null && $activeRecord->matchesRequest($requestedRecord);
+            $equivalentPending  = $this->findEquivalentPendingSubscribe($filter, $requestedRecord);
+            $pendingUnsubscribe = $this->findPendingUnsubscribeForFilter($filter);
+            $verified           = isset($this->verifiedSubscriptionFilters[$filter]);
+
+            $needsWire = true;
+
+            if ($equivalentPending !== null && $pendingUnsubscribe === null) {
+                $needsWire = false;
+            } elseif ($matchesActive && $pendingUnsubscribe === null && $verified) {
+                $needsWire = false;
+            }
+
+            if (!$needsWire) {
+                $priorExists   = $registry->has($filter);
+                $priorCallback = $registry->getCallback($filter);
+
+                $registry->bind($filter, $subscriptionOptions->callback);
+
+                if (isset($this->pendingSubscriptionBindings[$filter])
+                    && $this->pendingSubscriptionBindings[$filter]['record']->matchesRequest($requestedRecord)
+                ) {
+                    $this->pendingSubscriptionBindings[$filter]['callback'] = $subscriptionOptions->callback;
+                    $this->pendingSubscriptionBindings[$filter]['bindNow']  = true;
+
+                    if (!$this->pendingSubscriptionBindings[$filter]['priorExists']) {
+                        $this->pendingSubscriptionBindings[$filter]['priorExists']   = $priorExists;
+                        $this->pendingSubscriptionBindings[$filter]['priorCallback'] = $priorCallback;
+                    }
+                }
+
+                continue;
+            }
+
+            $priorExists   = $registry->has($filter);
+            $priorCallback = $registry->getCallback($filter);
+            $isNew         = $activeRecord === null;
+            $isChanged     = $activeRecord !== null && !$matchesActive;
+            $bindNow       = !$isChanged;
+
+            if ($pendingUnsubscribe !== null) {
+                $this->pendingUnsubscribes[$pendingUnsubscribe]['replaced'][$filter] = true;
+            }
+
+            $subscription = new Subscription(
+                topicFilter: $subscriptionOptions->topicFilter,
+                qualityOfService: $subscriptionOptions->qualityOfService,
+                callback: $subscriptionOptions->callback,
+                subscriptionIdentifier: $subscriptionOptions->subscriptionIdentifier,
+                userProperties: $subscriptionOptions->userProperties,
+                noLocal: $subscriptionOptions->noLocal,
+                retainAsPublished: $subscriptionOptions->retainAsPublished,
+                retainHandling: $subscriptionOptions->retainHandling
+            );
+
+            $wireSubscriptions[] = [
+                'subscription' => $subscription,
+                'record' => $requestedRecord,
+                'staging' => [
+                    'callback' => $subscriptionOptions->callback,
+                    'priorExists' => $priorExists,
+                    'priorCallback' => $priorCallback,
+                    'bindNow' => $bindNow,
+                    'isNew' => $isNew,
+                    'isChanged' => $isChanged,
+                ],
+            ];
         }
 
-        $repository = $this->getRepository();
-        $groups     = $this->groupSubscriptionsForPackets($subscriptions);
+        if ($wireSubscriptions === []) {
+            return null;
+        }
+
+        $subscriptions = array_map(static fn (array $entry): Subscription => $entry['subscription'], $wireSubscriptions);
+        $groups        = $this->groupSubscriptionsForPackets($subscriptions);
 
         $handle    = null;
         $operation = null;
 
         foreach ($groups as $group) {
-            $session  = $this->getSession($session);
-            $packetId = $repository->newMessageId();
+            $session = $this->getSession($session);
+            $indices = $group['indices'];
+
+            $records = [];
+            foreach ($indices as $wireIndex) {
+                $records[] = $wireSubscriptions[$wireIndex]['record'];
+            }
+
+            $pending  = $repository->createPendingSubscribe($records);
+            $packetId = $pending->messageId;
 
             if ($handle === null) {
                 $handle                          = new AcknowledgementHandle(
@@ -589,38 +756,60 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 $operation->subscriptionsByIndex = $subscriptions;
             }
 
-            $indices           = $group['indices'];
-            $groupSubs         = $group['subscriptions'];
-            $firstSubscription = $groupSubs[0];
-
             $topics = [];
-            foreach ($groupSubs as $subscription) {
+            foreach ($records as $record) {
                 $topics[] = new SubscriptionTopic(
-                    topicFilter: $subscription->getTopicFilter(),
-                    qualityOfService: $subscription->getQualityOfServiceLevel(),
-                    noLocal: $subscription->isNoLocal(),
-                    retainAsPublished: $subscription->isRetainAsPublished(),
-                    retainHandling: $subscription->getRetainHandling()
+                    topicFilter: $record->topicFilter,
+                    qualityOfService: $record->qualityOfService,
+                    noLocal: $record->noLocal,
+                    retainAsPublished: $record->retainAsPublished,
+                    retainHandling: $record->retainHandling
                 );
             }
+
+            $firstRecord = $records[0];
 
             $packet = new SubscribePacket(
                 packetId: $packetId,
                 subscriptions: $topics,
-                subscriptionIdentifier: $firstSubscription->getSubscriptionIdentifier(),
-                userProperties: $firstSubscription->getUserProperties()
+                subscriptionIdentifier: $firstRecord->subscriptionIdentifier,
+                userProperties: $firstRecord->userProperties
             );
 
-            $encoded = $this->encodeOutboundPacket($session, $packet);
+            try {
+                $encoded = $this->encodeOutboundPacket($session, $packet);
+            } catch (\Throwable $e) {
+                $repository->removePendingOutgoing($packetId, OutgoingKind::SUBSCRIBE, OutgoingState::QUEUED);
 
-            $this->trackPendingSubscribe($operation, $packetId, $indices);
+                throw $e;
+            }
 
-            $repository->addPendingOutgoingMessage(new SubscribeRequest(messageId: $packetId, subscriptions: $groupSubs));
+            $operation->packetIndices[$packetId]         = $indices;
+            $this->pendingSubscribeOperations[$packetId] = $operation;
 
-            // MQTT 5 allows the broker to send a PUBLISH before the SUBACK for the new
-            // subscription. Register the local callback immediately so no early delivery is lost.
-            foreach ($groupSubs as $subscription) {
-                $this->registerPendingSubscription($repository, $subscription);
+            $repository->recordOutgoingTransmission($packetId, $runtime->currentDateTimeImmutable());
+
+            foreach ($indices as $wireIndex) {
+                $entry   = $wireSubscriptions[$wireIndex];
+                $filter  = $entry['record']->topicFilter;
+                $staging = $entry['staging'];
+
+                if ($staging['bindNow']) {
+                    $registry->bind($filter, $staging['callback']);
+                }
+
+                $this->pendingSubscriptionBindings[$filter] = [
+                    'subscription' => $entry['subscription'],
+                    'record' => $entry['record'],
+                    'operation' => $operation,
+                    'packetId' => $packetId,
+                    'callback' => $staging['callback'],
+                    'priorExists' => $staging['priorExists'],
+                    'priorCallback' => $staging['priorCallback'],
+                    'bindNow' => $staging['bindNow'],
+                    'isNew' => $staging['isNew'],
+                    'isChanged' => $staging['isChanged'],
+                ];
             }
 
             $this->writeFlushedPacket(runtime: $runtime, encoded: $encoded);
@@ -640,27 +829,85 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $session    = $this->getSession($session);
         $repository = $this->getRepository();
-        $packetId   = $repository->newMessageId();
-        $handle     = new AcknowledgementHandle(
+
+        $pending  = $repository->createPendingUnsubscribe($options->topicFilters, $options->userProperties);
+        $packetId = $pending->messageId;
+
+        $handle = new AcknowledgementHandle(
             packetIdentifier: $packetId,
             messageType: MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT
         );
 
-        $encoded = $this->encodeOutboundPacket(session: $session, packet: new UnsubscribePacket(
-            packetId: $packetId,
-            topicFilters: $options->topicFilters,
-            userProperties: $options->userProperties
-        ));
+        try {
+            $encoded = $this->encodeOutboundPacket(session: $session, packet: new UnsubscribePacket(
+                packetId: $packetId,
+                topicFilters: $options->topicFilters,
+                userProperties: $options->userProperties
+            ));
+        } catch (\Throwable $e) {
+            $repository->removePendingOutgoing($packetId, OutgoingKind::UNSUBSCRIBE, OutgoingState::QUEUED);
 
-        $repository->addPendingOutgoingMessage(new UnsubscribeRequest(messageId: $packetId, topicFilters: $options));
+            throw $e;
+        }
+
         $this->pendingUnsubscribes[$packetId] = [
             'handle'  => $handle,
             'filters' => $options->topicFilters,
         ];
 
+        $repository->recordOutgoingTransmission($packetId, $runtime->currentDateTimeImmutable());
+
         $this->writeFlushedPacket(runtime: $runtime, encoded: $encoded);
 
         return $handle;
+    }
+
+    /**
+     * Finds an active durable subscription record for the exact topic filter.
+     */
+    private function findActiveSubscription(string $topicFilter): ?SubscriptionRecord
+    {
+        foreach ($this->getRepository()->getSubscriptions() as $subscription) {
+            if ($subscription->topicFilter === $topicFilter) {
+                return $subscription;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Finds a pending SUBSCRIBE message containing a record equivalent to the requested one.
+     */
+    private function findEquivalentPendingSubscribe(string $topicFilter, SubscriptionRecord $requested): ?PendingSubscribe
+    {
+        foreach ($this->getRepository()->getPendingOutgoingMessages() as $pending) {
+            if (!$pending instanceof PendingSubscribe) {
+                continue;
+            }
+
+            foreach ($pending->subscriptions as $subscription) {
+                if ($subscription->topicFilter === $topicFilter && $subscription->matchesRequest($requested)) {
+                    return $pending;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Finds the packet identifier of a pending UNSUBSCRIBE request containing the exact topic filter.
+     */
+    private function findPendingUnsubscribeForFilter(string $topicFilter): ?int
+    {
+        foreach ($this->getRepository()->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof PendingUnsubscribe && in_array($topicFilter, $pending->topicFilters, true)) {
+                return $pending->messageId;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -867,8 +1114,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $repository = $this->getRepository();
 
         return $repository->countSubscriptions() > 0
-            || $repository->countPendingOutgoingMessages() > 0
-            || $repository->countPendingIncomingMessages() > 0;
+            || $repository->countPendingOutgoing() > 0
+            || $repository->countPendingIncoming() > 0;
     }
 
     /**
@@ -1367,21 +1614,51 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $message = 'The session was not resumed by the broker. The pending operation was discarded.';
 
-        $this->pendingPublishQueue = new \SplQueue();
-        $this->expiringPublishIds  = [];
-
         $pendingUnsubscribeFilters = [];
 
-        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
-            if ($pendingMessage instanceof UnsubscribeRequest) {
-                foreach ($pendingMessage->getTopicFilters() as $topicFilter) {
-                    if (!isset($this->pendingUnsubscribes[$pendingMessage->getMessageId()]['replaced'][$topicFilter])) {
-                        $pendingUnsubscribeFilters[$topicFilter] = true;
-                    }
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if (!$pending instanceof PendingUnsubscribe) {
+                continue;
+            }
+
+            foreach ($pending->topicFilters as $topicFilter) {
+                if (!isset($this->pendingUnsubscribes[$pending->messageId]['replaced'][$topicFilter])) {
+                    $pendingUnsubscribeFilters[$topicFilter] = true;
                 }
             }
         }
 
+        $this->settlePendingHandles($message);
+
+        $this->pendingPublishQueue         = new \SplQueue();
+        $this->expiringPublishIds          = [];
+        $this->pendingSubscribeOperations  = [];
+        $this->pendingSubscriptionBindings = [];
+        $this->pendingUnsubscribes         = [];
+        $this->verifiedSubscriptionFilters = [];
+
+        $repository->discardSessionState(true);
+
+        foreach (array_keys($pendingUnsubscribeFilters) as $topicFilter) {
+            $repository->removeSubscription($topicFilter);
+        }
+
+        $this->knownSubscriptionIdentifiers = [];
+
+        foreach ($repository->getSubscriptions() as $subscription) {
+            if ($subscription->subscriptionIdentifier !== null) {
+                $this->knownSubscriptionIdentifiers[$subscription->subscriptionIdentifier] = true;
+            }
+        }
+    }
+
+    /**
+     * Settles all runtime acknowledgement handles and clears driver operation bookkeeping.
+     *
+     * @param string $message
+     */
+    private function settlePendingHandles(string $message): void
+    {
         foreach ($this->pendingPublishHandles as $packetId => $handle) {
             if (!$handle->isSettled()) {
                 try {
@@ -1422,8 +1699,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 }
             }
         }
-        $this->pendingSubscribeOperations   = [];
-        $this->pendingSubscriptionsByFilter = [];
 
         foreach ($this->pendingUnsubscribes as $pending) {
             if (!$pending['handle']->isSettled()) {
@@ -1437,33 +1712,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 } catch (\Throwable) {
                     // Continue discarding stale state even if a completion callback throws.
                 }
-            }
-        }
-        $this->pendingUnsubscribes = [];
-
-        $subscriptions = [];
-
-        foreach ($repository->getSubscriptions() as $subscription) {
-            if (isset($pendingUnsubscribeFilters[$subscription->getTopicFilter()])) {
-                // A filter with an in-flight UNSUBSCRIBE must not silently become active
-                // again when the broker reports that the session was not resumed.
-                continue;
-            }
-
-            $subscriptions[] = $subscription;
-        }
-
-        $repository->reset();
-
-        foreach ($subscriptions as $subscription) {
-            $repository->addSubscription($subscription);
-        }
-
-        $this->knownSubscriptionIdentifiers = [];
-
-        foreach ($subscriptions as $subscription) {
-            if ($subscription->getSubscriptionIdentifier() !== null) {
-                $this->knownSubscriptionIdentifiers[$subscription->getSubscriptionIdentifier()] = true;
             }
         }
     }
@@ -1481,13 +1729,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $pendingFilters = [];
 
-        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
-            if ($pendingMessage instanceof SubscribeRequest) {
-                foreach ($pendingMessage->getSubscriptions() as $subscription) {
-                    $pendingFilters[$subscription->getTopicFilter()] = true;
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof PendingSubscribe) {
+                foreach ($pending->subscriptions as $subscription) {
+                    $pendingFilters[$subscription->topicFilter] = true;
                 }
-            } elseif ($pendingMessage instanceof UnsubscribeRequest) {
-                foreach ($pendingMessage->getTopicFilters() as $topicFilter) {
+            } elseif ($pending instanceof PendingUnsubscribe) {
+                foreach ($pending->topicFilters as $topicFilter) {
                     $pendingFilters[$topicFilter] = true;
                 }
             }
@@ -1496,7 +1744,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $subscriptions = [];
 
         foreach ($repository->getSubscriptions() as $subscription) {
-            if (isset($pendingFilters[$subscription->getTopicFilter()])) {
+            if (isset($pendingFilters[$subscription->topicFilter])) {
                 continue;
             }
 
@@ -1507,52 +1755,128 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             return;
         }
 
-        $groups    = $this->groupSubscriptionsForPackets($subscriptions);
+        $groups    = $this->groupSubscriptionRecordsForPackets($subscriptions);
         $operation = null;
+        $registry  = $runtime->getSubscriptionRegistry();
 
         foreach ($groups as $group) {
-            $session  = $this->getSession($session);
-            $packetId = $repository->newMessageId();
+            $session = $this->getSession($session);
+            $records = $group['records'];
+
+            $pending  = $repository->createPendingSubscribe($records);
+            $packetId = $pending->messageId;
 
             if ($operation === null) {
-                $handle                          = new AcknowledgementHandle(
+                $handle = new AcknowledgementHandle(
                     packetIdentifier: $packetId,
                     messageType: MessageType::SUBSCRIBE_ACKNOWLEDGEMENT
                 );
-                $operation                       = new PendingSubscribeOperation(handle: $handle, firstPacketId: $packetId);
-                $operation->subscriptionsByIndex = $subscriptions;
+
+                $operation = new PendingSubscribeOperation(handle: $handle, firstPacketId: $packetId);
+
+                $runtimeSubscriptions = [];
+                foreach ($subscriptions as $record) {
+                    $runtimeSubscriptions[] = $this->subscriptionFromRecord($record);
+                }
+
+                $operation->subscriptionsByIndex = $runtimeSubscriptions;
             }
 
-            $groupSubs         = $group['subscriptions'];
-            $firstSubscription = $groupSubs[0];
+            $firstRecord = $records[0];
+            $topics      = [];
 
-            $topics = [];
-
-            foreach ($groupSubs as $subscription) {
+            foreach ($records as $record) {
                 $topics[] = new SubscriptionTopic(
-                    topicFilter: $subscription->getTopicFilter(),
-                    qualityOfService: $subscription->getQualityOfServiceLevel(),
-                    noLocal: $subscription->isNoLocal(),
-                    retainAsPublished: $subscription->isRetainAsPublished(),
-                    retainHandling: $subscription->getRetainHandling()
+                    topicFilter: $record->topicFilter,
+                    qualityOfService: $record->qualityOfService,
+                    noLocal: $record->noLocal,
+                    retainAsPublished: $record->retainAsPublished,
+                    retainHandling: $record->retainHandling
                 );
             }
 
             $packet = new SubscribePacket(
                 packetId: $packetId,
                 subscriptions: $topics,
-                subscriptionIdentifier: $firstSubscription->getSubscriptionIdentifier(),
-                userProperties: $firstSubscription->getUserProperties()
+                subscriptionIdentifier: $firstRecord->subscriptionIdentifier,
+                userProperties: $firstRecord->userProperties
             );
 
             $encoded = $this->encodeOutboundPacket($session, $packet);
 
-            $this->trackPendingSubscribe($operation, $packetId, $group['indices']);
+            $operation->packetIndices[$packetId]         = $group['indices'];
+            $this->pendingSubscribeOperations[$packetId] = $operation;
 
-            $repository->addPendingOutgoingMessage(new SubscribeRequest(messageId: $packetId, subscriptions: $groupSubs));
+            $repository->recordOutgoingTransmission($packetId, $runtime->currentDateTimeImmutable());
+
+            foreach ($group['indices'] as $index) {
+                $record = $operation->subscriptionsByIndex[$index]->toRecord();
+                $filter = $record->topicFilter;
+
+                $this->pendingSubscriptionBindings[$filter] = [
+                    'subscription' => $operation->subscriptionsByIndex[$index],
+                    'record' => $record,
+                    'operation' => $operation,
+                    'packetId' => $packetId,
+                    'callback' => $registry->getCallback($filter),
+                    'priorExists' => $registry->has($filter),
+                    'priorCallback' => $registry->getCallback($filter),
+                    'bindNow' => false,
+                    'isNew' => false,
+                    'isChanged' => false,
+                ];
+            }
 
             $runtime->writeToSocket($encoded);
         }
+    }
+
+    /**
+     * Builds a runtime subscription DTO without a callback from a durable record.
+     */
+    private function subscriptionFromRecord(SubscriptionRecord $record): Subscription
+    {
+        return new Subscription(
+            topicFilter: $record->topicFilter,
+            qualityOfService: $record->qualityOfService,
+            callback: null,
+            subscriptionIdentifier: $record->subscriptionIdentifier,
+            userProperties: $record->userProperties,
+            noLocal: $record->noLocal,
+            retainAsPublished: $record->retainAsPublished,
+            retainHandling: $record->retainHandling
+        );
+    }
+
+    /**
+     * Groups durable subscription records into SUBSCRIBE packets by packet-level subscription identifier and user properties.
+     *
+     * @param SubscriptionRecord[] $records
+     *
+     * @return array<int, array{indices: int[], records: SubscriptionRecord[]}>
+     */
+    private function groupSubscriptionRecordsForPackets(array $records): array
+    {
+        $records = array_values($records);
+        $groups  = [];
+
+        foreach ($records as $index => $record) {
+            $userProperties = array_map(
+                callback: static fn (UserProperty $property): array => [$property->name, $property->value],
+                array: $record->userProperties
+            );
+
+            $key = serialize([$record->subscriptionIdentifier, $userProperties]);
+
+            if (!isset($groups[$key])) {
+                $groups[$key] = ['indices' => [], 'records' => []];
+            }
+
+            $groups[$key]['indices'][] = $index;
+            $groups[$key]['records'][] = $record;
+        }
+
+        return array_values($groups);
     }
 
     /**
@@ -1782,15 +2106,15 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             return;
         }
 
-        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $message) {
-            if (!$message instanceof PublishedMessage || $message->hasBeenReceived()) {
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if (!$pending instanceof PendingPublish || $pending->isAwaitingPubComp()) {
                 // PUBREL is independent of the broker's PUBLISH capabilities.
                 continue;
             }
 
             $reason = match (true) {
-                $message->getQualityOfServiceLevel() > $info->maximumQos => ReasonCode::QOS_NOT_SUPPORTED,
-                $message->wantsToBeRetained() && !$info->retainAvailable => ReasonCode::RETAIN_NOT_SUPPORTED,
+                $pending->qualityOfService > $info->maximumQos => ReasonCode::QOS_NOT_SUPPORTED,
+                $pending->retain && !$info->retainAvailable => ReasonCode::RETAIN_NOT_SUPPORTED,
                 default => null,
             };
             if ($reason === null) {
@@ -1798,15 +2122,19 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             // An in-flight identifier must remain reserved until the exchange completes.
-            if ($message->hasBeenSent()) {
+            if ($pending->hasBeenSent()) {
                 throw new ConnectingToBrokerFailedException(
                     code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
-                    error: sprintf('Cannot resume PUBLISH [%d] on this connection (%s).', $message->getMessageId(), $reason->name)
+                    error: sprintf('Cannot resume PUBLISH [%d] on this connection (%s).', $pending->messageId, $reason->name)
                 );
             }
 
-            $id = $message->getMessageId();
-            $repository->removePendingOutgoingMessage($id);
+            $id = $pending->messageId;
+
+            if ($repository->removePendingOutgoing($id, OutgoingKind::PUBLISH, OutgoingState::QUEUED) === null) {
+                continue;
+            }
+
             $this->settlePublishHandle(packetId: $id, result: new AcknowledgementResult(
                 reasonCode: $reason,
                 reasonString: 'The queued publish is unsupported on the resumed connection.',
@@ -1817,7 +2145,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
-     * Replays pending outgoing messages from logical repository state after connecting.
+     * Replays pending outgoing messages from durable repository state after connecting.
      *
      * QoS 2 messages which already received PUBREC are replayed as PUBREL, all other
      * QoS 1/2 messages are encoded again as duplicate PUBLISH packets. Replay respects
@@ -1832,77 +2160,93 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $this->rebuildPendingPublishQueue($repository);
         $this->flushPendingOutgoingMessages($session, $runtime, false);
 
-        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
-            if ($pendingMessage instanceof SubscribeRequest) {
-                $this->ensurePendingSubscribeOperationFromRequest($pendingMessage);
-                $encoded = $this->encodeOutboundPacket($session, $this->buildSubscribePacketFromRequest($pendingMessage));
-            } elseif ($pendingMessage instanceof UnsubscribeRequest) {
-                $this->ensurePendingUnsubscribeFromRequest($pendingMessage);
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if ($pending instanceof PendingSubscribe) {
+                $this->ensurePendingSubscribeOperationFromRecord($pending, $runtime);
+                $encoded = $this->encodeOutboundPacket($session, $this->buildSubscribePacketFromRecord($pending));
+            } elseif ($pending instanceof PendingUnsubscribe) {
+                $this->ensurePendingUnsubscribeFromRecord($pending);
                 $encoded = $this->encodeOutboundPacket(session: $session, packet: new UnsubscribePacket(
-                    packetId: $pendingMessage->getMessageId(),
-                    topicFilters: $pendingMessage->getTopicFilters(),
-                    userProperties: $pendingMessage->getUserProperties()
+                    packetId: $pending->messageId,
+                    topicFilters: $pending->topicFilters,
+                    userProperties: $pending->userProperties
                 ));
             } else {
                 continue;
             }
 
+            if ($repository->recordOutgoingTransmission($pending->messageId, $runtime->currentDateTimeImmutable()) === null) {
+                continue;
+            }
+
             $runtime->writeToSocket($encoded);
-            $pendingMessage->setLastSentAt($runtime->currentDateTime());
-            $pendingMessage->incrementSendingAttempts();
         }
     }
 
     /**
      * Rebuilds driver-owned pending state for a subscribe request restored from the repository.
      */
-    private function ensurePendingSubscribeOperationFromRequest(SubscribeRequest $request): void
+    private function ensurePendingSubscribeOperationFromRecord(PendingSubscribe $pending, ClientRuntime $runtime): void
     {
-        $packetId = $request->getMessageId();
+        $packetId = $pending->messageId;
 
         if (isset($this->pendingSubscribeOperations[$packetId])) {
             return;
         }
 
-        $subscriptions = $request->getSubscriptions();
-        $operation     = new PendingSubscribeOperation(
+        $records        = $pending->subscriptions;
+        $runtimeRecords = [];
+        $subscriptions  = [];
+        $registry       = $runtime->getSubscriptionRegistry();
+
+        foreach ($records as $index => $record) {
+            $subscriptions[$index]  = $this->subscriptionFromRecord($record);
+            $runtimeRecords[$index] = $record;
+        }
+
+        $operation = new PendingSubscribeOperation(
             handle: new AcknowledgementHandle($packetId, MessageType::SUBSCRIBE_ACKNOWLEDGEMENT),
             firstPacketId: $packetId
         );
 
-        $operation->subscriptionsByIndex = $subscriptions;
-        $this->trackPendingSubscribe($operation, $packetId, array_keys($subscriptions));
+        $operation->subscriptionsByIndex     = $subscriptions;
+        $operation->packetIndices[$packetId] = array_keys($subscriptions);
 
-        // Register restored subscription metadata before replaying SUBSCRIBE so a broker
-        // PUBLISH arriving before SUBACK is delivered instead of being silently lost.
-        $repository = $this->getRepository();
+        $this->pendingSubscribeOperations[$packetId] = $operation;
 
-        foreach ($subscriptions as $subscription) {
-            $this->registerPendingSubscription($repository, $subscription);
-        }
-    }
+        foreach ($runtimeRecords as $index => $record) {
+            $filter    = $record->topicFilter;
+            $active    = $this->findActiveSubscription($filter);
+            $isNew     = $active === null;
+            $isChanged = $active !== null && !$active->matchesRequest($record);
 
-    /**
-     * A pending UNSUBACK may only remove the subscription that preceded its UNSUBSCRIBE.
-     */
-    private function registerPendingSubscription(Repository $repository, Subscription $subscription): void
-    {
-        $filter = $subscription->getTopicFilter();
-        foreach ($this->pendingUnsubscribes as $packetId => $pending) {
-            if (in_array($filter, $pending['filters'], true)) {
-                $this->pendingUnsubscribes[$packetId]['replaced'][$filter] = true;
+            foreach ($this->pendingUnsubscribes as $unsubscribePacketId => $pendingUnsubscribe) {
+                if (in_array($filter, $pendingUnsubscribe['filters'], true)) {
+                    $this->pendingUnsubscribes[$unsubscribePacketId]['replaced'][$filter] = true;
+                }
             }
-        }
 
-        $repository->addSubscription($subscription);
+            $this->pendingSubscriptionBindings[$filter] = [
+                'subscription' => $subscriptions[$index],
+                'record' => $record,
+                'operation' => $operation,
+                'packetId' => $packetId,
+                'callback' => $registry->getCallback($filter),
+                'priorExists' => $registry->has($filter),
+                'priorCallback' => $registry->getCallback($filter),
+                'bindNow' => false,
+                'isNew' => $isNew,
+                'isChanged' => $isChanged,
+            ];
+        }
     }
 
     /**
      * Rebuilds driver-owned pending state for an unsubscribe request restored from the repository.
      */
-    private function ensurePendingUnsubscribeFromRequest(UnsubscribeRequest $request): void
+    private function ensurePendingUnsubscribeFromRecord(PendingUnsubscribe $pending): void
     {
-        $packetId = $request->getMessageId();
+        $packetId = $pending->messageId;
 
         if (isset($this->pendingUnsubscribes[$packetId])) {
             return;
@@ -1910,35 +2254,35 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $this->pendingUnsubscribes[$packetId] = [
             'handle'  => new AcknowledgementHandle($packetId, MessageType::UNSUBSCRIBE_ACKNOWLEDGEMENT),
-            'filters' => $request->getTopicFilters(),
+            'filters' => $pending->topicFilters,
         ];
     }
 
     /**
-     * Rebuilds a SUBSCRIBE packet from a pending logical subscribe request.
+     * Rebuilds a SUBSCRIBE packet from a durable pending subscribe record.
      */
-    private function buildSubscribePacketFromRequest(SubscribeRequest $request): SubscribePacket
+    private function buildSubscribePacketFromRecord(PendingSubscribe $pending): SubscribePacket
     {
-        $subscriptions = $request->getSubscriptions();
+        $subscriptions = $pending->subscriptions;
         $topics        = [];
 
         foreach ($subscriptions as $subscription) {
             $topics[] = new SubscriptionTopic(
-                topicFilter: $subscription->getTopicFilter(),
-                qualityOfService: $subscription->getQualityOfServiceLevel(),
-                noLocal: $subscription->isNoLocal(),
-                retainAsPublished: $subscription->isRetainAsPublished(),
-                retainHandling: $subscription->getRetainHandling()
+                topicFilter: $subscription->topicFilter,
+                qualityOfService: $subscription->qualityOfService,
+                noLocal: $subscription->noLocal,
+                retainAsPublished: $subscription->retainAsPublished,
+                retainHandling: $subscription->retainHandling
             );
         }
 
         $firstSubscription = $subscriptions[0] ?? null;
 
         return new SubscribePacket(
-            packetId: $request->getMessageId(),
+            packetId: $pending->messageId,
             subscriptions: $topics,
-            subscriptionIdentifier: $firstSubscription?->getSubscriptionIdentifier(),
-            userProperties: $firstSubscription?->getUserProperties() ?? []
+            subscriptionIdentifier: $firstSubscription?->subscriptionIdentifier,
+            userProperties: $firstSubscription?->userProperties ?? []
         );
     }
 
@@ -1952,11 +2296,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $repository = $this->getRepository();
 
         while (!$this->pendingPublishQueue->isEmpty()) {
-            $session        = $this->getSession($session);
-            $packetId       = $this->pendingPublishQueue->bottom();
-            $pendingMessage = $repository->getPendingOutgoingMessage($packetId);
+            $session  = $this->getSession($session);
+            $packetId = $this->pendingPublishQueue->bottom();
+            $pending  = $repository->getPendingOutgoing($packetId);
 
-            if (!$pendingMessage instanceof PublishedMessage) {
+            if (!$pending instanceof PendingPublish) {
                 $this->pendingPublishQueue->dequeue();
                 unset($this->expiringPublishIds[$packetId]);
 
@@ -1973,44 +2317,44 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 break;
             }
 
-            $now = $runtime->now();
+            $now       = $runtime->currentDateTimeImmutable();
+            $nowMicros = UtcTime::fromDateTimeImmutable($now)->toMicroseconds();
 
-            if ($pendingMessage->getQualityOfServiceLevel() === QualityOfService::EXACTLY_ONCE && $pendingMessage->hasBeenReceived()) {
+            if ($pending->isAwaitingPubComp()) {
                 $encoded = $this->encodeOutboundPacket($session, new PubRelPacket($packetId));
 
                 $session->markPublishInFlight($packetId);
+                $repository->recordOutgoingTransmission($packetId, $now);
 
                 if (!$this->writeFlushedPacket($runtime, $encoded, $allowReconnect)) {
                     return;
                 }
 
-                $pendingMessage->setLastSentAt($runtime->currentDateTime());
-                $pendingMessage->incrementSendingAttempts();
                 $this->pendingPublishQueue->dequeue();
 
                 continue;
             }
 
-            if (!$pendingMessage->hasBeenSent() && $this->isPendingPublishExpired($pendingMessage, $now)) {
+            if ($pending->expiresAt !== null && $this->isPendingPublishExpired($pending, $nowMicros)) {
                 $this->discardExpiredPublish($session, $packetId);
                 $this->pendingPublishQueue->dequeue();
 
                 continue;
             }
 
-            $options    = $pendingMessage->getPublishOptions();
+            $options    = $pending->publishOptions;
             $properties = $this->buildPublishProperties(
                 options: $options,
-                messageExpiryInterval: $this->effectiveExpiryInterval($pendingMessage, $now),
+                messageExpiryInterval: $this->effectiveExpiryInterval($pending, $nowMicros),
                 omitTopicAlias: $this->shouldOmitTopicAliasOnReplay($session, $options)
             );
 
             $packet = new PublishPacket(
-                topic: $pendingMessage->getTopicName(),
-                payload: $pendingMessage->getMessage(),
-                qualityOfService: $pendingMessage->getQualityOfServiceLevel(),
-                duplicate: $pendingMessage->hasBeenSent(),
-                retain: $pendingMessage->wantsToBeRetained(),
+                topic: $pending->topicName,
+                payload: $pending->payload,
+                qualityOfService: $pending->qualityOfService,
+                duplicate: $pending->hasBeenSent(),
+                retain: $pending->retain,
                 packetId: $packetId,
                 properties: $properties
             );
@@ -2019,7 +2363,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $maximum = $session->getConnectionInfo()?->maximumPacketSize;
 
             if ($maximum !== null && strlen($encoded) > $maximum) {
-                $repository->removePendingOutgoingMessage($packetId);
+                $repository->removePendingOutgoing($packetId, OutgoingKind::PUBLISH, $pending->state);
                 $this->settlePublishHandle(packetId: $packetId, result: new AcknowledgementResult(
                     reasonCode: ReasonCode::PACKET_TOO_LARGE,
                     reasonString: 'The pending message exceeds the maximum packet size negotiated by the broker.',
@@ -2031,16 +2375,14 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 continue;
             }
 
-            $pendingMessage->markAsSent();
             $this->registerOutboundTopicAlias($session, $packet);
             $session->markPublishInFlight($packetId);
+            $repository->recordOutgoingTransmission($packetId, $now);
 
             if (!$this->writeFlushedPacket($runtime, $encoded, $allowReconnect)) {
                 return;
             }
 
-            $pendingMessage->setLastSentAt($runtime->currentDateTime());
-            $pendingMessage->incrementSendingAttempts();
             $this->pendingPublishQueue->dequeue();
             unset($this->expiringPublishIds[$packetId]);
         }
@@ -2057,32 +2399,30 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $pubRelMessages = [];
         $otherMessages  = [];
 
-        foreach ($repository->getPendingOutgoingMessagesLastSentBefore(null) as $pendingMessage) {
-            if (!$pendingMessage instanceof PublishedMessage) {
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if (!$pending instanceof PendingPublish) {
                 continue;
             }
 
-            if ($pendingMessage->getExpiresAt() !== null) {
-                $this->expiringPublishIds[$pendingMessage->getMessageId()] = true;
+            if ($pending->expiresAt !== null) {
+                $this->expiringPublishIds[$pending->messageId] = true;
             }
 
-            if ($pendingMessage->getQualityOfServiceLevel() === QualityOfService::EXACTLY_ONCE
-                && $pendingMessage->hasBeenReceived()
-            ) {
-                $pubRelMessages[] = $pendingMessage;
+            if ($pending->isAwaitingPubComp()) {
+                $pubRelMessages[] = $pending;
             } else {
-                $otherMessages[] = $pendingMessage;
+                $otherMessages[] = $pending;
             }
         }
 
         usort(
             array: $pubRelMessages,
-            callback: static fn (PublishedMessage $left, PublishedMessage $right): int => ($left->getReceivedSequence() ?? PHP_INT_MAX)
-                <=> ($right->getReceivedSequence() ?? PHP_INT_MAX)
+            callback: static fn (PendingPublish $left, PendingPublish $right): int => ($left->pubRecSequence ?? PHP_INT_MAX)
+                <=> ($right->pubRecSequence ?? PHP_INT_MAX)
         );
 
-        foreach (array_merge($pubRelMessages, $otherMessages) as $pendingMessage) {
-            $this->pendingPublishQueue->enqueue($pendingMessage->getMessageId());
+        foreach (array_merge($pubRelMessages, $otherMessages) as $pending) {
+            $this->pendingPublishQueue->enqueue($pending->messageId);
         }
     }
 
@@ -2121,13 +2461,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             return;
         }
 
-        $now        = $runtime->now();
+        $nowMicros  = UtcTime::fromDateTimeImmutable($runtime->currentDateTimeImmutable())->toMicroseconds();
         $repository = $this->getRepository();
 
         foreach (array_keys($this->expiringPublishIds) as $packetId) {
-            $pendingMessage = $repository->getPendingOutgoingMessage($packetId);
+            $pending = $repository->getPendingOutgoing($packetId);
 
-            if (!$pendingMessage instanceof PublishedMessage) {
+            if (!$pending instanceof PendingPublish) {
                 unset($this->expiringPublishIds[$packetId]);
 
                 continue;
@@ -2137,15 +2477,15 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 continue;
             }
 
-            if ($pendingMessage->getQualityOfServiceLevel() === QualityOfService::EXACTLY_ONCE && $pendingMessage->hasBeenReceived()) {
+            if ($pending->isAwaitingPubComp()) {
                 continue;
             }
 
-            if ($pendingMessage->hasBeenSent()) {
+            if ($pending->hasBeenSent()) {
                 continue;
             }
 
-            if ($this->isPendingPublishExpired($pendingMessage, $now)) {
+            if ($this->isPendingPublishExpired($pending, $nowMicros)) {
                 $this->discardExpiredPublish($session, $packetId);
                 unset($this->expiringPublishIds[$packetId]);
             }
@@ -2155,32 +2495,32 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     /**
      * Determines whether the absolute message-expiry deadline of a pending publish has passed.
      */
-    private function isPendingPublishExpired(PublishedMessage $message, float $now): bool
+    private function isPendingPublishExpired(PendingPublish $message, int $nowMicros): bool
     {
-        $expiresAt = $message->getExpiresAt();
+        if ($message->expiresAt === null) {
+            return false;
+        }
 
-        return $expiresAt !== null && $now >= $expiresAt;
+        return UtcTime::fromDateTimeImmutable($message->expiresAt)->toMicroseconds() <= $nowMicros;
     }
 
     /**
      * Returns the remaining message-expiry interval in whole seconds, if the message expires.
      */
-    private function effectiveExpiryInterval(PublishedMessage $message, float $now): ?int
+    private function effectiveExpiryInterval(PendingPublish $message, int $nowMicros): ?int
     {
-        $expiresAt = $message->getExpiresAt();
-
-        if ($expiresAt === null) {
+        if ($message->expiresAt === null) {
             return null;
         }
 
-        $original  = $message->getPublishOptions()?->messageExpiryInterval;
-        $remaining = $expiresAt - $now;
+        $original  = $message->publishOptions?->messageExpiryInterval;
+        $remaining = UtcTime::fromDateTimeImmutable($message->expiresAt)->toMicroseconds() - $nowMicros;
 
         if ($remaining <= 0) {
             return 0;
         }
 
-        $seconds = (int) ceil($remaining);
+        $seconds = intdiv($remaining + 999_999, 1_000_000);
 
         return $original !== null ? min($original, $seconds) : $seconds;
     }
@@ -2206,7 +2546,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      */
     private function discardExpiredPublish(Mqtt5Session $session, int $packetId): void
     {
-        $this->getRepository()->removePendingOutgoingMessage($packetId);
+        $this->getRepository()->removePendingOutgoing($packetId, OutgoingKind::PUBLISH);
         $session->releasePublishCredit($packetId);
 
         $this->settlePublishHandle(packetId: $packetId, result: new AcknowledgementResult(
@@ -2261,13 +2601,12 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function handlePubAck(Mqtt5Session $session, ClientRuntime $runtime, PubAckPacket $packet): void
     {
         $repository = $this->getRepository();
-        $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
+        $removed    = $repository->removePendingOutgoing($packet->packetId, OutgoingKind::PUBLISH, OutgoingState::AWAITING_ACK);
 
-        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== QualityOfService::AT_LEAST_ONCE) {
+        if (!$removed instanceof PendingPublish || $removed->qualityOfService !== QualityOfService::AT_LEAST_ONCE) {
             return;
         }
 
-        $repository->removePendingOutgoingMessage($packet->packetId);
         $session->releasePublishCredit($packet->packetId);
         $this->settlePublishHandle($packet->packetId, $this->buildAcknowledgementResult($packet));
         $this->flushPendingOutgoingMessages($this->getSession($session), $runtime);
@@ -2281,29 +2620,33 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function handlePubRec(Mqtt5Session $session, ClientRuntime $runtime, PubRecPacket $packet): void
     {
         $repository = $this->getRepository();
-        $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
+        $pending    = $repository->getPendingOutgoing($packet->packetId);
 
-        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== QualityOfService::EXACTLY_ONCE) {
+        if (!$pending instanceof PendingPublish || $pending->qualityOfService !== QualityOfService::EXACTLY_ONCE) {
             return;
         }
 
         if ($packet->reasonCode->isError()) {
-            $repository->removePendingOutgoingMessage($packet->packetId);
-            $session->releasePublishCredit($packet->packetId);
-            $this->settlePublishHandle($packet->packetId, $this->buildAcknowledgementResult($packet));
-            $this->flushPendingOutgoingMessages($this->getSession($session), $runtime);
+            $removed = $repository->removePendingOutgoing($packet->packetId, OutgoingKind::PUBLISH, OutgoingState::AWAITING_PUBREC)
+                ?? $repository->removePendingOutgoing($packet->packetId, OutgoingKind::PUBLISH, OutgoingState::AWAITING_PUBCOMP);
+
+            if ($removed !== null) {
+                $session->releasePublishCredit($packet->packetId);
+                $this->settlePublishHandle($packet->packetId, $this->buildAcknowledgementResult($packet));
+                $this->flushPendingOutgoingMessages($this->getSession($session), $runtime);
+            }
 
             return;
         }
 
-        try {
-            $repository->markPendingOutgoingPublishedMessageAsReceived($packet->packetId);
-        } catch (PendingMessageNotFoundException) {
+        $now = $runtime->currentDateTimeImmutable();
+
+        if ($repository->markOutgoingPublishReceived($packet->packetId, $now) === null) {
             return;
         }
 
-        $pending->setLastSentAt($runtime->currentDateTime());
-        $pending->incrementSendingAttempts();
+        // Commit the transmission attempt before writing PUBREL so a crash replays the PUBREL.
+        $repository->recordOutgoingTransmission($packet->packetId, $now);
 
         $this->writePubRelPacket($runtime, $packet->packetId);
     }
@@ -2314,23 +2657,31 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function handlePubComp(Mqtt5Session $session, ClientRuntime $runtime, PubCompPacket $packet): void
     {
         $repository = $this->getRepository();
-        $pending    = $repository->getPendingOutgoingMessage($packet->packetId);
+        $pending    = $repository->getPendingOutgoing($packet->packetId);
 
-        if (!$pending instanceof PublishedMessage || $pending->getQualityOfServiceLevel() !== QualityOfService::EXACTLY_ONCE) {
+        if (!$pending instanceof PendingPublish || $pending->qualityOfService !== QualityOfService::EXACTLY_ONCE) {
             throw new ProtocolViolationException(sprintf(
                 'Received PUBCOMP for packet identifier [%d] without a matching pending QoS 2 PUBLISH.',
                 $packet->packetId
             ));
         }
 
-        if (!$pending->hasBeenReceived()) {
+        if ($pending->state !== OutgoingState::AWAITING_PUBCOMP) {
             throw new ProtocolViolationException(sprintf(
                 'Received PUBCOMP for packet identifier [%d] before PUBREC completed the PUBLISH step.',
                 $packet->packetId
             ));
         }
 
-        $repository->removePendingOutgoingMessage($packet->packetId);
+        $removed = $repository->removePendingOutgoing($packet->packetId, OutgoingKind::PUBLISH, OutgoingState::AWAITING_PUBCOMP);
+
+        if ($removed === null) {
+            throw new ProtocolViolationException(sprintf(
+                'Received PUBCOMP for packet identifier [%d] without a matching pending QoS 2 PUBLISH.',
+                $packet->packetId
+            ));
+        }
+
         $session->releasePublishCredit($packet->packetId);
         $this->settlePublishHandle($packet->packetId, $this->buildAcknowledgementResult($packet));
         $this->flushPendingOutgoingMessages($this->getSession($session), $runtime);
@@ -2393,10 +2744,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         if ($packet->qualityOfService > QualityOfService::AT_MOST_ONCE) {
             $repository = $this->getRepository();
-            $existing   = $repository->getPendingIncomingMessage((int) $packet->packetId);
+            $existing   = $repository->getPendingIncoming((int) $packet->packetId);
 
             if (!$existing instanceof PendingIncomingPublish
-                && $repository->countPendingIncomingMessages() >= $session->getInboundReceiveMaximum()
+                && $repository->countPendingIncoming() >= $session->getInboundReceiveMaximum()
             ) {
                 $this->failWithDisconnect(
                     session: $session,
@@ -2426,23 +2777,19 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             $expiresAt = null;
             $expiry    = $packet->properties->messageExpiryInterval;
+            $now       = $runtime->currentDateTimeImmutable();
 
             if ($expiry !== null) {
-                $expiresAt = $runtime->now() + $expiry;
+                $expiresAt = UtcTime::fromDateTimeImmutable($now)->plusSeconds($expiry)->toDateTimeImmutable();
             }
 
-            try {
-                $this->getRepository()->addPendingIncomingMessage(
-                    new PendingIncomingPublish(
-                        messageId: (int) $packet->packetId,
-                        message: $message,
-                        expiresAt: $expiresAt,
-                        matchingSubscriptions: $matchingSubscriptions
-                    )
-                );
-            } catch (PendingMessageAlreadyExistsException) {
-                // A duplicate QoS 2 PUBLISH is acknowledged again without replacing stored state.
-            }
+            $this->getRepository()->insertPendingIncoming(new PendingIncomingPublish(
+                messageId: (int) $packet->packetId,
+                message: $message,
+                expiresAt: $expiresAt,
+                matchingSubscriptions: $matchingSubscriptions,
+                receivedAt: $now
+            ));
 
             $encoded = $this->encodeOutboundPacket($session, new PubRecPacket((int) $packet->packetId, ReasonCode::SUCCESS));
             $runtime->writeToSocket($encoded);
@@ -2466,15 +2813,15 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function handlePubRel(Mqtt5Session $session, ClientRuntime $runtime, PubRelPacket $packet): void
     {
         $repository = $this->getRepository();
-        $pending    = $repository->getPendingIncomingMessage($packet->packetId);
+        $pending    = $repository->getPendingIncoming($packet->packetId);
         $reasonCode = ReasonCode::PACKET_IDENTIFIER_NOT_FOUND;
 
         if ($pending instanceof PendingIncomingPublish) {
-            if (!$pending->isExpiredAt($runtime->now())) {
-                $this->deliverIncomingMessage($runtime, $pending->getMessage(), $pending->getMatchingSubscriptions());
+            if (!$pending->isExpiredAt($runtime->currentDateTimeImmutable())) {
+                $this->deliverIncomingMessage($runtime, $pending->message, $pending->matchingSubscriptions);
             }
 
-            $repository->removePendingIncomingMessage($packet->packetId);
+            $repository->removePendingIncoming($packet->packetId);
             $reasonCode = ReasonCode::SUCCESS;
         }
 
@@ -2483,43 +2830,11 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
-     * Tracks each packet while allowing only the latest request to change a filter's callback.
-     *
-     * @param int[] $indices
-     */
-    private function trackPendingSubscribe(PendingSubscribeOperation $operation, int $packetId, array $indices): void
-    {
-        $operation->packetIndices[$packetId]         = $indices;
-        $this->pendingSubscribeOperations[$packetId] = $operation;
-
-        foreach ($indices as $index) {
-            $subscription = $operation->subscriptionsByIndex[$index];
-
-            $this->pendingSubscriptionsByFilter[$subscription->getTopicFilter()] = $subscription;
-        }
-    }
-
-    /**
-     * An older SUBACK still settles its handle, but must leave a replacement subscription intact.
-     */
-    private function finishPendingSubscription(Subscription $subscription): bool
-    {
-        $filter = $subscription->getTopicFilter();
-        if (($this->pendingSubscriptionsByFilter[$filter] ?? null) !== $subscription) {
-            return false;
-        }
-
-        unset($this->pendingSubscriptionsByFilter[$filter]);
-
-        return true;
-    }
-
-    /**
      * Handles an incoming SUBACK for a pending SUBSCRIBE request.
      *
      * @throws ProtocolViolationException
      */
-    private function handleSubAck(SubAckPacket $packet): void
+    private function handleSubAck(SubAckPacket $packet, ClientRuntime $runtime): void
     {
         $operation = $this->pendingSubscribeOperations[$packet->packetId] ?? null;
 
@@ -2529,13 +2844,19 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $indices    = $operation->packetIndices[$packet->packetId] ?? [];
         $repository = $this->getRepository();
+        $durable    = $repository->getPendingOutgoing($packet->packetId);
 
-        if (count($packet->reasonCodes) !== count($indices)) {
-            foreach ($operation->subscriptionsByIndex as $subscription) {
-                if ($this->finishPendingSubscription($subscription)) {
-                    $repository->removeSubscription($subscription->getTopicFilter());
-                }
-            }
+        if (!$durable instanceof PendingSubscribe) {
+            unset($operation->packetIndices[$packet->packetId], $this->pendingSubscribeOperations[$packet->packetId]);
+
+            return;
+        }
+
+        $records = $durable->subscriptions;
+
+        if (count($packet->reasonCodes) !== count($indices) || count($records) !== count($indices)) {
+            $this->discardPendingSubscriptionsForOperation($operation, $packet->packetId, $records);
+            unset($operation->packetIndices[$packet->packetId], $this->pendingSubscribeOperations[$packet->packetId]);
 
             throw new ProtocolViolationException(sprintf(
                 'The broker responded with %d SUBACK reason codes, but %d subscriptions were requested in the packet.',
@@ -2544,36 +2865,72 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             ));
         }
 
+        $accepted           = [];
+        $reasonCodesByIndex = [];
+
         foreach ($indices as $position => $index) {
             $reasonCode   = $packet->reasonCodes[$position];
             $subscription = $operation->subscriptionsByIndex[$index];
+            $record       = $records[$position];
 
             $operation->reasonCodesByIndex[$index] = $reasonCode;
+            $reasonCodesByIndex[$index]            = $reasonCode;
 
-            if (!$reasonCode->isError() && $reasonCode->value > $subscription->getQualityOfServiceLevel()) {
+            if (!$reasonCode->isError() && $reasonCode->value > $record->qualityOfService) {
                 throw new ProtocolViolationException(sprintf(
                     'The broker granted QoS %d for topic filter [%s] although only QoS %d was requested.',
                     $reasonCode->value,
-                    $subscription->getTopicFilter(),
-                    $subscription->getQualityOfServiceLevel()
+                    $record->topicFilter,
+                    $record->qualityOfService
                 ));
             }
 
-            if (!$this->finishPendingSubscription($subscription)) {
-                continue;
+            if (!$reasonCode->isError()) {
+                $accepted[] = $record->withQualityOfService($reasonCode->value);
             }
-
-            if ($reasonCode->isError()) {
-                $repository->removeSubscription($subscription->getTopicFilter());
-
-                continue;
-            }
-
-            $subscription->setQualityOfServiceLevel($reasonCode->value);
-            $repository->addSubscription($subscription);
         }
 
-        $repository->removePendingOutgoingMessage($packet->packetId);
+        if ($repository->completeSubscribe($packet->packetId, $accepted) === null) {
+            unset($operation->packetIndices[$packet->packetId], $this->pendingSubscribeOperations[$packet->packetId]);
+
+            return;
+        }
+
+        $registry = $runtime->getSubscriptionRegistry();
+
+        foreach ($indices as $position => $index) {
+            $subscription = $operation->subscriptionsByIndex[$index];
+            $record       = $records[$position];
+            $reasonCode   = $reasonCodesByIndex[$index];
+
+            $binding  = $this->pendingSubscriptionBindings[$record->topicFilter] ?? null;
+            $isLatest = $binding !== null && $binding['subscription'] === $subscription;
+
+            if (!$isLatest) {
+                continue;
+            }
+
+            unset($this->pendingSubscriptionBindings[$record->topicFilter]);
+
+            if (!$reasonCode->isError()) {
+                if (!$binding['bindNow']) {
+                    $registry->bind($record->topicFilter, $binding['callback']);
+                }
+
+                $this->verifiedSubscriptionFilters[$record->topicFilter] = true;
+
+                continue;
+            }
+
+            if ($binding['isNew'] || $binding['bindNow']) {
+                if ($binding['priorExists']) {
+                    $registry->bind($record->topicFilter, $binding['priorCallback']);
+                } else {
+                    $registry->remove($record->topicFilter);
+                }
+            }
+        }
+
         unset($operation->packetIndices[$packet->packetId], $this->pendingSubscribeOperations[$packet->packetId]);
 
         if ($operation->packetIndices !== []) {
@@ -2597,6 +2954,24 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 packetId: $operation->firstPacketId,
                 filterResults: $filterResults
             ));
+        }
+    }
+
+    /**
+     * Clears staged pending subscription bindings when a SUBACK violates the protocol.
+     *
+     * @param SubscriptionRecord[] $records
+     */
+    private function discardPendingSubscriptionsForOperation(PendingSubscribeOperation $operation, int $packetId, array $records): void
+    {
+        foreach ($records as $record) {
+            $binding = $this->pendingSubscriptionBindings[$record->topicFilter] ?? null;
+
+            if ($binding === null || $binding['packetId'] !== $packetId || $binding['operation'] !== $operation) {
+                continue;
+            }
+
+            unset($this->pendingSubscriptionBindings[$record->topicFilter]);
         }
     }
 
@@ -2626,6 +3001,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $repository    = $this->getRepository();
         $filterResults = [];
         $reasonCodes   = [];
+        $retained      = [];
 
         foreach ($filters as $index => $topicFilter) {
             $reasonCode          = $packet->reasonCodes[$index];
@@ -2633,14 +3009,25 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $filterResults[]     = new TopicFilterResult($topicFilter, $reasonCode);
 
             if ($reasonCode->isError() || isset($pending['replaced'][$topicFilter])) {
-                continue;
-            }
+                $active = $this->findActiveSubscription($topicFilter);
 
-            $repository->removeSubscription($topicFilter);
+                if ($active !== null) {
+                    $retained[] = $active;
+                }
+            }
         }
 
-        $repository->removePendingOutgoingMessage($packet->packetId);
+        $repository->completeUnsubscribe($packet->packetId);
+
+        foreach ($retained as $subscriptionRecord) {
+            $repository->upsertSubscription($subscriptionRecord);
+        }
+
         unset($this->pendingUnsubscribes[$packet->packetId]);
+
+        foreach ($filters as $topicFilter) {
+            unset($this->verifiedSubscriptionFilters[$topicFilter]);
+        }
 
         if (!$pending['handle']->isSettled()) {
             $pending['handle']->settle(new AcknowledgementResult(
@@ -2693,7 +3080,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      * replace local topic-filter matching: each matching local subscription receives
      * the message, including overlapping tagged and untagged subscriptions.
      *
-     * @return Subscription[]
+     * @return SubscriptionRecord[]
      */
     private function matchingSubscriptionsForMessage(
         ReceivedMessage $message,
@@ -2701,15 +3088,30 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         ?ClientRuntime $runtime = null,
     ): array
     {
-        $matching        = $this->getRepository()->getSubscriptionsMatchingTopic($message->topic);
+        $matching = [];
+
+        foreach ($this->getRepository()->getSubscriptions() as $subscription) {
+            if ($subscription->matchesTopic($message->topic)) {
+                $matching[$subscription->topicFilter] = $subscription;
+            }
+        }
+
+        // Latest pending SUBSCRIBE per filter overrides the established record so early
+        // deliveries use the options of the most recent request (MQTT 5 allows PUBLISH before SUBACK).
+        foreach ($this->pendingSubscriptionBindings as $filter => $binding) {
+            if ($binding['record']->matchesTopic($message->topic)) {
+                $matching[$filter] = $binding['record'];
+            }
+        }
+
         $wireIdentifiers = $message->properties->subscriptionIdentifiers;
 
         if ($wireIdentifiers !== []) {
             $known = $this->knownSubscriptionIdentifiers;
 
             foreach ($matching as $subscription) {
-                if ($subscription->getSubscriptionIdentifier() !== null) {
-                    $known[$subscription->getSubscriptionIdentifier()] = true;
+                if ($subscription->subscriptionIdentifier !== null) {
+                    $known[$subscription->subscriptionIdentifier] = true;
                 }
             }
 
@@ -2734,6 +3136,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
     /**
      * Delivers a received message to matching subscriptions and message received hooks.
+     *
+     * @param SubscriptionRecord[]|null $matching
      */
     private function deliverIncomingMessage(
         ClientRuntime $runtime,
@@ -2743,19 +3147,21 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     ): void
     {
         $seenFilters = [];
+        $registry    = $runtime->getSubscriptionRegistry();
         $matching  ??= $this->matchingSubscriptionsForMessage($message, $session, $runtime);
 
         foreach ($matching as $subscriber) {
-            // Each distinct subscription object receives a given PUBLISH at most once.
-            $subscriptionKey = spl_object_id($subscriber);
+            $filter = $subscriber->topicFilter;
 
-            if (isset($seenFilters[$subscriptionKey])) {
+            if (isset($seenFilters[$filter])) {
                 continue;
             }
 
-            $seenFilters[$subscriptionKey] = true;
+            $seenFilters[$filter] = true;
 
-            if ($subscriber->getCallback() === null) {
+            $callback = $registry->getCallback($filter);
+
+            if ($callback === null) {
                 continue;
             }
 
@@ -2763,7 +3169,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
             try {
                 call_user_func(
-                    $subscriber->getCallback(),
+                    $callback,
                     $message->topic,
                     $message->payload,
                     $message->retain,
@@ -2802,9 +3208,9 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
      * an identifier and the PUBLISH either carries that identifier or carries none. This
      * prevents identifiers belonging to overlapping subscriptions from being misattributed.
      */
-    private function buildMessageContext(ReceivedMessage $message, Subscription $subscription): MessageContext
+    private function buildMessageContext(ReceivedMessage $message, SubscriptionRecord $subscription): MessageContext
     {
-        $subscriptionIdentifier = $subscription->getSubscriptionIdentifier();
+        $subscriptionIdentifier = $subscription->subscriptionIdentifier;
         $wireIdentifiers        = $message->properties->subscriptionIdentifiers;
         $identifiers            = [];
 
@@ -2814,16 +3220,16 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $identifiers = [$subscriptionIdentifier];
         }
 
-        $retainAsPublished = $subscription->isRetainAsPublished();
+        $retainAsPublished = $subscription->retainAsPublished;
 
         return new MessageContext(
             message: $message,
             subscriptionIdentifiers: $identifiers,
             matchedWildcards: $subscription->getMatchedWildcards($message->topic),
-            topicFilter: $subscription->getTopicFilter(),
+            topicFilter: $subscription->topicFilter,
             deliveredRetained: $message->retain && !$retainAsPublished,
             retainAsPublished: $retainAsPublished,
-            retainHandling: $subscription->getRetainHandling(),
+            retainHandling: $subscription->retainHandling,
             subscriptionIdentifier: $subscriptionIdentifier
         );
     }
@@ -2985,7 +3391,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         if ($packet instanceof SubAckPacket) {
-            $this->handleSubAck($packet);
+            $this->handleSubAck($packet, $runtime);
 
             return;
         }

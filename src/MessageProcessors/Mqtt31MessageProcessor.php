@@ -291,10 +291,10 @@ class Mqtt31MessageProcessor extends BaseMessageProcessor implements MessageProc
 
         foreach ($subscriptions as $subscription) {
             // Encode the topic as length prefixed string.
-            $buffer .= $this->buildLengthPrefixedString($subscription->getTopicFilter());
+            $buffer .= $this->buildLengthPrefixedString($subscription->topicFilter);
 
             // Encode the quality of service level.
-            $buffer .= chr($subscription->getQualityOfServiceLevel());
+            $buffer .= chr($subscription->qualityOfService);
         }
 
         // The header consists of the message type 0x82 and the length.

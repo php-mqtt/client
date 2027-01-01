@@ -1,0 +1,310 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Unit;
+
+use PhpMqtt\Client\Endpoint;
+use PhpMqtt\Client\Message;
+use PhpMqtt\Client\MessageType;
+use PhpMqtt\Client\Mqtt3Client;
+use PhpMqtt\Client\Mqtt3ProtocolVersion;
+use PhpMqtt\Client\Persistence\OutgoingState;
+use PhpMqtt\Client\Persistence\PendingIncomingPublish;
+use PhpMqtt\Client\Persistence\PendingPublish;
+use PhpMqtt\Client\Persistence\SubscriptionRecord;
+use PhpMqtt\Client\QualityOfService;
+use PhpMqtt\Client\Repositories\MemoryRepository;
+use PHPUnit\Framework\TestCase;
+use Tests\Fakes\FakeClock;
+use Tests\Fakes\FakeTransport;
+
+/**
+ * Tests MQTT 3 durable repository integration: declarative subscribe reconciliation, session present
+ * handling and reconstructed client instances sharing one repository.
+ *
+ * @package Tests\Unit
+ */
+class Mqtt3DurableRepositoryTest extends TestCase
+{
+    private function connack31(bool $sessionPresent = false): string
+    {
+        return "\x20\x02" . chr($sessionPresent ? 1 : 0) . "\x00";
+    }
+
+    private function connack311(bool $sessionPresent = false): string
+    {
+        return "\x20\x02" . chr($sessionPresent ? 1 : 0) . "\x00";
+    }
+
+    private function createClient(
+        MemoryRepository $repository,
+        FakeTransport $transport,
+        FakeClock $clock,
+        Mqtt3ProtocolVersion $protocol = Mqtt3ProtocolVersion::MQTT_3_1_1,
+        string $clientId = 'durable-client',
+    ): Mqtt3ClientDouble {
+        return new Mqtt3ClientDouble($repository, $transport, $clock, $protocol, $clientId);
+    }
+
+    private function prepareConnack(FakeTransport $transport, string $connack): void
+    {
+        $transport->reads = [substr($connack, 0, 1), substr($connack, 1)];
+    }
+
+    public function testMqtt31UnverifiedSessionSendsReconcilingSubscribeAndNullCallbackClearsBinding(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 0));
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack31(false));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0), Mqtt3ProtocolVersion::MQTT_3_1);
+        $client->connect();
+        $transport->written = [];
+
+        $delivered = [];
+        $client->subscribe('events/#', static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = [$topic, $message];
+        }, 0);
+
+        $this->assertCount(1, $transport->written);
+        $this->assertSame(0x82, ord($transport->written[0][0]));
+
+        $pending = $repository->getPendingOutgoingMessages();
+        $this->assertCount(1, $pending);
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))->setMessageId($pending[0]->messageId)->setAcknowledgedQualityOfServices([0]));
+
+        $transport->written = [];
+        $delivered          = [];
+
+        $client->receive((new Message(MessageType::PUBLISH, 0))->setTopic('events/a')->setContent('one'));
+        $this->assertSame([['events/a', 'one']], $delivered);
+
+        // Null callback clears the process-local binding without sending another SUBSCRIBE on a verified filter.
+        $client->subscribe('events/#', null, 0);
+        $this->assertSame([], $transport->written);
+
+        $client->receive((new Message(MessageType::PUBLISH, 0))->setTopic('events/a')->setContent('two'));
+        $this->assertSame([['events/a', 'one']], $delivered);
+    }
+
+    public function testSessionPresentMatchingRecordBindsCallbackWithoutWireSubscribe(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(true));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect();
+        $transport->written = [];
+
+        $delivered = [];
+        $callback  = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = [$topic, $message];
+        };
+
+        $client->subscribe('events/#', $callback, 1);
+
+        $this->assertSame([], $transport->written);
+        $this->assertSame(0, $repository->countPendingOutgoing());
+
+        $client->receive((new Message(MessageType::PUBLISH, 0))->setTopic('events/a')->setContent('payload'));
+        $this->assertSame([['events/a', 'payload']], $delivered);
+    }
+
+    public function testChangedQosSubAckRejectionRetainsPriorRecordAndCallback(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 0));
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(true));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect();
+
+        $delivered = [];
+        $oldCb     = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = ['old', $message];
+        };
+        $newCb     = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = ['new', $message];
+        };
+
+        $client->subscribe('events/#', $oldCb, 0);
+        $this->assertSame([], array_slice($transport->written, 1));
+
+        $transport->written = [];
+        $client->subscribe('events/#', $newCb, 1);
+        $this->assertCount(1, $transport->written);
+        $this->assertSame(0x82, ord($transport->written[0][0]));
+
+        $pending = $repository->getPendingOutgoingMessages();
+        $this->assertCount(1, $pending);
+        $this->assertSame(1, $pending[0]->subscriptions[0]->qualityOfService);
+
+        // Reject the changed subscription: prior record and callback stay in place.
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))->setMessageId($pending[0]->messageId)->setAcknowledgedQualityOfServices([128]));
+
+        $subscriptions = $repository->getSubscriptions();
+        $this->assertCount(1, $subscriptions);
+        $this->assertSame(0, $subscriptions[0]->qualityOfService);
+
+        $delivered = [];
+        $client->receive((new Message(MessageType::PUBLISH, 0))->setTopic('events/a')->setContent('value'));
+        $this->assertSame([['old', 'value']], $delivered);
+    }
+
+    public function testSessionPresentZeroClearsPendingIncomingReplaysOutgoingAndResubscribes(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+        $repository->insertPendingIncoming(new PendingIncomingPublish(
+            9,
+            new \PhpMqtt\Client\ReceivedMessage('events/stale', 'stale', QualityOfService::EXACTLY_ONCE, false, false, 9),
+            null,
+            [new SubscriptionRecord('events/#', 1)],
+            new \DateTimeImmutable('@1000')
+        ));
+        $pending = $repository->createPendingPublish('events/out', 'payload', QualityOfService::AT_LEAST_ONCE, false);
+        $repository->recordOutgoingTransmission($pending->messageId, new \DateTimeImmutable('@990'));
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(false));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect();
+
+        $this->assertSame(0, $repository->countPendingIncoming());
+
+        $writtenWithoutConnect = array_slice($transport->written, 1);
+        $this->assertCount(2, $writtenWithoutConnect);
+
+        // Replayed PUBLISH is a duplicate, followed by the automatic re-SUBSCRIBE.
+        $this->assertSame(0x3a, ord($writtenWithoutConnect[0][0]));
+        $this->assertSame(0x82, ord($writtenWithoutConnect[1][0]));
+
+        $pendingAfterConnect = $repository->getPendingOutgoingMessages();
+        $this->assertCount(2, $pendingAfterConnect);
+
+        $subscribeRequest = null;
+        foreach ($pendingAfterConnect as $record) {
+            if ($record instanceof \PhpMqtt\Client\Persistence\PendingSubscribe) {
+                $subscribeRequest = $record;
+            }
+        }
+        $this->assertNotNull($subscribeRequest);
+
+        $transport->written = [];
+        $delivered          = [];
+        $client->subscribe('events/#', static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = [$topic, $message];
+        }, 1);
+
+        // The automatic re-subscribe already covers the filter: no duplicate wire request.
+        $this->assertSame([], $transport->written);
+
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))->setMessageId($subscribeRequest->messageId)->setAcknowledgedQualityOfServices([1]));
+
+        $client->receive((new Message(MessageType::PUBLISH, 0))->setTopic('events/new')->setContent('value'));
+        $this->assertSame([['events/new', 'value']], $delivered);
+
+        // Stale inbound QoS 2 state was discarded: PUBREL must not deliver or fail.
+        $transport->written = [];
+        $client->receive((new Message(MessageType::PUBLISH_RELEASE))->setMessageId(9));
+        $this->assertSame(['70020009'], array_map('bin2hex', $transport->written));
+    }
+
+    public function testReconstructedClientReplaysPendingOutgoingAndDeliversPendingIncomingAfterCallbackBinding(): void
+    {
+        $repository = new MemoryRepository();
+        $clock      = new FakeClock(1000.0);
+        $transport1 = new FakeTransport();
+        $this->prepareConnack($transport1, $this->connack311(true));
+
+        $client1 = $this->createClient($repository, $transport1, $clock);
+        $client1->connect();
+
+        // Capture a durable recipient snapshot for an incoming QoS 2 PUBLISH.
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 2));
+        $client1->receive((new Message(MessageType::PUBLISH, 2))->setMessageId(9)->setTopic('events/a')->setContent('hello'));
+
+        $this->assertSame(1, $repository->countPendingIncoming());
+
+        // Create a pending QoS 1 publish and a pending QoS 2 publish which already received PUBREC.
+        $client1->publish('events/out1', 'one', QualityOfService::AT_LEAST_ONCE);
+        $client1->publish('events/out2', 'two', QualityOfService::EXACTLY_ONCE);
+
+        $pendingOutgoing = $repository->getPendingOutgoingMessages();
+        $this->assertCount(2, $pendingOutgoing);
+
+        $qos2Id = $pendingOutgoing[1]->messageId;
+        $client1->receive((new Message(MessageType::PUBLISH_RECEIPT))->setMessageId($qos2Id));
+
+        $record = $repository->getPendingOutgoing($qos2Id);
+        $this->assertInstanceOf(PendingPublish::class, $record);
+        $this->assertSame(OutgoingState::AWAITING_PUBCOMP, $record->state);
+
+        // Reconstruct a new client process over the same repository/session namespace.
+        $transport2 = new FakeTransport();
+        $this->prepareConnack($transport2, $this->connack311(true));
+
+        $client2 = $this->createClient($repository, $transport2, $clock);
+        $client2->connect();
+
+        $replayed = array_slice($transport2->written, 1);
+        $this->assertCount(2, $replayed);
+
+        $this->assertSame(0x3a, ord($replayed[0][0]));
+        $this->assertStringContainsString('events/out1', $replayed[0]);
+        $this->assertSame(0x62, ord($replayed[1][0]));
+        $this->assertSame(1, $repository->countPendingIncoming());
+
+        // Bind the callback via declarative subscribe() after connect and before loop/PUBREL handling.
+        $transport2->written = [];
+        $delivered           = [];
+        $client2->subscribe('events/#', static function (string $topic, string $message, bool $retained, array $wildcards) use (&$delivered): void {
+            $delivered[] = [$topic, $message, $retained, $wildcards];
+        }, 2);
+
+        $this->assertSame([], $transport2->written);
+
+        $client2->receive((new Message(MessageType::PUBLISH_RELEASE))->setMessageId(9));
+
+        $this->assertSame([['events/a', 'hello', false, ['a']]], $delivered);
+        $this->assertSame(0, $repository->countPendingIncoming());
+        $this->assertSame(['70020009'], array_map('bin2hex', $transport2->written));
+    }
+}
+
+/**
+ * MQTT 3 client double which uses the real connection handshake over a fake transport.
+ */
+final class Mqtt3ClientDouble extends Mqtt3Client
+{
+    public function __construct(
+        MemoryRepository $repository,
+        FakeTransport $transport,
+        FakeClock $clock,
+        Mqtt3ProtocolVersion $protocol,
+        string $clientId,
+    ) {
+        parent::__construct(
+            Endpoint::createTcp('localhost', 1883),
+            $clientId,
+            $protocol,
+            $repository,
+            transport: $transport,
+            clock: $clock
+        );
+    }
+
+    public function receive(Message $message): void
+    {
+        $this->handleMessage($message);
+    }
+}

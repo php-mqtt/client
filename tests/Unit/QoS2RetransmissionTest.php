@@ -9,8 +9,6 @@ use PhpMqtt\Client\Message;
 use PhpMqtt\Client\MessageType;
 use PhpMqtt\Client\Mqtt3Client;
 use PhpMqtt\Client\Mqtt3ProtocolVersion;
-use PhpMqtt\Client\PublishedMessage;
-use PhpMqtt\Client\QualityOfService;
 use PhpMqtt\Client\Repositories\MemoryRepository;
 use PHPUnit\Framework\TestCase;
 use Tests\Fakes\FakeClock;
@@ -27,7 +25,9 @@ class QoS2RetransmissionTest extends TestCase
     {
         $repository = new MemoryRepository();
         $transport  = new FakeTransport();
-        $client     = new class (Endpoint::createTcp('localhost', 1883), 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, repository: $repository, transport: $transport, clock: new FakeClock(1000.0)) extends Mqtt3Client {
+        $clock      = new FakeClock(1000.0);
+        $clockRef   = $clock;
+        $client     = new class (Endpoint::createTcp('localhost', 1883), 'test', Mqtt3ProtocolVersion::MQTT_3_1_1, repository: $repository, transport: $transport, clock: $clockRef) extends Mqtt3Client {
             protected function performConnectionHandshake(bool $useCleanSession = false): void
             {
             }
@@ -43,23 +43,22 @@ class QoS2RetransmissionTest extends TestCase
             }
         };
         $client->connect();
-        $message = new PublishedMessage(
-            messageId: 42,
-            topicName: 'test',
-            message: 'temp',
-            qualityOfService: QualityOfService::EXACTLY_ONCE,
-            retain: false
-        );
-        $repository->addPendingOutgoingMessage($message);
-        $message->setLastSentAt(new \DateTime('@0'));
+
+        $pending = $repository->createPendingPublish('test', 'temp', 2, false);
+        $repository->recordOutgoingTransmission($pending->messageId, new \DateTimeImmutable('@900'));
+
         $client->retry();
-        $client->receive((new Message(MessageType::PUBLISH_RECEIPT))->setMessageId(42));
-        $message->setLastSentAt(new \DateTime('@0'));
+        $client->receive((new Message(MessageType::PUBLISH_RECEIPT))->setMessageId($pending->messageId));
+
+        $clock->advance(30.0);
         $client->retry();
 
-        $this->assertSame(['3c0c000474657374002a74656d70', '6202002a', '6202002a'], array_map('bin2hex', $transport->written));
-        $this->assertSame(3, $message->getSendingAttempts());
-        $client->receive((new Message(MessageType::PUBLISH_COMPLETE))->setMessageId(42));
-        $this->assertSame(0, $repository->countPendingOutgoingMessages());
+        $this->assertSame(['3c0c000474657374000174656d70', '62020001', '62020001'], array_map('bin2hex', $transport->written));
+
+        $record = $repository->getPendingOutgoing($pending->messageId);
+        $this->assertSame(4, $record?->sendAttempts);
+
+        $client->receive((new Message(MessageType::PUBLISH_COMPLETE))->setMessageId($pending->messageId));
+        $this->assertSame(0, $repository->countPendingOutgoing());
     }
 }

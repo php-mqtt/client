@@ -18,10 +18,10 @@ final class CountingMemoryRepository extends MemoryRepository
     /**
      * {@inheritDoc}
      */
-    public function getPendingOutgoingMessagesLastSentBefore(?\DateTime $dateTime = null): array
+    public function getPendingOutgoingMessages(): array
     {
         $this->pendingOutgoingSnapshotReads++;
 
-        return parent::getPendingOutgoingMessagesLastSentBefore($dateTime);
+        return parent::getPendingOutgoingMessages();
     }
 }

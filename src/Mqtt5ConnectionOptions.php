@@ -62,6 +62,26 @@ final class Mqtt5ConnectionOptions
     }
 
     /**
+     * Returns a copy with the clean start flag set to the given value.
+     */
+    public function withCleanStart(bool $cleanStart): self
+    {
+        return new self(
+            cleanStart: $cleanStart,
+            sessionExpiryInterval: $this->sessionExpiryInterval,
+            receiveMaximum: $this->receiveMaximum,
+            maximumPacketSize: $this->maximumPacketSize,
+            topicAliasMaximum: $this->topicAliasMaximum,
+            requestResponseInformation: $this->requestResponseInformation,
+            requestProblemInformation: $this->requestProblemInformation,
+            userProperties: $this->userProperties,
+            authenticationMethod: $this->authenticationMethod,
+            authenticationData: $this->authenticationData,
+            will: $this->will
+        );
+    }
+
+    /**
      * Returns options for an automatic reconnect attempt.
      *
      * Automatic reconnects always use Clean Start 0 so that a non-expired session can be
