@@ -858,13 +858,22 @@ class Mqtt3ValidationTest extends TestCase
         $client->connect();
 
         $processor = new class('test-client', new Logger('test.local', 1883, 'test-client')) extends Mqtt311MessageProcessor {
-            public int $scannerCalls = 0;
+            /** @var string[] */
+            public array $scannerBuffers = [];
+
+            /** @var string[] */
+            public array $scannedMessages = [];
 
             public function tryFindMessageInBuffer(string $buffer, int $bufferLength, ?string &$message = null, int &$requiredBytes = -1): bool
             {
-                $this->scannerCalls++;
+                $this->scannerBuffers[] = $buffer;
+                $result                 = parent::tryFindMessageInBuffer($buffer, $bufferLength, $message, $requiredBytes);
 
-                return parent::tryFindMessageInBuffer($buffer, $bufferLength, $message, $requiredBytes);
+                if ($result && $message !== null) {
+                    $this->scannedMessages[] = $message;
+                }
+
+                return $result;
             }
         };
 
@@ -872,13 +881,15 @@ class Mqtt3ValidationTest extends TestCase
         $messageProcessor->setAccessible(true);
         $messageProcessor->setValue($client, $processor);
 
-        $client->testTransport->reads = [
-            $this->publishPacket('events/a', 'one') . $this->publishPacket('events/b', 'two'),
-        ];
+        $firstPacket  = $this->publishPacket('events/a', 'one');
+        $secondPacket = $this->publishPacket('events/b', 'two');
+
+        $client->testTransport->reads = [$firstPacket . $secondPacket];
 
         $client->loopOnce(0.0);
 
-        $this->assertGreaterThanOrEqual(2, $processor->scannerCalls);
+        $this->assertSame([$firstPacket . $secondPacket, $secondPacket, ''], $processor->scannerBuffers);
+        $this->assertSame([$firstPacket, $secondPacket], $processor->scannedMessages);
         $this->assertTrue($client->isConnected());
     }
 
