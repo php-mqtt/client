@@ -66,7 +66,7 @@ use PhpMqtt\Client\WillOptions;
  * @internal
  * @package PhpMqtt\Client\Protocol\Mqtt5
  */
-final class Mqtt5ProtocolDriver implements ProtocolDriver
+final class Mqtt5ProtocolDriver implements ProtocolDriver // NOSONAR - single stateful MQTT 5 engine; split tracked on project board.
 {
     private PacketCodec $codec;
 

@@ -48,7 +48,7 @@ use Psr\Log\LoggerInterface;
  *
  * @package PhpMqtt\Client
  */
-class Mqtt3Client implements MqttClient
+class Mqtt3Client implements MqttClient // NOSONAR - public/protected API alone has 42 methods; splitting breaks subclass seams.
 {
     use GeneratesRandomClientIds;
     use OffersHooks;

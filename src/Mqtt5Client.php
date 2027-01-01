@@ -82,7 +82,7 @@ class Mqtt5Client implements MqttClient
      * @param Transport|TransportFactory|null $transport Custom transport or factory. A TransportFactory
      *        takes precedence when an object implements both interfaces; null uses the default factory.
      */
-    public function __construct(
+    public function __construct( // NOSONAR - public constructor signature is API; every parameter is an optional injection seam.
         Endpoint $endpoint,
         ?string $clientId = null,
         Mqtt5ProtocolVersion $protocol = Mqtt5ProtocolVersion::MQTT_5_0,
