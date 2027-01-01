@@ -491,7 +491,7 @@ abstract class RepositoryContractTestCase extends TestCase
         $descriptor = $this->descriptor();
         $repository->initializeSession($descriptor);
 
-        $repository->saveSessionMetadata(new SessionMetadata($descriptor)->withSessionExpiry(30, $this->utc(100)));
+        $repository->saveSessionMetadata((new SessionMetadata($descriptor))->withSessionExpiry(30, $this->utc(100)));
 
         $repository->upsertSubscription(new SubscriptionRecord('a/#', 0));
         $repository->upsertSubscription(new SubscriptionRecord('b/#', 1));
