@@ -1077,11 +1077,21 @@ class Mqtt3Client implements MqttClient
                 ));
             }
 
-            $accepted        = [];
-            $acceptedFlags   = [];
-            $acceptedRecords = [];
+            $accepted      = [];
+            $acceptedFlags = [];
 
             foreach ($pendingMessage->subscriptions as $index => $subscription) {
+                $filter = $subscription->topicFilter;
+                $source = $this->repository->getSubscriptionSourceSequence($filter);
+
+                // A late SUBACK for an older request must not bind its callback or mark the
+                // filter verified when a newer request already established the active record.
+                if ($source !== null && $source > $pendingMessage->sequence) {
+                    $acceptedFlags[$filter] = null;
+
+                    continue;
+                }
+
                 $qualityOfService = $acknowledgedQualityOfServices[$index];
 
                 // Starting from MQTT 3.1.1, the broker is able to reject individual subscriptions.
@@ -1091,7 +1101,7 @@ class Mqtt3Client implements MqttClient
                         'topicFilter' => $subscription->topicFilter,
                     ]);
 
-                    $acceptedFlags[$subscription->topicFilter] = false;
+                    $acceptedFlags[$filter] = false;
 
                     continue;
                 }
@@ -1099,31 +1109,14 @@ class Mqtt3Client implements MqttClient
                 // It may happen that the server registers our subscription
                 // with a lower quality of service than requested, in this
                 // case this is the one that we will record.
-                $acceptedRecord                              = $subscription->withQualityOfService($qualityOfService);
-                $accepted[]                                  = $acceptedRecord;
-                $acceptedFlags[$subscription->topicFilter]   = true;
-                $acceptedRecords[$subscription->topicFilter] = $acceptedRecord;
+                $accepted[]             = $subscription->withQualityOfService($qualityOfService);
+                $acceptedFlags[$filter] = true;
             }
 
             $removed = $this->repository->completeSubscribe($messageId, $accepted);
 
             if ($removed === null) {
                 return;
-            }
-
-            // A late SUBACK for an older request must not bind its callback or mark the
-            // filter verified when a newer active subscription already superseded it.
-            foreach ($acceptedFlags as $filter => $acceptedFlag) {
-                if ($acceptedFlag !== true) {
-                    continue;
-                }
-
-                $active   = $this->findActiveSubscription($filter);
-                $expected = $acceptedRecords[$filter] ?? null;
-
-                if ($active === null || $expected === null || !$active->matchesRequest($expected)) {
-                    $acceptedFlags[$filter] = null;
-                }
             }
 
             $this->applySubscribeAcknowledgement($removed, $acceptedFlags);

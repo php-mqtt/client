@@ -229,4 +229,11 @@ interface Repository
      * Returns the number of active subscriptions.
      */
     public function countSubscriptions(): int;
+
+    /**
+     * Returns the sequence of the pending SUBSCRIBE request that established the active
+     * subscription for the exact topic filter, or null when it was not established from
+     * a pending request (or no active subscription exists).
+     */
+    public function getSubscriptionSourceSequence(string $topicFilter): ?int;
 }

@@ -50,6 +50,9 @@ class MemoryRepository implements Repository
     /** @var array<string, int> */
     private array $subscriptionSequences = [];
 
+    /** @var array<string, int> Sequence of the pending SUBSCRIBE request that established the active record. */
+    private array $subscriptionSourceSequences = [];
+
     /**
      * {@inheritDoc}
      */
@@ -116,13 +119,14 @@ class MemoryRepository implements Repository
      */
     public function reset(): void
     {
-        $this->metadata              = null;
-        $this->packetIdCursor        = 0;
-        $this->nextSequence          = 0;
-        $this->pendingOutgoing       = [];
-        $this->pendingIncoming       = [];
-        $this->subscriptions         = [];
-        $this->subscriptionSequences = [];
+        $this->metadata                    = null;
+        $this->packetIdCursor              = 0;
+        $this->nextSequence                = 0;
+        $this->pendingOutgoing             = [];
+        $this->pendingIncoming             = [];
+        $this->subscriptions               = [];
+        $this->subscriptionSequences       = [];
+        $this->subscriptionSourceSequences = [];
     }
 
     /**
@@ -135,16 +139,21 @@ class MemoryRepository implements Repository
         $this->packetIdCursor  = 0;
 
         if (!$keepSubscriptions) {
-            $this->subscriptions         = [];
-            $this->subscriptionSequences = [];
-            $this->nextSequence          = 0;
+            $this->subscriptions               = [];
+            $this->subscriptionSequences       = [];
+            $this->subscriptionSourceSequences = [];
+            $this->nextSequence                = 0;
 
             return;
         }
 
         foreach ($removeTopicFilters as $topicFilter) {
-            unset($this->subscriptions[$topicFilter], $this->subscriptionSequences[$topicFilter]);
+            unset($this->subscriptions[$topicFilter], $this->subscriptionSequences[$topicFilter], $this->subscriptionSourceSequences[$topicFilter]);
         }
+
+        // Pending outgoing requests were discarded, so retained active subscriptions have no
+        // in-flight origin any more; future subscribe requests must be able to update them.
+        $this->subscriptionSourceSequences = [];
 
         $sequence = 0;
 
@@ -377,15 +386,17 @@ class MemoryRepository implements Repository
         unset($this->pendingOutgoing[$messageId]);
 
         foreach ($acceptedSubscriptions as $subscription) {
-            $existingSequence = $this->subscriptionSequences[$subscription->topicFilter] ?? null;
+            $filter = $subscription->topicFilter;
+            $source = $this->subscriptionSourceSequences[$filter] ?? 0;
 
-            // A newer SUBACK already established a newer active record for this filter;
-            // a late acknowledgement for an older request must not overwrite it.
-            if ($existingSequence !== null && $existingSequence > $record->sequence) {
+            // Compare request sequences (not active ordering sequences). A late SUBACK for
+            // an older request must not overwrite a record established by a newer request.
+            if ($source > $record->sequence) {
                 continue;
             }
 
             $this->upsertSubscription($subscription);
+            $this->subscriptionSourceSequences[$filter] = $record->sequence;
         }
 
         return $record;
@@ -486,7 +497,11 @@ class MemoryRepository implements Repository
      */
     public function upsertSubscription(SubscriptionRecord $subscription): void
     {
-        unset($this->subscriptions[$subscription->topicFilter], $this->subscriptionSequences[$subscription->topicFilter]);
+        unset(
+            $this->subscriptions[$subscription->topicFilter],
+            $this->subscriptionSequences[$subscription->topicFilter],
+            $this->subscriptionSourceSequences[$subscription->topicFilter]
+        );
 
         $this->subscriptions[$subscription->topicFilter]         = $subscription;
         $this->subscriptionSequences[$subscription->topicFilter] = ++$this->nextSequence;
@@ -501,9 +516,17 @@ class MemoryRepository implements Repository
             return false;
         }
 
-        unset($this->subscriptions[$topicFilter], $this->subscriptionSequences[$topicFilter]);
+        unset($this->subscriptions[$topicFilter], $this->subscriptionSequences[$topicFilter], $this->subscriptionSourceSequences[$topicFilter]);
 
         return true;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getSubscriptionSourceSequence(string $topicFilter): ?int
+    {
+        return $this->subscriptionSourceSequences[$topicFilter] ?? null;
     }
 
     /**

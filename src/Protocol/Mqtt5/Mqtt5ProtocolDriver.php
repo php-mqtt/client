@@ -1657,11 +1657,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             foreach ($pending->topicFilters as $topicFilter) {
-                $replacedDurably = isset($latestSubscribeSequences[$topicFilter])
+                $activeSourceSequence = $repository->getSubscriptionSourceSequence($topicFilter);
+                $replacedDurably      = isset($latestSubscribeSequences[$topicFilter])
                     && $latestSubscribeSequences[$topicFilter] > $pending->sequence;
-                $replacedRuntime = isset($this->pendingUnsubscribes[$pending->messageId]['replaced'][$topicFilter]);
+                $replacedByActive     = $activeSourceSequence !== null && $activeSourceSequence > $pending->sequence;
+                $replacedRuntime      = isset($this->pendingUnsubscribes[$pending->messageId]['replaced'][$topicFilter]);
 
-                if (!$replacedDurably && !$replacedRuntime) {
+                if (!$replacedDurably && !$replacedByActive && !$replacedRuntime) {
                     $pendingUnsubscribeFilters[$topicFilter] = true;
                 }
             }
@@ -2258,7 +2260,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     {
         $packetId = $pending->messageId;
 
-        if ($session->isPublishInFlight($packetId)) {
+        if ($session->isPublishInFlight($packetId) || $session->isPubRelInFlight($packetId)) {
             return;
         }
 
@@ -2276,7 +2278,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         if ($isPubRel) {
             $encoded = $this->encodeOutboundPacket($session, new PubRelPacket($packetId));
 
-            $session->markPublishInFlight($packetId);
+            $session->markPubRelInFlight($packetId);
             $repository->recordOutgoingTransmission($packetId, $now);
             $runtime->writeToSocket($encoded);
             unset($this->expiringPublishIds[$packetId]);
@@ -2468,13 +2470,13 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 continue;
             }
 
-            if ($session->isPublishInFlight($packetId)) {
+            if ($session->isPublishInFlight($packetId) || $session->isPubRelInFlight($packetId)) {
                 $this->pendingPublishQueue->dequeue();
 
                 continue;
             }
 
-            if (!$this->hasPublishCredit($session)) {
+            if (!$pending->isAwaitingPubComp() && !$this->hasPublishCredit($session)) {
                 break;
             }
 
@@ -2484,7 +2486,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             if ($pending->isAwaitingPubComp()) {
                 $encoded = $this->encodeOutboundPacket($session, new PubRelPacket($packetId));
 
-                $session->markPublishInFlight($packetId);
+                $session->markPubRelInFlight($packetId);
                 $repository->recordOutgoingTransmission($packetId, $now);
 
                 if (!$this->writeFlushedPacket($runtime, $encoded, $allowReconnect)) {
@@ -3148,6 +3150,34 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     }
 
     /**
+     * Determines whether a newer pending SUBSCRIBE supersedes a pending UNSUBSCRIBE for the filter.
+     */
+    private function hasNewerPendingSubscribeForFilter(
+        Repository $repository,
+        string $topicFilter,
+        int $unsubscribeSequence,
+        ?int $excludeMessageId = null,
+    ): bool
+    {
+        foreach ($repository->getPendingOutgoingMessages() as $pending) {
+            if (!$pending instanceof PendingSubscribe
+                || $pending->messageId === $excludeMessageId
+                || $pending->sequence <= $unsubscribeSequence
+            ) {
+                continue;
+            }
+
+            foreach ($pending->subscriptions as $subscription) {
+                if ($subscription->topicFilter === $topicFilter) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Handles an incoming UNSUBACK for a pending UNSUBSCRIBE request.
      *
      * @throws ProtocolViolationException
@@ -3170,17 +3200,26 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             ));
         }
 
-        $repository    = $this->getRepository();
-        $filterResults = [];
-        $reasonCodes   = [];
-        $keepFilters   = [];
+        $repository      = $this->getRepository();
+        $filterResults   = [];
+        $reasonCodes     = [];
+        $keepFilters     = [];
+        $pendingRecord   = $repository->getPendingOutgoing($packet->packetId);
+        $pendingSequence = $pendingRecord?->sequence;
 
         foreach ($filters as $index => $topicFilter) {
             $reasonCode          = $packet->reasonCodes[$index];
             $reasonCodes[$index] = $reasonCode;
             $filterResults[]     = new TopicFilterResult($topicFilter, $reasonCode);
 
-            if ($reasonCode->isError() || isset($pending['replaced'][$topicFilter])) {
+            $replacedDurably = false;
+            if ($pendingSequence !== null) {
+                $activeSourceSequence = $repository->getSubscriptionSourceSequence($topicFilter);
+                $replacedDurably      = ($activeSourceSequence !== null && $activeSourceSequence > $pendingSequence)
+                    || $this->hasNewerPendingSubscribeForFilter($repository, $topicFilter, $pendingSequence, $packet->packetId);
+            }
+
+            if ($reasonCode->isError() || isset($pending['replaced'][$topicFilter]) || $replacedDurably) {
                 $keepFilters[] = $topicFilter;
             }
         }

@@ -542,5 +542,19 @@ abstract class RepositoryContractTestCase extends TestCase
         $raceSubscriptions = $race->getSubscriptions();
         $this->assertCount(1, $raceSubscriptions);
         $this->assertSame(2, $raceSubscriptions[0]->qualityOfService);
+        $this->assertSame($newer->sequence, $race->getSubscriptionSourceSequence('race/#'));
+
+        // Requests completed in their original order must still update the active subscription.
+        $inOrder = $this->createRepository();
+        $inOrder->initializeSession($descriptor);
+        $first  = $inOrder->createPendingSubscribe([new SubscriptionRecord('race/#', 1)]);
+        $second = $inOrder->createPendingSubscribe([new SubscriptionRecord('race/#', 2)]);
+        $inOrder->completeSubscribe($first->messageId, [new SubscriptionRecord('race/#', 1)]);
+        $inOrder->completeSubscribe($second->messageId, [new SubscriptionRecord('race/#', 2)]);
+
+        $orderedSubscriptions = $inOrder->getSubscriptions();
+        $this->assertCount(1, $orderedSubscriptions);
+        $this->assertSame(2, $orderedSubscriptions[0]->qualityOfService);
+        $this->assertSame($second->sequence, $inOrder->getSubscriptionSourceSequence('race/#'));
     }
 }

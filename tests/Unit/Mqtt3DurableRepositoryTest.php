@@ -295,6 +295,46 @@ class Mqtt3DurableRepositoryTest extends TestCase
         $this->assertSame([['new', 'value']], $delivered);
     }
 
+    public function testLateOlderIdenticalSubscribeAckAfterUnsubscribeKeepsNewestCallback(): void
+    {
+        $repository = new MemoryRepository();
+        $repository->upsertSubscription(new SubscriptionRecord('events/#', 1));
+
+        $transport = new FakeTransport();
+        $this->prepareConnack($transport, $this->connack311(false));
+
+        $client = $this->createClient($repository, $transport, new FakeClock(1000.0));
+        $client->connect();
+
+        $delivered = [];
+        $oldCb     = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = ['old', $message];
+        };
+        $newCb     = static function (string $topic, string $message) use (&$delivered): void {
+            $delivered[] = ['new', $message];
+        };
+
+        $client->subscribe('events/#', $oldCb, 1);
+        $client->unsubscribe('events/#');
+        $client->subscribe('events/#', $newCb, 1);
+
+        $pending = array_values(array_filter(
+            $repository->getPendingOutgoingMessages(),
+            static fn ($record): bool => $record instanceof \PhpMqtt\Client\Persistence\PendingSubscribe
+        ));
+        $this->assertCount(2, $pending);
+
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($pending[1]->messageId)
+            ->setAcknowledgedQualityOfServices([1]));
+        $client->receive((new Message(MessageType::SUBSCRIBE_ACKNOWLEDGEMENT))
+            ->setMessageId($pending[0]->messageId)
+            ->setAcknowledgedQualityOfServices([1]));
+
+        $client->receive((new Message(MessageType::PUBLISH, 0))->setTopic('events/a')->setContent('value'));
+        $this->assertSame([['new', 'value']], $delivered);
+    }
+
     public function testSessionPresentZeroClearsPendingIncomingReplaysOutgoingAndResubscribes(): void
     {
         $repository = new MemoryRepository();

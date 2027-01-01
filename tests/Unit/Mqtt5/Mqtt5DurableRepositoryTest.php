@@ -520,10 +520,11 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $this->assertSame(1, $repository->countPendingOutgoing());
     }
 
-    public function testAbruptProcessRestartAfterExpiryDiscardsStateAndForcesCleanStart(): void
+    public function testAbruptProcessRestartDoesNotForceCleanStartBeforeRecordedDisconnectExpiry(): void
     {
         $peer                 = new ScriptedPeer();
         $peer->autoAckPublish = false;
+        $peer->connackSessionPresent = false;
         $clock                = new FakeClock(1_700_000_000.0);
         $repository           = new MemoryRepository();
 
@@ -533,16 +534,19 @@ class Mqtt5DurableRepositoryTest extends TestCase
 
         $this->assertSame(1, $repository->countPendingOutgoing());
 
-        // Simulate a crash without disconnect: a fresh client sees the last known connection
-        // time plus the negotiated interval and treats the local session as expired.
-        $clock->advance(61.0);
+        // Simulate a crash without disconnect. The crash time is unknown; the CONNACK time
+        // must not start the session-expiry interval. The broker remains authoritative:
+        // with Session Present=1 the existing session and pending publish are resumed.
+        $clock->advance(120.0);
+        $peer->connackSessionPresent = true;
+
         $client2 = $this->createClient($peer, $repository, $clock);
         $client2->connect($this->settings());
 
         $connects = $peer->receivedPacketsOfType(Mqtt5Wire::CONNECT);
         $this->assertCount(2, $connects);
-        $this->assertTrue($connects[1]->decoded['cleanStart']);
-        $this->assertSame(0, $repository->countPendingOutgoing());
+        $this->assertFalse($connects[1]->decoded['cleanStart']);
+        $this->assertSame(1, $repository->countPendingOutgoing());
     }
 
     public function testReplaySendsAllPubRelPendingRecordsBeforeSequenceOrderedRecordsAtReceiveMaximumOne(): void
@@ -556,6 +560,7 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $time     = new \DateTimeImmutable('@1700000000');
         $publish1 = $repository->createPendingPublish('events/q2a', 'one', QualityOfService::EXACTLY_ONCE, false);
         $publish2 = $repository->createPendingPublish('events/q2b', 'two', QualityOfService::EXACTLY_ONCE, false);
+        $queued   = $repository->createPendingPublish('events/q1', 'three', QualityOfService::AT_LEAST_ONCE, false);
 
         foreach ([$publish1, $publish2] as $publish) {
             $repository->recordOutgoingTransmission($publish->messageId, $time);
@@ -567,7 +572,7 @@ class Mqtt5DurableRepositoryTest extends TestCase
         $client->connect($this->settings());
 
         $this->assertSame(
-            [Mqtt5Wire::CONNECT, Mqtt5Wire::PUBREL, Mqtt5Wire::PUBREL, Mqtt5Wire::SUBSCRIBE],
+            [Mqtt5Wire::CONNECT, Mqtt5Wire::PUBREL, Mqtt5Wire::PUBREL, Mqtt5Wire::SUBSCRIBE, Mqtt5Wire::PUBLISH],
             $peer->receivedTypes()
         );
 
@@ -575,7 +580,10 @@ class Mqtt5DurableRepositoryTest extends TestCase
             static fn ($packet): int => $packet->decoded['packetId'],
             $peer->receivedPacketsOfType(Mqtt5Wire::PUBREL)
         );
-        $this->assertSame([$publish1->messageId, $publish2->messageId], $pubRelIds);
+        $this->assertSame([$publish1->messageId, $publish2->messageId], $pubRelIds)
+        ;
+        $publishes = $peer->receivedPacketsOfType(Mqtt5Wire::PUBLISH);
+        $this->assertSame($queued->messageId, $publishes[0]->decoded['packetId']);
     }
 
     public function testFreshRestartDuringSessionLossKeepsSubscriptionReplacedByNewerPendingSubscribe(): void
@@ -599,5 +607,24 @@ class Mqtt5DurableRepositoryTest extends TestCase
         ));
         $this->assertCount(1, $pending);
         $this->assertSame('events/#', $pending[0]->subscriptions[0]->topicFilter);
+
+        // Also cover a newer subscription that was already acknowledged before the restart.
+        $repository2 = new MemoryRepository();
+        $repository2->upsertSubscription(new SubscriptionRecord('events/#', 1));
+        $repository2->createPendingUnsubscribe(['events/#']);
+        $newerSubscribe = $repository2->createPendingSubscribe([new SubscriptionRecord('events/#', 1)]);
+        $repository2->completeSubscribe($newerSubscribe->messageId, [new SubscriptionRecord('events/#', 1)]);
+
+        $client2 = $this->createClient($peer, $repository2);
+        $peer->clearReceivedPackets();
+        $client2->connect($this->settings());
+
+        $this->assertSame(1, $repository2->countSubscriptions());
+        $pending2 = array_values(array_filter(
+            $repository2->getPendingOutgoingMessages(),
+            static fn ($record): bool => $record instanceof PendingSubscribe
+        ));
+        $this->assertCount(1, $pending2);
+        $this->assertSame('events/#', $pending2[0]->subscriptions[0]->topicFilter);
     }
 }

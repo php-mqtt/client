@@ -242,23 +242,6 @@ class Mqtt5Client implements MqttClient
 
         $metadata = $this->repository->initializeSession($descriptor);
 
-        // A live connection persists no deadline. When a fresh process starts after an abrupt
-        // exit, no disconnect handler ran, so approximate the end of the previous connection
-        // with its last known connected time plus the negotiated interval. Same-process
-        // disconnects persist the exact deadline through the runtime closed-connection handler.
-        if ($metadata->sessionExpiresAt === null
-            && ($metadata->sessionExpiryInterval ?? 0) > 0
-            && $metadata->lastConnectedAt !== null
-        ) {
-            $metadata = $metadata->withSessionExpiry(
-                $metadata->sessionExpiryInterval,
-                UtcTime::fromDateTimeImmutable($metadata->lastConnectedAt)
-                    ->plusSeconds($metadata->sessionExpiryInterval)
-                    ->toDateTimeImmutable()
-            );
-            $this->repository->saveSessionMetadata($metadata);
-        }
-
         // Local session expiry reconciliation: an expired or ended (interval 0) session discards
         // wire state while keeping local desired subscriptions, and forces a clean start.
         $now          = UtcTime::now($runtime->getClock());
