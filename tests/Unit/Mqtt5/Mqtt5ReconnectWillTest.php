@@ -6,7 +6,6 @@ namespace Tests\Unit\Mqtt5;
 
 use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\ConnectionSettings;
-use PhpMqtt\Client\MessageContext;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
 use PhpMqtt\Client\ReasonCode;
@@ -296,10 +295,7 @@ class Mqtt5ReconnectWillTest extends TestCase
         $client->registerMessageReceivedEventHandler(static function (
             Mqtt5Client $mqtt,
             string $topic,
-            string $message,
-            int $qualityOfService,
-            bool $retained,
-            MessageContext $context
+            string $message
         ) use (&$deliveries): void {
             $deliveries[] = [$topic, $message];
         });

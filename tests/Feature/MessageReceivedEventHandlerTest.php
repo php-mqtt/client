@@ -8,6 +8,7 @@ namespace Tests\Feature;
 
 use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
+use Tests\Fakes\HandlerException;
 use Tests\TestCase;
 
 /**
@@ -140,7 +141,7 @@ class MessageReceivedEventHandlerTest extends TestCase
 
         $handlerCallCount = 0;
         $handler1 = function () {
-            throw new \Exception('Something went wrong!');
+            throw new HandlerException('Something went wrong!');
         };
         $handler2 = function (Mqtt3Client $client) use (&$handlerCallCount) {
             $handlerCallCount++;

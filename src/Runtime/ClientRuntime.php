@@ -14,8 +14,6 @@ use PhpMqtt\Client\Contracts\Transport;
 use PhpMqtt\Client\Exceptions\ClientNotConnectedToBrokerException;
 use PhpMqtt\Client\Exceptions\ConnectingToBrokerFailedException;
 use PhpMqtt\Client\Exceptions\DataTransferException;
-use PhpMqtt\Client\MessageContext;
-use PhpMqtt\Client\ServerDisconnect;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -33,18 +31,13 @@ class ClientRuntime
 {
     public const SOCKET_READ_BUFFER_SIZE = 8192;
 
-    private ?ConnectionSettings $settings     = null;
-    private ?MqttClient $client               = null;
-    private string $buffer                    = '';
-    private int $bufferOffset                 = 0;
-    private bool $connected                   = false;
-    private bool $interrupted                 = false;
-    private int $bytesReceived                = 0;
-    private int $bytesSent                    = 0;
-    private ?float $lastPingAt                = null;
-    private ?float $pingResponseExpectedUntil = null;
-    private ?int $connectionKeepAliveInterval = null;
-    private int $connectionGeneration         = 0;
+    private ?ConnectionSettings $settings = null;
+    private ?MqttClient $client           = null;
+    private bool $connected               = false;
+    private bool $interrupted             = false;
+    private int $bytesReceived            = 0;
+    private int $bytesSent                = 0;
+    private int $connectionGeneration     = 0;
 
     /** @var \Closure(): void|null */
     private ?\Closure $connectionClosedHandler = null;
@@ -52,21 +45,9 @@ class ClientRuntime
     /** @var \Closure(bool): void|null */
     private ?\Closure $reconnectHandler = null;
 
-    /** @var \SplObjectStorage<object, null> */
-    private \SplObjectStorage $loopEventHandlers;
-
-    /** @var \SplObjectStorage<object, null> */
-    private \SplObjectStorage $publishEventHandlers;
-
-    /** @var \SplObjectStorage<object, null> */
-    private \SplObjectStorage $messageReceivedEventHandlers;
-
-    /** @var \SplObjectStorage<object, null> */
-    private \SplObjectStorage $connectedEventHandlers;
-
-    /** @var \SplObjectStorage<object, null> */
-    private \SplObjectStorage $serverDisconnectEventHandlers;
-
+    private EventHookRegistry $hooks;
+    private PingTimer $pingTimer;
+    private ReceiveBuffer $receiveBuffer;
     private SubscriptionRegistry $subscriptionRegistry;
 
     /**
@@ -78,12 +59,10 @@ class ClientRuntime
         private LoggerInterface $logger,
     )
     {
-        $this->loopEventHandlers             = new \SplObjectStorage();
-        $this->publishEventHandlers          = new \SplObjectStorage();
-        $this->messageReceivedEventHandlers  = new \SplObjectStorage();
-        $this->connectedEventHandlers        = new \SplObjectStorage();
-        $this->serverDisconnectEventHandlers = new \SplObjectStorage();
-        $this->subscriptionRegistry          = new SubscriptionRegistry();
+        $this->hooks                = new EventHookRegistry($this->logger);
+        $this->pingTimer            = new PingTimer($this->clock);
+        $this->receiveBuffer        = new ReceiveBuffer();
+        $this->subscriptionRegistry = new SubscriptionRegistry();
     }
 
     /**
@@ -111,6 +90,30 @@ class ClientRuntime
     }
 
     /**
+     * Returns the registry holding all client lifecycle event handlers.
+     */
+    public function getHooks(): EventHookRegistry
+    {
+        return $this->hooks;
+    }
+
+    /**
+     * Returns the keep-alive ping timer of the runtime.
+     */
+    public function getPingTimer(): PingTimer
+    {
+        return $this->pingTimer;
+    }
+
+    /**
+     * Returns the receive buffer of the runtime.
+     */
+    public function getReceiveBuffer(): ReceiveBuffer
+    {
+        return $this->receiveBuffer;
+    }
+
+    /**
      * Sets the client instance used for hook invocation.
      */
     public function setClient(MqttClient $client): void
@@ -132,6 +135,8 @@ class ClientRuntime
     public function setSettings(ConnectionSettings $settings): void
     {
         $this->settings = $settings;
+
+        $this->pingTimer->setSettings($settings);
     }
 
     /**
@@ -163,38 +168,9 @@ class ClientRuntime
      */
     public function openTransport(): void
     {
-        $this->connected                   = false;
-        $this->connectionKeepAliveInterval = null;
-        $this->lastPingAt                  = null;
-        $this->pingResponseExpectedUntil   = null;
+        $this->connected = false;
+        $this->pingTimer->reset();
         $this->transport->connect($this->getSettings());
-    }
-
-    /**
-     * Sets the keep alive interval negotiated for the current connection, without
-     * modifying the immutable connection settings.
-     */
-    public function setConnectionKeepAliveInterval(?int $keepAliveInterval): void
-    {
-        $this->connectionKeepAliveInterval = $keepAliveInterval;
-    }
-
-    /**
-     * Returns the keep alive interval negotiated for the current connection, if any.
-     */
-    public function getConnectionKeepAliveInterval(): ?int
-    {
-        return $this->connectionKeepAliveInterval;
-    }
-
-    /**
-     * Returns the keep alive interval effectively used for the current connection.
-     *
-     * A value negotiated by the broker takes precedence over the configured value.
-     */
-    public function getEffectiveKeepAliveInterval(): int
-    {
-        return $this->connectionKeepAliveInterval ?? $this->getSettings()->getKeepAliveInterval();
     }
 
     /**
@@ -205,10 +181,8 @@ class ClientRuntime
         $wasConnected = $this->connected;
 
         $this->transport->close();
-        $this->connected                   = false;
-        $this->connectionKeepAliveInterval = null;
-        $this->lastPingAt                  = null;
-        $this->pingResponseExpectedUntil   = null;
+        $this->connected = false;
+        $this->pingTimer->reset();
 
         if ($wasConnected) {
             $this->notifyConnectionClosed();
@@ -227,10 +201,8 @@ class ClientRuntime
         $wasConnected = $this->connected;
 
         $this->transport->shutdownWrite();
-        $this->connected                   = false;
-        $this->connectionKeepAliveInterval = null;
-        $this->lastPingAt                  = null;
-        $this->pingResponseExpectedUntil   = null;
+        $this->connected = false;
+        $this->pingTimer->reset();
 
         if ($wasConnected) {
             $this->notifyConnectionClosed();
@@ -262,8 +234,8 @@ class ClientRuntime
      */
     public function markConnected(): void
     {
-        $this->pingResponseExpectedUntil = null;
-        $this->connected                 = true;
+        $this->pingTimer->clearPingResponseExpectation();
+        $this->connected = true;
     }
 
     /**
@@ -328,79 +300,6 @@ class ClientRuntime
     }
 
     /**
-     * Appends data to the receive buffer.
-     */
-    public function appendToBuffer(string $data): void
-    {
-        if ($this->bufferOffset > 0) {
-            $this->buffer       = substr($this->buffer, $this->bufferOffset);
-            $this->bufferOffset = 0;
-        }
-
-        $this->buffer .= $data;
-    }
-
-    /**
-     * Returns the unread portion of the receive buffer.
-     */
-    public function getBuffer(): string
-    {
-        return $this->bufferOffset === 0 ? $this->buffer : substr($this->buffer, $this->bufferOffset);
-    }
-
-    /**
-     * Returns the full underlying receive buffer, including already consumed bytes.
-     */
-    public function getRawBuffer(): string
-    {
-        return $this->buffer;
-    }
-
-    /**
-     * Returns the number of consumed bytes at the beginning of the underlying receive buffer.
-     */
-    public function getBufferOffset(): int
-    {
-        return $this->bufferOffset;
-    }
-
-    /**
-     * Replaces the receive buffer contents.
-     */
-    public function setBuffer(string $buffer): void
-    {
-        $this->buffer       = $buffer;
-        $this->bufferOffset = 0;
-    }
-
-    /**
-     * Removes the given number of bytes from the beginning of the receive buffer.
-     */
-    public function consumeBuffer(int $length): void
-    {
-        if ($length < 0) {
-            throw new \InvalidArgumentException(sprintf('The number of bytes to consume must not be negative, got %d.', $length));
-        }
-
-        if ($length >= $this->bufferLength()) {
-            $this->buffer       = '';
-            $this->bufferOffset = 0;
-
-            return;
-        }
-
-        $this->bufferOffset += $length;
-    }
-
-    /**
-     * Returns the number of bytes currently held in the receive buffer.
-     */
-    public function bufferLength(): int
-    {
-        return strlen($this->buffer) - $this->bufferOffset;
-    }
-
-    /**
      * Returns the current wall-clock time in seconds with microseconds.
      */
     public function now(): float
@@ -449,61 +348,13 @@ class ClientRuntime
     }
 
     /**
-     * Returns the next time the broker expects to be pinged.
-     */
-    public function nextPingAt(): float
-    {
-        $keepAliveInterval = $this->getEffectiveKeepAliveInterval();
-
-        if ($keepAliveInterval <= 0) {
-            return INF;
-        }
-
-        return ($this->lastPingAt ?? 0.0) + $keepAliveInterval;
-    }
-
-    /**
-     * Returns whether it is time to send a keep-alive ping.
-     */
-    public function shouldSendPing(): bool
-    {
-        $keepAliveInterval = $this->getEffectiveKeepAliveInterval();
-
-        if ($keepAliveInterval <= 0) {
-            return false;
-        }
-
-        return $this->nextPingAt() <= $this->clock->now();
-    }
-
-    /**
-     * Marks the start of the window in which a ping response is expected.
-     */
-    public function expectPingResponse(): void
-    {
-        $keepAliveInterval = $this->getEffectiveKeepAliveInterval();
-
-        $this->pingResponseExpectedUntil = $keepAliveInterval > 0
-            ? $this->clock->now() + $keepAliveInterval
-            : null;
-    }
-
-    /**
-     * Clears the pending ping response expectation.
-     */
-    public function clearPingResponseExpectation(): void
-    {
-        $this->pingResponseExpectedUntil = null;
-    }
-
-    /**
      * Handles a ping timeout by closing the transport and trying to reconnect if configured to do so.
      *
      * @throws DataTransferException
      */
     public function handlePingTimeout(): void
     {
-        if ($this->pingResponseExpectedUntil === null || $this->clock->now() < $this->pingResponseExpectedUntil) {
+        if (!$this->pingTimer->isPingResponseOverdue()) {
             return;
         }
 
@@ -512,9 +363,6 @@ class ClientRuntime
         );
 
         $this->closeTransport();
-
-        $this->lastPingAt                = null;
-        $this->pingResponseExpectedUntil = null;
 
         if (!$this->getSettings()->shouldReconnectAutomatically()) {
             throw new DataTransferException(
@@ -560,7 +408,7 @@ class ClientRuntime
 
         // After writing successfully to the socket, the broker should have received a new message from us.
         // Because we only need to send a ping if no other messages are delivered, we can safely reset the ping timer.
-        $this->lastPingAt = $this->clock->now();
+        $this->pingTimer->markPingSent();
     }
 
     /**
@@ -723,208 +571,6 @@ class ClientRuntime
                 if ($delayBetweenReconnectAttempts > 0) {
                     $this->clock->sleepMicroseconds($delayBetweenReconnectAttempts * 1000);
                 }
-            }
-        }
-    }
-
-    /**
-     * Registers a loop event handler which is called each iteration of the loop.
-     */
-    public function registerLoopEventHandler(\Closure $callback): void
-    {
-        $this->loopEventHandlers->offsetSet($callback);
-    }
-
-    /**
-     * Unregisters a loop event handler.
-     */
-    public function unregisterLoopEventHandler(?\Closure $callback = null): void
-    {
-        if ($callback === null) {
-            $this->loopEventHandlers->removeAll($this->loopEventHandlers);
-        } else {
-            $this->loopEventHandlers->offsetUnset($callback);
-        }
-    }
-
-    /**
-     * Runs all registered loop event handlers with the given parameters.
-     * Each event handler is executed in a try-catch block to avoid spilling exceptions.
-     */
-    public function runLoopEventHandlers(MqttClient $client, float $elapsedTime): void
-    {
-        foreach ($this->loopEventHandlers as $handler) {
-            try {
-                call_user_func($handler, $client, $elapsedTime);
-            } catch (\Throwable $e) {
-                $this->logger->error(message: 'Loop hook callback threw exception.', context: ['exception' => $e]);
-            }
-        }
-    }
-
-    /**
-     * Registers a publish event handler which is called when a message is published.
-     */
-    public function registerPublishEventHandler(\Closure $callback): void
-    {
-        $this->publishEventHandlers->offsetSet($callback);
-    }
-
-    /**
-     * Unregisters a publish event handler.
-     */
-    public function unregisterPublishEventHandler(?\Closure $callback = null): void
-    {
-        if ($callback === null) {
-            $this->publishEventHandlers->removeAll($this->publishEventHandlers);
-        } else {
-            $this->publishEventHandlers->offsetUnset($callback);
-        }
-    }
-
-    /**
-     * Runs all the registered publish event handlers with the given parameters.
-     * Each event handler is executed in a try-catch block to avoid spilling exceptions.
-     */
-    public function runPublishEventHandlers(
-        MqttClient $client,
-        string $topic,
-        string $message,
-        ?int $messageId,
-        int $qualityOfService,
-        bool $retain,
-    ): void
-    {
-        foreach ($this->publishEventHandlers as $handler) {
-            try {
-                call_user_func($handler, $client, $topic, $message, $messageId, $qualityOfService, $retain);
-            } catch (\Throwable $e) {
-                $this->logger->error(message: 'Publish hook callback threw exception for published message on topic [{topic}].', context: [
-                    'topic' => $topic,
-                    'exception' => $e,
-                ]);
-            }
-        }
-    }
-
-    /**
-     * Registers an event handler which is called when a message is received from the broker.
-     */
-    public function registerMessageReceivedEventHandler(\Closure $callback): void
-    {
-        $this->messageReceivedEventHandlers->offsetSet($callback);
-    }
-
-    /**
-     * Unregisters a message received event handler.
-     */
-    public function unregisterMessageReceivedEventHandler(?\Closure $callback = null): void
-    {
-        if ($callback === null) {
-            $this->messageReceivedEventHandlers->removeAll($this->messageReceivedEventHandlers);
-        } else {
-            $this->messageReceivedEventHandlers->offsetUnset($callback);
-        }
-    }
-
-    /**
-     * Runs all the registered message received event handlers with the given parameters.
-     * Each event handler is executed in a try-catch block to avoid spilling exceptions.
-     *
-     * MQTT 5 clients may pass an optional {@see \PhpMqtt\Client\MessageContext} as sixth
-     * argument. Existing handlers declaring five parameters keep working unchanged.
-     */
-    public function runMessageReceivedEventHandlers(
-        MqttClient $client,
-        string $topic,
-        string $message,
-        int $qualityOfService,
-        bool $retained,
-        ?MessageContext $context = null,
-    ): void
-    {
-        foreach ($this->messageReceivedEventHandlers as $handler) {
-            try {
-                if ($context !== null) {
-                    call_user_func($handler, $client, $topic, $message, $qualityOfService, $retained, $context);
-                } else {
-                    call_user_func($handler, $client, $topic, $message, $qualityOfService, $retained);
-                }
-            } catch (\Throwable $e) {
-                $this->logger->error(message: 'Received message hook callback threw exception for received message on topic [{topic}].', context: [
-                    'topic' => $topic,
-                    'exception' => $e,
-                ]);
-            }
-        }
-    }
-
-    /**
-     * Registers an event handler which is called when the client established a connection to the broker.
-     */
-    public function registerConnectedEventHandler(\Closure $callback): void
-    {
-        $this->connectedEventHandlers->offsetSet($callback);
-    }
-
-    /**
-     * Unregisters a connected event handler.
-     */
-    public function unregisterConnectedEventHandler(?\Closure $callback = null): void
-    {
-        if ($callback === null) {
-            $this->connectedEventHandlers->removeAll($this->connectedEventHandlers);
-        } else {
-            $this->connectedEventHandlers->offsetUnset($callback);
-        }
-    }
-
-    /**
-     * Runs all registered connected event handlers.
-     * Each event handler is executed in a try-catch block to avoid spilling exceptions.
-     */
-    public function runConnectedEventHandlers(MqttClient $client, bool $isAutoReconnect): void
-    {
-        foreach ($this->connectedEventHandlers as $handler) {
-            try {
-                call_user_func($handler, $client, $isAutoReconnect);
-            } catch (\Throwable $e) {
-                $this->logger->error(message: 'Connected hook callback threw exception.', context: ['exception' => $e]);
-            }
-        }
-    }
-
-    /**
-     * Registers an event handler which is called when the broker sends a DISCONNECT packet.
-     */
-    public function registerServerDisconnectEventHandler(\Closure $callback): void
-    {
-        $this->serverDisconnectEventHandlers->offsetSet($callback);
-    }
-
-    /**
-     * Unregisters a server disconnect event handler.
-     */
-    public function unregisterServerDisconnectEventHandler(?\Closure $callback = null): void
-    {
-        if ($callback === null) {
-            $this->serverDisconnectEventHandlers->removeAll($this->serverDisconnectEventHandlers);
-        } else {
-            $this->serverDisconnectEventHandlers->offsetUnset($callback);
-        }
-    }
-
-    /**
-     * Runs all registered server disconnect event handlers.
-     * Each event handler is executed in a try-catch block to avoid spilling exceptions.
-     */
-    public function runServerDisconnectEventHandlers(MqttClient $client, ServerDisconnect $disconnect): void
-    {
-        foreach ($this->serverDisconnectEventHandlers as $handler) {
-            try {
-                call_user_func($handler, $client, $disconnect);
-            } catch (\Throwable $e) {
-                $this->logger->error(message: 'Server disconnect hook callback threw exception.', context: ['exception' => $e]);
             }
         }
     }

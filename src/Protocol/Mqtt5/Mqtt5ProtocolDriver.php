@@ -66,7 +66,7 @@ use PhpMqtt\Client\WillOptions;
  * @internal
  * @package PhpMqtt\Client\Protocol\Mqtt5
  */
-final class Mqtt5ProtocolDriver implements ProtocolDriver
+final class Mqtt5ProtocolDriver implements ProtocolDriver // NOSONAR - single stateful MQTT 5 engine; split tracked on project board.
 {
     private PacketCodec $codec;
 
@@ -335,7 +335,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
 
         $this->session = $session;
 
-        $runtime->setBuffer('');
+        $runtime->getReceiveBuffer()->replace('');
 
         try {
             $runtime->writeToSocket($this->codec->encode($connectPacket));
@@ -384,7 +384,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             );
         }
 
-        $runtime->setConnectionKeepAliveInterval($connectionInfo->serverKeepAlive);
+        $runtime->getPingTimer()->setConnectionKeepAliveInterval($connectionInfo->serverKeepAlive);
 
         if ($connectionInfo->serverReference !== null) {
             $runtime->getLogger()->warning(
@@ -603,7 +603,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         if (($client = $runtime->getClient()) !== null) {
-            $runtime->runPublishEventHandlers(
+            $runtime->getHooks()->runPublishEventHandlers(
                 client: $client,
                 topic: $topic,
                 message: $message,
@@ -1046,7 +1046,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     ): void
     {
         try {
-            $this->loopOnceInternal($session, $runtime, $loopStartedAt, $allowSleep, $sleepMicroseconds);
+            $this->loopOnceInternal($session, $runtime, $allowSleep, $sleepMicroseconds);
         } catch (ProtocolViolationException|InvalidMessageException $e) {
             // A protocol-violating or malformed broker packet makes the connection unusable.
             // Close it locally before reporting the violation so the client cannot continue
@@ -1069,7 +1069,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
     private function loopOnceInternal(
         Session $session,
         ClientRuntime $runtime,
-        float $loopStartedAt,
         bool $allowSleep = false,
         int $sleepMicroseconds = 100000,
     ): void
@@ -1080,7 +1079,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         while (true) {
             $chunk = $runtime->readFromSocketWithAutoReconnect(ClientRuntime::SOCKET_READ_BUFFER_SIZE, true);
 
-            if ($chunk === '' && $allowSleep && $sleepMicroseconds > 0 && $runtime->bufferLength() === 0) {
+            if ($chunk === '' && $allowSleep && $sleepMicroseconds > 0 && $runtime->getReceiveBuffer()->length() === 0) {
                 $ready = $runtime->waitForReadable($sleepMicroseconds);
                 if ($ready === null) {
                     $runtime->sleepMicroseconds($sleepMicroseconds);
@@ -1093,7 +1092,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 break;
             }
 
-            $runtime->appendToBuffer($chunk);
+            $runtime->getReceiveBuffer()->append($chunk);
 
             $this->assertBufferedInboundPacketSize($runtime, $maximumInboundPacketSize, $session);
 
@@ -1104,7 +1103,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
         }
 
-        if ($runtime->bufferLength() > 0) {
+        if ($runtime->getReceiveBuffer()->length() > 0) {
             $this->processBuffer($session, $runtime);
         }
 
@@ -1127,10 +1126,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             return;
         }
 
-        if ($runtime->shouldSendPing()) {
+        if ($runtime->getPingTimer()->shouldSendPing()) {
             $encoded = $this->encodeOutboundPacket($this->getSession($session), new PingReqPacket());
             $runtime->writeToSocketWithAutoReconnect($encoded);
-            $runtime->expectPingResponse();
+            $runtime->getPingTimer()->expectPingResponse();
         }
     }
 
@@ -1335,8 +1334,6 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                     reauthentication: false,
                     round: $handshake->getAuthPacketCount()
                 );
-
-                continue;
             }
         }
 
@@ -1381,16 +1378,16 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $requiredBytes = -1;
 
             $decoded = $this->codec->tryDecode(
-                $runtime->getRawBuffer(),
+                $runtime->getReceiveBuffer()->raw(),
                 $packet,
                 $requiredBytes,
-                $runtime->getBufferOffset()
+                $runtime->getReceiveBuffer()->offset()
             );
 
             $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumPacketSize);
 
             if ($decoded) {
-                $runtime->consumeBuffer($requiredBytes);
+                $runtime->getReceiveBuffer()->consume($requiredBytes);
 
                 /** @var Packet $packet */
                 return $packet;
@@ -1404,7 +1401,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             }
 
             $bytesToRead = $requiredBytes > 0
-                ? max(1, $requiredBytes - $runtime->bufferLength())
+                ? max(1, $requiredBytes - $runtime->getReceiveBuffer()->length())
                 : 1;
 
             $remainingConnectTimeout = $settings->getConnectTimeout() - ($runtime->now() - $startedAt);
@@ -1419,7 +1416,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
             $chunk = $runtime->readFromSocket(limit: $bytesToRead, withoutBlocking: false, timeout: $remainingConnectTimeout);
 
             if ($chunk !== '') {
-                $runtime->appendToBuffer($chunk);
+                $runtime->getReceiveBuffer()->append($chunk);
             }
         }
     }
@@ -1687,7 +1684,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $client = $runtime->getClient();
 
         if ($client !== null) {
-            $runtime->runServerDisconnectEventHandlers($client, $serverDisconnect);
+            $runtime->getHooks()->runServerDisconnectEventHandlers($client, $serverDisconnect);
         }
     }
 
@@ -2149,10 +2146,10 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         $requiredBytes = -1;
 
         $this->codec->tryDecode(
-            $runtime->getRawBuffer(),
+            $runtime->getReceiveBuffer()->raw(),
             $packet,
             $requiredBytes,
-            $runtime->getBufferOffset()
+            $runtime->getReceiveBuffer()->offset()
         );
 
         $this->assertInboundPacketSizeWithinLimit($requiredBytes, $maximumPacketSize, $session, $runtime);
@@ -3535,7 +3532,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 deliveredRetained: $message->retain
             );
 
-            $runtime->runMessageReceivedEventHandlers(
+            $runtime->getHooks()->runMessageReceivedEventHandlers(
                 client: $client,
                 topic: $message->topic,
                 message: $message->payload,
@@ -3620,8 +3617,8 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         while (true) {
             $packet        = null;
             $requiredBytes = -1;
-            $buffer        = $runtime->getRawBuffer();
-            $offset        = $runtime->getBufferOffset();
+            $buffer        = $runtime->getReceiveBuffer()->raw();
+            $offset        = $runtime->getReceiveBuffer()->offset();
 
             $decoded = $this->codec->tryDecode($buffer, $packet, $requiredBytes, $offset);
 
@@ -3631,7 +3628,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
                 return;
             }
 
-            $runtime->consumeBuffer($requiredBytes);
+            $runtime->getReceiveBuffer()->consume($requiredBytes);
 
             /** @var Packet $packet */
             $session = $this->getSession($session);
@@ -3748,7 +3745,7 @@ final class Mqtt5ProtocolDriver implements ProtocolDriver
         }
 
         if ($packet instanceof PingRespPacket) {
-            $runtime->clearPingResponseExpectation();
+            $runtime->getPingTimer()->clearPingResponseExpectation();
 
             return;
         }

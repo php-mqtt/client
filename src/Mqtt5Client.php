@@ -82,7 +82,7 @@ class Mqtt5Client implements MqttClient
      * @param Transport|TransportFactory|null $transport Custom transport or factory. A TransportFactory
      *        takes precedence when an object implements both interfaces; null uses the default factory.
      */
-    public function __construct(
+    public function __construct( // NOSONAR - public constructor signature is API; every parameter is an optional injection seam.
         Endpoint $endpoint,
         ?string $clientId = null,
         Mqtt5ProtocolVersion $protocol = Mqtt5ProtocolVersion::MQTT_5_0,
@@ -360,7 +360,7 @@ class Mqtt5Client implements MqttClient
      */
     public function registerServerDisconnectEventHandler(\Closure $callback): static
     {
-        $this->runtime->registerServerDisconnectEventHandler($callback);
+        $this->runtime->getHooks()->registerServerDisconnectEventHandler($callback);
 
         return $this;
     }
@@ -370,7 +370,7 @@ class Mqtt5Client implements MqttClient
      */
     public function unregisterServerDisconnectEventHandler(?\Closure $callback = null): static
     {
-        $this->runtime->unregisterServerDisconnectEventHandler($callback);
+        $this->runtime->getHooks()->unregisterServerDisconnectEventHandler($callback);
 
         return $this;
     }

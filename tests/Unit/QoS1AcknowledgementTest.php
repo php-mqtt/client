@@ -14,6 +14,7 @@ use PhpMqtt\Client\Subscription;
 use PHPUnit\Framework\TestCase;
 use Tests\Fakes\FakeClock;
 use Tests\Fakes\FakeTransport;
+use Tests\Fakes\HandlerException;
 
 /**
  * Tests that QoS 1 messages are delivered before they are acknowledged.
@@ -126,12 +127,12 @@ class QoS1AcknowledgementTest extends TestCase
     {
         $client = $this->client;
 
-        $this->client->seedSubscription(new Subscription('events/+', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+        $this->client->seedSubscription(new Subscription('events/+', 1, function () use ($client): void {
             $client->events[] = 'subscription-1';
 
-            throw new \RuntimeException('Unable to process message.');
+            throw new HandlerException('Unable to process message.');
         }));
-        $this->client->seedSubscription(new Subscription('events/#', 1, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+        $this->client->seedSubscription(new Subscription('events/#', 1, function () use ($client): void {
             $client->events[] = 'subscription-2';
         }));
 
@@ -145,7 +146,7 @@ class QoS1AcknowledgementTest extends TestCase
     {
         $client = $this->client;
 
-        $this->client->seedSubscription(new Subscription('events', 0, function (string $topic, string $message, bool $retained, array $wildcards) use ($client): void {
+        $this->client->seedSubscription(new Subscription('events', 0, function () use ($client): void {
             $client->events[] = 'subscriber';
         }));
 

@@ -8,6 +8,7 @@ namespace Tests\Feature;
 
 use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
+use Tests\Fakes\HandlerException;
 use Tests\TestCase;
 
 /**
@@ -81,7 +82,7 @@ class PublishEventHandlerTest extends TestCase
             $handlerCallCount++;
         };
         $handler2 = function () {
-            throw new \Exception('Something went wrong!');
+            throw new HandlerException('Something went wrong!');
         };
 
         $client->registerPublishEventHandler($handler1);

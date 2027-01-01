@@ -8,6 +8,7 @@ namespace Tests\Feature;
 
 use PhpMqtt\Client\Endpoint;
 use PhpMqtt\Client\Mqtt3Client;
+use Tests\Fakes\HandlerException;
 use Tests\TestCase;
 
 /**
@@ -32,7 +33,6 @@ class LoopEventHandlerTest extends TestCase
 
             if ($loopCount >= 3) {
                 $client->interrupt();
-                return;
             }
         });
 
@@ -55,7 +55,6 @@ class LoopEventHandlerTest extends TestCase
 
             if ($loopCount >= 1) {
                 $client->interrupt();
-                return;
             }
         };
 
@@ -87,7 +86,6 @@ class LoopEventHandlerTest extends TestCase
 
             if ($loopCount1 >= 1) {
                 $client->interrupt();
-                return;
             }
         };
         $handler2 = function () use (&$loopCount2) {
@@ -120,14 +118,13 @@ class LoopEventHandlerTest extends TestCase
 
         $loopCount = 0;
         $handler1  = function () {
-            throw new \Exception('Something went wrong!');
+            throw new HandlerException('Something went wrong!');
         };
         $handler2  = function (Mqtt3Client $client) use (&$loopCount) {
             $loopCount++;
 
             if ($loopCount >= 1) {
                 $client->interrupt();
-                return;
             }
         };
 
