@@ -420,7 +420,7 @@ Legend:
 | Outbound flow control | Supported | The broker's Receive Maximum is a credit quota for concurrent unacknowledged QoS 1/2 PUBLISH packets; queued publishes drain in order as credits are released by PUBACK/PUBCOMP or negative acknowledgements; replay respects the quota. |
 | Inbound flow control | Supported | The client advertises its own `receiveMaximum` in CONNECT, tracks unacknowledged inbound QoS 1/2 exchanges, and disconnects with reason code `0x93` when a broker exceeds the limit. |
 | Maximum Packet Size | Supported | Outbound packets are checked against the broker's Maximum Packet Size on the complete encoded packet including the fixed header; inbound packets are checked against the client's configured `maximumPacketSize` as soon as the Remaining Length is decoded. |
-| Topic aliases | Supported | Outbound aliases are validated against the broker's Topic Alias Maximum and registered on the connection; alias-only publishes reuse an established alias; aliases are re-established by replaying the full topic; inbound aliases are validated and resolved before matching and storage; alias state is reset on every connect/reconnect. |
+| Topic aliases | Supported | Outbound aliases are validated against the broker's Topic Alias Maximum and registered on the connection; alias-only publishes reuse an established alias; opt-in automatic outbound compression (`OutboundTopicAliasPolicy`) assigns aliases, reuses least recently used automatic aliases and falls back to full-topic publishes when capacity or packet size does not allow an alias; aliases are re-established by replaying the full topic; inbound aliases are validated and resolved before matching and storage; alias state is reset on every connect/reconnect. |
 | Message expiry | Supported | Outbound queued and replayed publishes send reduced remaining intervals; previously sent unacknowledged publishes are preserved across session resumption; pending inbound QoS 2 messages expire before PUBREL delivery; expired never-sent queued publishes are discarded. |
 | Wills and will delay | Supported | Will properties, binary payloads, Will Delay Interval, normal-disconnect discard, `DISCONNECT_WITH_WILL_MESSAGE`, reconnect cancellation (broker side) and `WillOptions::getEffectiveWillDelayInterval()`. |
 | Enhanced authentication (AUTH) | Supported | Application-supplied handler; bounded to 8 broker challenges in the handshake and client-initiated re-authentication; binary authentication data; `EnhancedAuthenticationException` on failure; `Mqtt5Client::reauthenticate()`. |
@@ -551,6 +551,7 @@ MQTT 5 specific options are passed as an immutable `Mqtt5ConnectionOptions` valu
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\OutboundTopicAliasPolicy;
 use PhpMqtt\Client\UserProperty;
 use PhpMqtt\Client\WillOptions;
 
@@ -570,6 +571,7 @@ $settings = (new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOptio
         retain: true,
         willDelayInterval: 30,
     ),
+    outboundTopicAliasPolicy: new OutboundTopicAliasPolicy(maximumAliases: 16),
 ));
 
 $mqtt = new Mqtt5Client('broker.example.com', 1883, 'readme-example');
@@ -595,6 +597,7 @@ The options and their MQTT 5 defaults:
 | `authenticationMethod` | `null` | Enhanced authentication method name. |
 | `authenticationData` | `null` | Initial binary authentication data; requires an authentication method. |
 | `will` | `null` | `WillOptions` describing the will message and its properties. |
+| `outboundTopicAliasPolicy` | `null` | Optional `OutboundTopicAliasPolicy` enabling automatic outbound topic-alias assignment and compression. `null` keeps the default behavior of sending the full topic on every PUBLISH. |
 
 When no `Mqtt5ConnectionOptions` are set, the second argument of `Mqtt5Client::connect()` (the legacy
 `$useCleanSession` flag) is mapped to Clean Start. When MQTT 5 options are present, the flag is
@@ -753,6 +756,7 @@ $mqtt->subscribe('devices/+/telemetry', function (
 use PhpMqtt\Client\ConnectionSettings;
 use PhpMqtt\Client\Mqtt5Client;
 use PhpMqtt\Client\Mqtt5ConnectionOptions;
+use PhpMqtt\Client\OutboundTopicAliasPolicy;
 use PhpMqtt\Client\PublishOptions;
 
 $mqtt = new Mqtt5Client('broker.example.com', 1883, 'mqtt5-limits');
@@ -760,6 +764,7 @@ $mqtt->connect((new ConnectionSettings())->setMqtt5Options(new Mqtt5ConnectionOp
     receiveMaximum: 50,        // broker may keep at most 50 unacknowledged QoS 1/2 PUBLISH packets in flight to us
     maximumPacketSize: 65536,  // reject inbound packets larger than 64 KiB
     topicAliasMaximum: 8,      // accept inbound topic aliases 1..8
+    outboundTopicAliasPolicy: new OutboundTopicAliasPolicy(maximumAliases: 8), // compress repeated outbound topics
 )));
 
 // The broker's Receive Maximum limits our outbound QoS 1/2 publishes; excess publishes are queued.
@@ -793,12 +798,27 @@ $mqtt->loop(true, true); // drain queued publishes as acknowledgements arrive
   configured `maximumPacketSize` as soon as the Remaining Length is decoded, before the packet body is
   buffered.
 - **Topic aliases**: an outbound `PublishOptions::$topicAlias` must be between 1 and the broker's
-  CONNACK `topicAliasMaximum`; the client registers the alias on the connection but still sends the
-  topic name with every PUBLISH, so it does not use alias-only PUBLISH packets. Inbound aliases are
-  validated against the client's `topicAliasMaximum` and resolved before topic matching, callbacks and
-  QoS 2 pending storage. Alias 0, an unknown alias or an alias over the negotiated maximum is a
-  protocol violation. Alias state resets on every connect/reconnect. If the broker negotiates a smaller
-  maximum on reconnect, replayed publishes omit the no-longer-valid alias.
+  CONNACK `topicAliasMaximum`. A PUBLISH with a full topic and a topic alias establishes or replaces
+  the mapping on the current connection; a PUBLISH with an empty topic and an established alias reuses
+  the mapping and sends an alias-only packet. The client does not automatically send alias-only packets
+  unless the connection opts into `OutboundTopicAliasPolicy` through
+  `Mqtt5ConnectionOptions::$outboundTopicAliasPolicy`. With a policy enabled, the client assigns aliases
+  from `1` up to `min(policy->maximumAliases, CONNACK topicAliasMaximum)`, sends the full topic with the
+  alias on first use, and uses alias-only packets for later publishes of that topic on the same
+  connection. When the alias capacity is exhausted, the least recently used automatically assigned alias
+  is reused; manually assigned aliases from `PublishOptions::$topicAlias` are never evicted, and when no
+  automatic alias can be assigned the publish falls back to a full-topic PUBLISH without an alias. If
+  adding an alias to an establishing PUBLISH would exceed the broker's Maximum Packet Size, that publish
+  also falls back to a full-topic packet without an alias. A publish with an explicit
+  `PublishOptions::$topicAlias` always keeps the user-supplied alias behavior and is not automatically
+  reassigned; its mapping is still reused by later automatic alias-only publishes for the same topic on
+  that connection. Alias mappings are connection-scoped and reset on every connect/reconnect; queued and
+  replayed publishes always store the full topic, so replay re-establishes mappings with the full topic and
+  respects the newly negotiated `topicAliasMaximum`. Inbound aliases are validated against the client's
+  `topicAliasMaximum` and resolved before topic matching, callbacks and QoS 2 pending storage. Alias 0,
+  an unknown alias or an alias over the negotiated maximum is a protocol violation. If the broker
+  negotiates a smaller maximum on reconnect, replayed publishes omit the no-longer-valid manual alias;
+  automatic compression of publishes without a user-supplied alias works with the new capacity.
 - **Message expiry**: `PublishOptions::$messageExpiryInterval` starts an absolute deadline when the
   message is first published. Queued publishes that expire are dropped and settled with an error;
   replayed or queued publishes that are still valid send the reduced remaining interval. Pending
@@ -973,9 +993,16 @@ The MQTT 5 implementation deliberately stops at the boundary below. Do not rely 
    identifiers, subscriptions and session metadata and need the optional `pdo_sqlite` extension or
    `ext-redis` extension respectively. The default `MemoryRepository` is process-local: with it,
    pending flows and subscriptions do not survive when the PHP process exits.
-6. **Outbound topic-alias compression.** The client validates and registers outbound aliases and always
-   includes the topic name on PUBLISH packets. It does not switch to alias-only PUBLISH packets and
-   does not assign aliases automatically; the application chooses an alias in `PublishOptions`.
+6. **Outbound topic-alias compression.** Manual alias-only publishes require an alias established on
+   the current connection, and automatic compression is opt-in through
+   `Mqtt5ConnectionOptions::$outboundTopicAliasPolicy`. Automatic mappings are connection-scoped in
+   memory: they are not persisted across reconnects or restarts, and they use the smaller of the
+   policy's `maximumAliases` and the broker's CONNACK `topicAliasMaximum`. When the broker advertises no
+   alias capacity, when all aliases within the limit are occupied by manual mappings, or when adding an
+   alias would exceed the Maximum Packet Size, the client falls back to a full-topic PUBLISH without an
+   alias. There is no per-message switch to disable aliases entirely while the policy is enabled;
+   supplying `PublishOptions::$topicAlias` bypasses automatic assignment for that publish and keeps the
+   user-supplied alias.
 7. **Request/response helpers.** Response Topic and Correlation Data are pass-through properties. The
    client does not provide request correlation, response routing or a high-level request/response API.
 8. **Other MQTT 5 features not listed in the [support matrix](#mqtt-5-support-matrix).** If a feature
@@ -991,6 +1018,8 @@ wire codec when a packet is encoded.
 
 - `PublishOptions`: payload format indicator, message expiry interval, content type, response topic,
   correlation data, user properties and topic alias.
+- `OutboundTopicAliasPolicy`: opt-in automatic outbound topic-alias assignment policy with a
+  configurable `maximumAliases` (1 to 65535) bounded by the broker's negotiated `topicAliasMaximum`.
 - `PublishProperties`: typed properties of a received PUBLISH packet, including subscription identifiers.
 - `SubscribeOptions` / `SubscriptionOptions`: a subscribe request is a list of per-subscription options;
   each subscription carries its topic filter, callback, QoS, no local, retain as published, retain
@@ -998,7 +1027,7 @@ wire codec when a packet is encoded.
 - `UnsubscribeOptions`: one or more topic filters plus optional UNSUBSCRIBE user properties.
 - `Mqtt5ConnectionOptions`: clean start, session expiry interval, receive maximum, maximum packet size,
   topic alias maximum, request response/problem information, user properties, authentication method/data
-  and optional will options. It is composed into shared `ConnectionSettings` with `setMqtt5Options()`;
+  and optional will options and outbound topic-alias policy. It is composed into shared `ConnectionSettings` with `setMqtt5Options()`;
   `Mqtt3Client` rejects MQTT 5 options as invalid configuration.
 - `WillOptions`: will topic, binary payload, QoS, retain, will delay interval and typed will properties.
   `getEffectiveWillDelayInterval()` reports the delay that is effective for a session expiry interval.

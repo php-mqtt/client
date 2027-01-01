@@ -75,77 +75,23 @@ final class Mqtt5OutboundQueue
         $repository = $this->context->getRepository();
         $session    = $this->context->getSession($session);
 
-        $connectionInfo = $session->getConnectionInfo();
-
-        if ($connectionInfo !== null) {
-            if ($qualityOfService > $connectionInfo->maximumQos) {
-                throw new UnsupportedFeatureException(sprintf(
-                    'The broker supports a maximum QoS of %d, but QoS %d was requested.',
-                    $connectionInfo->maximumQos,
-                    $qualityOfService
-                ));
-            }
-
-            if ($retain && !$connectionInfo->retainAvailable) {
-                throw new UnsupportedFeatureException(
-                    'The broker does not support retained messages, but a retained publish was requested.'
-                );
-            }
-        }
-
+        $this->assertOutboundPublishCapabilities($session, $qualityOfService, $retain);
         $this->assertOutboundTopicAliasAllowed($session, $options?->topicAlias);
 
-        $pendingTopic = $topic;
+        $pendingTopic = $this->resolvePendingTopic($session, $topic, $options);
+        $expiresAt    = $this->resolvePublishExpiry($runtime, $options);
 
-        if ($topic === '') {
-            if ($options?->topicAlias === null) {
-                throw new ProtocolViolationException('An empty topic name requires a topic alias');
-            }
+        [$packetId, $pending, $handle] = $this->createPendingPublishState(
+            $repository,
+            $pendingTopic,
+            $message,
+            $qualityOfService,
+            $retain,
+            $options,
+            $expiresAt
+        );
 
-            $resolvedTopic = $session->resolveOutboundTopicAlias($options->topicAlias);
-
-            if ($resolvedTopic === null) {
-                throw new ProtocolViolationException(sprintf(
-                    'The outbound topic alias [%d] has not been established on this connection.',
-                    $options->topicAlias
-                ));
-            }
-
-            // Topic alias mappings are connection-scoped. Store the full topic with the
-            // pending message so reconnect replay can re-establish the alias mapping.
-            $pendingTopic = $resolvedTopic;
-        }
-
-        $packetId  = null;
-        $pending   = null;
-        $handle    = null;
-        $expiresAt = null;
-
-        if ($options?->messageExpiryInterval !== null) {
-            $expiresAt = UtcTime::fromDateTimeImmutable($runtime->currentDateTimeImmutable())
-                ->plusSeconds($options->messageExpiryInterval)
-                ->toDateTimeImmutable();
-        }
-
-        if ($qualityOfService > QualityOfService::AT_MOST_ONCE) {
-            $pending  = $repository->createPendingPublish(
-                topicName: $pendingTopic,
-                payload: $message,
-                qualityOfService: $qualityOfService,
-                retain: $retain,
-                publishOptions: $options,
-                expiresAt: $expiresAt
-            );
-            $packetId = $pending->messageId;
-            $handle   = new AcknowledgementHandle(
-                packetIdentifier: $packetId,
-                messageType: $qualityOfService === QualityOfService::AT_LEAST_ONCE
-                    ? MessageType::PUBLISH_ACKNOWLEDGEMENT
-                    : MessageType::PUBLISH_COMPLETE
-            );
-        }
-
-        $packet = new PublishPacket(
+        $basePacket = new PublishPacket(
             topic: $topic,
             payload: $message,
             qualityOfService: $qualityOfService,
@@ -156,9 +102,152 @@ final class Mqtt5OutboundQueue
         );
 
         // Validate the outbound packet size before firing hooks or transmitting. On failure,
-        // remove the freshly created queued record without sending anything.
+        // remove the freshly created queued record without sending anything. Automatic topic
+        // alias state is only committed once the packet is actually going to be sent.
+        $this->prepareInitialPublish($session, $basePacket, $options, $pending, $repository);
+
+        if ($pending !== null && $handle !== null) {
+            $this->pendingPublishHandles[$pending->messageId] = $handle;
+        }
+
+        $this->runPublishHooks($runtime, $topic, $message, $packetId, $qualityOfService, $retain);
+
+        $session = $this->context->getSession($session);
+
+        if ($pending !== null && $this->shouldAbortPublishAfterHooks($repository, (int) $packetId)) {
+            // A hook-triggered reconnect may already have discarded or replayed this pending
+            // publish; do not transmit it a second time from the outer call.
+            return $handle;
+        }
+
+        if ($qualityOfService === QualityOfService::AT_MOST_ONCE || $this->hasPublishCredit($session)) {
+            // A publish hook may publish recursively or reconnect, changing connection-scoped
+            // alias state. Re-prepare and revalidate the packet against the active session.
+            $prepared = $this->preparePublishAfterHooks(
+                $session,
+                $basePacket,
+                $topic,
+                $pendingTopic,
+                $options,
+                $pending,
+                $repository
+            );
+
+            $this->transmitPreparedPublish(
+                $session,
+                $runtime,
+                $repository,
+                $prepared,
+                $packetId,
+                $qualityOfService
+            );
+        } else {
+            $this->queuePendingPublish($packetId, $pending);
+        }
+
+        return $handle;
+    }
+
+    /**
+     * Resolves the full topic stored with a pending publish, validating empty alias-only publishes.
+     *
+     * @throws ProtocolViolationException
+     */
+    private function resolvePendingTopic(Mqtt5Session $session, string $topic, ?PublishOptions $options): string
+    {
+        if ($topic !== '') {
+            return $topic;
+        }
+
+        if ($options?->topicAlias === null) {
+            throw new ProtocolViolationException('An empty topic name requires a topic alias');
+        }
+
+        $resolvedTopic = $session->resolveOutboundTopicAlias($options->topicAlias);
+
+        if ($resolvedTopic === null) {
+            throw new ProtocolViolationException(sprintf(
+                'The outbound topic alias [%d] has not been established on this connection.',
+                $options->topicAlias
+            ));
+        }
+
+        // Topic alias mappings are connection-scoped. Store the full topic with the
+        // pending message so reconnect replay can re-establish the alias mapping.
+        return $resolvedTopic;
+    }
+
+    /**
+     * Computes the absolute expiry deadline for a publish, if an expiry interval was configured.
+     */
+    private function resolvePublishExpiry(ClientRuntime $runtime, ?PublishOptions $options): ?\DateTimeImmutable
+    {
+        if ($options?->messageExpiryInterval === null) {
+            return null;
+        }
+
+        return UtcTime::fromDateTimeImmutable($runtime->currentDateTimeImmutable())
+            ->plusSeconds($options->messageExpiryInterval)
+            ->toDateTimeImmutable();
+    }
+
+    /**
+     * Creates durable pending publish state and the acknowledgement handle for QoS 1/2 publishes.
+     *
+     * @return array{0: ?int, 1: ?PendingPublish, 2: ?AcknowledgementHandle}
+     */
+    private function createPendingPublishState(
+        Repository $repository,
+        string $pendingTopic,
+        string $message,
+        int $qualityOfService,
+        bool $retain,
+        ?PublishOptions $options,
+        ?\DateTimeImmutable $expiresAt,
+    ): array
+    {
+        if ($qualityOfService === QualityOfService::AT_MOST_ONCE) {
+            return [null, null, null];
+        }
+
+        $pending = $repository->createPendingPublish(
+            topicName: $pendingTopic,
+            payload: $message,
+            qualityOfService: $qualityOfService,
+            retain: $retain,
+            publishOptions: $options,
+            expiresAt: $expiresAt
+        );
+
+        $handle = new AcknowledgementHandle(
+            packetIdentifier: $pending->messageId,
+            messageType: $qualityOfService === QualityOfService::AT_LEAST_ONCE
+                ? MessageType::PUBLISH_ACKNOWLEDGEMENT
+                : MessageType::PUBLISH_COMPLETE
+        );
+
+        return [$pending->messageId, $pending, $handle];
+    }
+
+    /**
+     * Prepares and validates the initial packet before hooks run, cleaning up pending state on failure.
+     */
+    private function prepareInitialPublish(
+        Mqtt5Session $session,
+        PublishPacket $basePacket,
+        ?PublishOptions $options,
+        ?PendingPublish $pending,
+        Repository $repository,
+    ): void
+    {
         try {
-            $encoded = $this->gateway->encodeOutboundPacket($session, $packet);
+            $prepared = $this->preparePublish($session, $basePacket, $options);
+
+            $this->gateway->assertOutboundPacketSize(
+                session: $session,
+                packet: $prepared['packet'],
+                size: strlen($prepared['encoded'])
+            );
         } catch (\Throwable $e) {
             if ($pending !== null) {
                 $repository->removePendingOutgoing($pending->messageId, OutgoingKind::PUBLISH, OutgoingState::QUEUED);
@@ -166,40 +255,148 @@ final class Mqtt5OutboundQueue
 
             throw $e;
         }
+    }
 
-        if ($pending !== null && $handle !== null) {
-            $this->pendingPublishHandles[$pending->messageId] = $handle;
+    /**
+     * Runs publish event handlers registered on the client runtime.
+     */
+    private function runPublishHooks(
+        ClientRuntime $runtime,
+        string $topic,
+        string $message,
+        ?int $packetId,
+        int $qualityOfService,
+        bool $retain,
+    ): void
+    {
+        $client = $runtime->getClient();
+
+        if ($client === null) {
+            return;
         }
 
-        if (($client = $runtime->getClient()) !== null) {
-            $runtime->getHooks()->runPublishEventHandlers(
-                client: $client,
-                topic: $topic,
-                message: $message,
-                messageId: $packetId,
-                qualityOfService: $qualityOfService,
-                retain: $retain
+        $runtime->getHooks()->runPublishEventHandlers(
+            client: $client,
+            topic: $topic,
+            message: $message,
+            messageId: $packetId,
+            qualityOfService: $qualityOfService,
+            retain: $retain
+        );
+    }
+
+    /**
+     * Determines whether a pending publish was already discarded or sent by a hook-triggered reconnect.
+     */
+    private function shouldAbortPublishAfterHooks(Repository $repository, int $packetId): bool
+    {
+        $pendingAfterHooks = $repository->getPendingOutgoing($packetId);
+
+        return !$pendingAfterHooks instanceof PendingPublish || $pendingAfterHooks->hasBeenSent();
+    }
+
+    /**
+     * Revalidates and prepares the packet against the active session after publish hooks ran.
+     *
+     * @return array{packet: PublishPacket, encoded: string, automaticAlias: bool}
+     */
+    private function preparePublishAfterHooks(
+        Mqtt5Session $session,
+        PublishPacket $basePacket,
+        string $topic,
+        string $pendingTopic,
+        ?PublishOptions $options,
+        ?PendingPublish $pending,
+        Repository $repository,
+    ): array
+    {
+        try {
+            $this->assertOutboundPublishCapabilities(
+                $session,
+                $basePacket->qualityOfService,
+                $basePacket->retain
             );
-        }
+            $this->assertOutboundTopicAliasAllowed($session, $options?->topicAlias);
 
-        if ($qualityOfService === QualityOfService::AT_MOST_ONCE) {
-            $this->registerOutboundTopicAlias($session, $packet);
-            $this->gateway->writePublishPacket(runtime: $runtime, encoded: $encoded, packet: $packet);
-        } elseif ($this->hasPublishCredit($session)) {
-            $repository->recordOutgoingTransmission($packetId, $runtime->currentDateTimeImmutable());
-            $session->markPublishInFlight($packetId);
-            $this->registerOutboundTopicAlias($session, $packet);
+            $packet = $basePacket;
 
-            $this->gateway->writePublishPacket(runtime: $runtime, encoded: $encoded, packet: $packet);
-        } else {
-            $this->pendingPublishQueue->enqueue($packetId);
+            if ($topic === '' && $options?->topicAlias !== null) {
+                $currentTopic = $session->resolveOutboundTopicAlias($options->topicAlias);
 
-            if ($pending?->expiresAt !== null) {
-                $this->expiringPublishIds[$packetId] = true;
+                if ($currentTopic !== $pendingTopic) {
+                    // The alias mapping changed while hooks ran. Send the originally resolved
+                    // topic with the user-supplied alias to re-establish the intended target.
+                    $packet = new PublishPacket(
+                        topic: $pendingTopic,
+                        payload: $basePacket->payload,
+                        qualityOfService: $basePacket->qualityOfService,
+                        duplicate: $basePacket->duplicate,
+                        retain: $basePacket->retain,
+                        packetId: $basePacket->packetId,
+                        properties: $basePacket->properties
+                    );
+                }
             }
+
+            $prepared = $this->preparePublish($session, $packet, $options);
+
+            $this->gateway->assertOutboundPacketSize(
+                session: $session,
+                packet: $prepared['packet'],
+                size: strlen($prepared['encoded'])
+            );
+
+            return $prepared;
+        } catch (\Throwable $e) {
+            if ($pending !== null) {
+                $repository->removePendingOutgoing($pending->messageId, OutgoingKind::PUBLISH, OutgoingState::QUEUED);
+                unset($this->pendingPublishHandles[$pending->messageId]);
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Writes a prepared publish and applies automatic topic-alias state once accepted.
+     *
+     * @param array{packet: PublishPacket, encoded: string, automaticAlias: bool} $prepared
+     */
+    private function transmitPreparedPublish(
+        Mqtt5Session $session,
+        ClientRuntime $runtime,
+        Repository $repository,
+        array $prepared,
+        ?int $packetId,
+        int $qualityOfService,
+    ): void
+    {
+        $packet = $prepared['packet'];
+
+        if ($qualityOfService > QualityOfService::AT_MOST_ONCE) {
+            $repository->recordOutgoingTransmission((int) $packetId, $runtime->currentDateTimeImmutable());
+            $session->markPublishInFlight((int) $packetId);
         }
 
-        return $handle;
+        if ($this->gateway->writePublishPacket(
+            runtime: $runtime,
+            encoded: $prepared['encoded'],
+            packet: $packet
+        )) {
+            $this->applyTopicAliasState($session, $packet, $prepared['automaticAlias']);
+        }
+    }
+
+    /**
+     * Queues a QoS 1/2 publish that cannot be transmitted until receive-maximum credit is available.
+     */
+    private function queuePendingPublish(?int $packetId, ?PendingPublish $pending): void
+    {
+        $this->pendingPublishQueue->enqueue((int) $packetId);
+
+        if ($pending?->expiresAt !== null) {
+            $this->expiringPublishIds[(int) $packetId] = true;
+        }
     }
 
     /**
@@ -224,6 +421,38 @@ final class Mqtt5OutboundQueue
             userProperties: $options->userProperties,
             topicAlias: $omitTopicAlias ? null : $options->topicAlias
         );
+    }
+
+    /**
+     * Ensures the outbound publish QoS and retain flag are supported by the negotiated connection.
+     *
+     * @throws UnsupportedFeatureException
+     */
+    public function assertOutboundPublishCapabilities(
+        Mqtt5Session $session,
+        int $qualityOfService,
+        bool $retain,
+    ): void
+    {
+        $connectionInfo = $session->getConnectionInfo();
+
+        if ($connectionInfo === null) {
+            return;
+        }
+
+        if ($qualityOfService > $connectionInfo->maximumQos) {
+            throw new UnsupportedFeatureException(sprintf(
+                'The broker supports a maximum QoS of %d, but QoS %d was requested.',
+                $connectionInfo->maximumQos,
+                $qualityOfService
+            ));
+        }
+
+        if ($retain && !$connectionInfo->retainAvailable) {
+            throw new UnsupportedFeatureException(
+                'The broker does not support retained messages, but a retained publish was requested.'
+            );
+        }
     }
 
     /**
@@ -253,16 +482,144 @@ final class Mqtt5OutboundQueue
     }
 
     /**
-     * Records a client-to-broker topic alias mapping for the active connection.
+     * Applies the opt-in automatic topic-alias policy to a base outbound PUBLISH packet.
      *
-     * Alias-only publishes carry an empty topic and must not replace the topic
-     * established for the alias on this connection.
+     * Manual topic aliases from {@see PublishOptions::$topicAlias} take precedence and
+     * bypass automatic compression. Automatic compression uses an established mapping for
+     * the full topic as an alias-only packet. Otherwise it assigns an unused or least
+     * recently used automatic alias and sends the full topic to establish the mapping.
+     * If adding an alias would exceed the negotiated maximum packet size, or no alias is
+     * available because all aliases are occupied by manual mappings, the packet falls back
+     * to a full-topic PUBLISH without a topic alias.
+     *
+     * Alias state is not changed here; the caller applies it once the packet is accepted
+     * for transmission through {@see self::applyTopicAliasState()}.
+     *
+     * @return array{packet: PublishPacket, encoded: string, automaticAlias: bool}
      */
-    public function registerOutboundTopicAlias(Mqtt5Session $session, PublishPacket $packet): void
+    private function preparePublish(Mqtt5Session $session, PublishPacket $packet, ?PublishOptions $options): array
     {
-        if ($packet->properties->topicAlias !== null && $packet->topic !== '') {
-            $session->registerOutboundTopicAlias($packet->properties->topicAlias, $packet->topic);
+        $policy = $this->context->connectOptions?->outboundTopicAliasPolicy;
+
+        if ($policy === null || $packet->topic === '' || $options?->topicAlias !== null) {
+            return [
+                'packet' => $packet,
+                'encoded' => $this->context->codec->encode($packet),
+                'automaticAlias' => false,
+            ];
         }
+
+        $existingAlias = $session->findOutboundTopicAliasForTopic($packet->topic);
+
+        if ($existingAlias !== null) {
+            $compressed = $this->withPacketTopicAlias($packet, '', $existingAlias);
+            $encoded    = $this->context->codec->encode($compressed);
+
+            if ($this->isWithinMaximumPacketSize($session, strlen($encoded))) {
+                return [
+                    'packet' => $compressed,
+                    'encoded' => $encoded,
+                    'automaticAlias' => true,
+                ];
+            }
+
+            return [
+                'packet' => $packet,
+                'encoded' => $this->context->codec->encode($packet),
+                'automaticAlias' => false,
+            ];
+        }
+
+        $maximumAliases = min(
+            $policy->maximumAliases,
+            $session->getConnectionInfo()?->topicAliasMaximum ?? 0
+        );
+        $alias          = $session->selectOutboundTopicAlias($maximumAliases);
+
+        if ($alias !== null) {
+            $candidate = $this->withPacketTopicAlias($packet, $packet->topic, $alias);
+            $encoded   = $this->context->codec->encode($candidate);
+
+            if ($this->isWithinMaximumPacketSize($session, strlen($encoded))) {
+                return [
+                    'packet' => $candidate,
+                    'encoded' => $encoded,
+                    'automaticAlias' => true,
+                ];
+            }
+        }
+
+        return [
+            'packet' => $packet,
+            'encoded' => $this->context->codec->encode($packet),
+            'automaticAlias' => false,
+        ];
+    }
+
+    /**
+     * Returns a copy of the packet with the given topic and topic alias applied.
+     */
+    private function withPacketTopicAlias(PublishPacket $packet, string $topic, int $topicAlias): PublishPacket
+    {
+        return new PublishPacket(
+            topic: $topic,
+            payload: $packet->payload,
+            qualityOfService: $packet->qualityOfService,
+            duplicate: $packet->duplicate,
+            retain: $packet->retain,
+            packetId: $packet->packetId,
+            properties: $this->withTopicAlias($packet->properties, $topicAlias)
+        );
+    }
+
+    /**
+     * Returns a copy of the publish properties with the given topic alias applied.
+     */
+    private function withTopicAlias(PublishProperties $properties, ?int $topicAlias): PublishProperties
+    {
+        return new PublishProperties(
+            payloadFormatIndicator: $properties->payloadFormatIndicator,
+            messageExpiryInterval: $properties->messageExpiryInterval,
+            contentType: $properties->contentType,
+            responseTopic: $properties->responseTopic,
+            correlationData: $properties->correlationData,
+            userProperties: $properties->userProperties,
+            topicAlias: $topicAlias
+        );
+    }
+
+    /**
+     * Determines whether an encoded packet fits the broker's negotiated maximum packet size.
+     */
+    private function isWithinMaximumPacketSize(Mqtt5Session $session, int $size): bool
+    {
+        $maximum = $session->getConnectionInfo()?->maximumPacketSize;
+
+        return $maximum === null || $size <= $maximum;
+    }
+
+    /**
+     * Records a client-to-broker topic alias mapping or usage for the active connection.
+     *
+     * Full-topic publishes establish or replace the mapping. Alias-only publishes carry
+     * an empty topic and must not replace the topic established for the alias; they only
+     * refresh its usage for automatic least-recently-used alias reuse.
+     */
+    public function applyTopicAliasState(Mqtt5Session $session, PublishPacket $packet, bool $automaticAlias = false): void
+    {
+        $topicAlias = $packet->properties->topicAlias;
+
+        if ($topicAlias === null) {
+            return;
+        }
+
+        if ($packet->topic !== '') {
+            $session->registerOutboundTopicAlias($topicAlias, $packet->topic, $automaticAlias);
+
+            return;
+        }
+
+        $session->touchOutboundTopicAlias($topicAlias);
     }
 
     /**
@@ -436,24 +793,24 @@ final class Mqtt5OutboundQueue
         }
 
         $options    = $pending->publishOptions;
-        $properties = $this->buildPublishProperties(
-            options: $options,
-            messageExpiryInterval: $this->effectiveExpiryInterval($pending, $nowMicros),
-            omitTopicAlias: $this->shouldOmitTopicAliasOnReplay($session, $options)
-        );
-
-        $packet = new PublishPacket(
+        $basePacket = new PublishPacket(
             topic: $pending->topicName,
             payload: $pending->payload,
             qualityOfService: $pending->qualityOfService,
             duplicate: $pending->hasBeenSent(),
             retain: $pending->retain,
             packetId: $packetId,
-            properties: $properties
+            properties: $this->buildPublishProperties(
+                options: $options,
+                messageExpiryInterval: $this->effectiveExpiryInterval($pending, $nowMicros),
+                omitTopicAlias: $this->shouldOmitTopicAliasOnReplay($session, $options)
+            )
         );
 
-        $encoded = $this->context->codec->encode($packet);
-        $maximum = $session->getConnectionInfo()?->maximumPacketSize;
+        $prepared = $this->preparePublish($session, $basePacket, $options);
+        $packet   = $prepared['packet'];
+        $encoded  = $prepared['encoded'];
+        $maximum  = $session->getConnectionInfo()?->maximumPacketSize;
 
         if ($maximum !== null && strlen($encoded) > $maximum) {
             if ($pending->hasBeenSent()) {
@@ -481,10 +838,10 @@ final class Mqtt5OutboundQueue
             return;
         }
 
-        $this->registerOutboundTopicAlias($session, $packet);
         $session->markPublishInFlight($packetId);
         $repository->recordOutgoingTransmission($packetId, $now);
         $runtime->writeToSocket($encoded);
+        $this->applyTopicAliasState($session, $packet, $prepared['automaticAlias']);
         unset($this->expiringPublishIds[$packetId]);
     }
 
@@ -545,24 +902,24 @@ final class Mqtt5OutboundQueue
             }
 
             $options    = $pending->publishOptions;
-            $properties = $this->buildPublishProperties(
-                options: $options,
-                messageExpiryInterval: $this->effectiveExpiryInterval($pending, $nowMicros),
-                omitTopicAlias: $this->shouldOmitTopicAliasOnReplay($session, $options)
-            );
-
-            $packet = new PublishPacket(
+            $basePacket = new PublishPacket(
                 topic: $pending->topicName,
                 payload: $pending->payload,
                 qualityOfService: $pending->qualityOfService,
                 duplicate: $pending->hasBeenSent(),
                 retain: $pending->retain,
                 packetId: $packetId,
-                properties: $properties
+                properties: $this->buildPublishProperties(
+                    options: $options,
+                    messageExpiryInterval: $this->effectiveExpiryInterval($pending, $nowMicros),
+                    omitTopicAlias: $this->shouldOmitTopicAliasOnReplay($session, $options)
+                )
             );
 
-            $encoded = $this->context->codec->encode($packet);
-            $maximum = $session->getConnectionInfo()?->maximumPacketSize;
+            $prepared = $this->preparePublish($session, $basePacket, $options);
+            $packet   = $prepared['packet'];
+            $encoded  = $prepared['encoded'];
+            $maximum  = $session->getConnectionInfo()?->maximumPacketSize;
 
             if ($maximum !== null && strlen($encoded) > $maximum) {
                 if ($pending->hasBeenSent()) {
@@ -588,7 +945,6 @@ final class Mqtt5OutboundQueue
                 continue;
             }
 
-            $this->registerOutboundTopicAlias($session, $packet);
             $session->markPublishInFlight($packetId);
             $repository->recordOutgoingTransmission($packetId, $now);
 
@@ -596,6 +952,7 @@ final class Mqtt5OutboundQueue
                 return;
             }
 
+            $this->applyTopicAliasState($session, $packet, $prepared['automaticAlias']);
             $this->pendingPublishQueue->dequeue();
             unset($this->expiringPublishIds[$packetId]);
         }

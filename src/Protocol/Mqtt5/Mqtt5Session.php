@@ -35,6 +35,26 @@ final class Mqtt5Session implements Session
     /** @var array<int, string> */
     private array $outboundTopicAliases = [];
 
+    /** @var array<string, array<int, true>> */
+    private array $outboundTopicAliasesByTopic = [];
+
+    /** @var array<int, true> */
+    private array $automaticOutboundTopicAliases = [];
+
+    /** @var array<int, int> */
+    private array $outboundTopicAliasLruPrevious = [];
+
+    /** @var array<int, int> */
+    private array $outboundTopicAliasLruNext = [];
+
+    private int $outboundTopicAliasLruHead = 0;
+
+    private int $outboundTopicAliasLruTail = 0;
+
+    private int $nextUnusedOutboundTopicAlias = 1;
+
+    private bool $outboundTopicAliasAllocationExhausted = false;
+
     /** @var array<int, true> */
     private array $inFlightPublishIds = [];
 
@@ -161,10 +181,35 @@ final class Mqtt5Session implements Session
 
     /**
      * Registers or replaces a client-to-broker topic alias mapping.
+     *
+     * @param bool $automatic Whether the mapping was assigned by the automatic topic-alias policy.
      */
-    public function registerOutboundTopicAlias(int $alias, string $topic): void
+    public function registerOutboundTopicAlias(int $alias, string $topic, bool $automatic = false): void
     {
-        $this->outboundTopicAliases[$alias] = $topic;
+        $previousTopic = $this->outboundTopicAliases[$alias] ?? null;
+
+        if ($previousTopic !== null && $previousTopic !== $topic) {
+            unset($this->outboundTopicAliasesByTopic[$previousTopic][$alias]);
+
+            if ($this->outboundTopicAliasesByTopic[$previousTopic] === []) {
+                unset($this->outboundTopicAliasesByTopic[$previousTopic]);
+            }
+        }
+
+        $this->outboundTopicAliases[$alias]                = $topic;
+        $this->outboundTopicAliasesByTopic[$topic][$alias] = true;
+
+        if ($automatic) {
+            if (!isset($this->automaticOutboundTopicAliases[$alias])) {
+                $this->automaticOutboundTopicAliases[$alias] = true;
+                $this->attachOutboundTopicAliasToLru($alias);
+            } else {
+                $this->touchOutboundTopicAlias($alias);
+            }
+        } elseif (isset($this->automaticOutboundTopicAliases[$alias])) {
+            $this->detachOutboundTopicAliasFromLru($alias);
+            unset($this->automaticOutboundTopicAliases[$alias]);
+        }
     }
 
     /**
@@ -173,6 +218,116 @@ final class Mqtt5Session implements Session
     public function resolveOutboundTopicAlias(int $alias): ?string
     {
         return $this->outboundTopicAliases[$alias] ?? null;
+    }
+
+    /**
+     * Returns the alias currently mapped to the given topic on this connection, if any.
+     */
+    public function findOutboundTopicAliasForTopic(string $topic): ?int
+    {
+        foreach ($this->outboundTopicAliasesByTopic[$topic] ?? [] as $alias => $_) {
+            if (($this->outboundTopicAliases[$alias] ?? null) === $topic) {
+                return $alias;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Selects an alias for automatic assignment without changing any mapping.
+     *
+     * Unused aliases within the given maximum are preferred. When every alias is
+     * occupied, the least recently used automatically assigned alias is selected
+     * for reuse. Manually assigned aliases are never selected for replacement.
+     */
+    public function selectOutboundTopicAlias(int $maximum): ?int
+    {
+        if ($maximum < 1) {
+            return null;
+        }
+
+        if (!$this->outboundTopicAliasAllocationExhausted) {
+            $alias = max(1, $this->nextUnusedOutboundTopicAlias);
+
+            while ($alias <= $maximum && isset($this->outboundTopicAliases[$alias])) {
+                $alias++;
+            }
+
+            if ($alias <= $maximum) {
+                $this->nextUnusedOutboundTopicAlias = $alias;
+
+                return $alias;
+            }
+
+            $this->outboundTopicAliasAllocationExhausted = true;
+        }
+
+        $leastRecentlyUsed = $this->outboundTopicAliasLruHead;
+
+        if ($leastRecentlyUsed !== 0 && $leastRecentlyUsed <= $maximum) {
+            return $leastRecentlyUsed;
+        }
+
+        return null;
+    }
+
+    /**
+     * Marks an outbound topic alias as recently used for least-recently-used selection.
+     */
+    public function touchOutboundTopicAlias(int $alias): void
+    {
+        if (!isset($this->automaticOutboundTopicAliases[$alias])) {
+            return;
+        }
+
+        $this->detachOutboundTopicAliasFromLru($alias);
+        $this->attachOutboundTopicAliasToLru($alias);
+    }
+
+    /**
+     * Appends an automatic alias to the tail of the least-recently-used list.
+     */
+    private function attachOutboundTopicAliasToLru(int $alias): void
+    {
+        $previous = $this->outboundTopicAliasLruTail;
+
+        $this->outboundTopicAliasLruPrevious[$alias] = $previous;
+        $this->outboundTopicAliasLruNext[$alias]     = 0;
+
+        if ($previous !== 0) {
+            $this->outboundTopicAliasLruNext[$previous] = $alias;
+        } else {
+            $this->outboundTopicAliasLruHead = $alias;
+        }
+
+        $this->outboundTopicAliasLruTail = $alias;
+    }
+
+    /**
+     * Removes an alias from the least-recently-used list.
+     */
+    private function detachOutboundTopicAliasFromLru(int $alias): void
+    {
+        $previous = $this->outboundTopicAliasLruPrevious[$alias] ?? 0;
+        $next     = $this->outboundTopicAliasLruNext[$alias] ?? 0;
+
+        if ($previous !== 0) {
+            $this->outboundTopicAliasLruNext[$previous] = $next;
+        } elseif ($this->outboundTopicAliasLruHead === $alias) {
+            $this->outboundTopicAliasLruHead = $next;
+        }
+
+        if ($next !== 0) {
+            $this->outboundTopicAliasLruPrevious[$next] = $previous;
+        } elseif ($this->outboundTopicAliasLruTail === $alias) {
+            $this->outboundTopicAliasLruTail = $previous;
+        }
+
+        unset(
+            $this->outboundTopicAliasLruPrevious[$alias],
+            $this->outboundTopicAliasLruNext[$alias]
+        );
     }
 
     /**
@@ -228,9 +383,17 @@ final class Mqtt5Session implements Session
      */
     public function clearConnectionScopedState(): void
     {
-        $this->inboundTopicAliases  = [];
-        $this->outboundTopicAliases = [];
-        $this->inFlightPublishIds   = [];
-        $this->inFlightPubRelIds    = [];
+        $this->inboundTopicAliases                   = [];
+        $this->outboundTopicAliases                  = [];
+        $this->outboundTopicAliasesByTopic           = [];
+        $this->automaticOutboundTopicAliases         = [];
+        $this->outboundTopicAliasLruPrevious         = [];
+        $this->outboundTopicAliasLruNext             = [];
+        $this->outboundTopicAliasLruHead             = 0;
+        $this->outboundTopicAliasLruTail             = 0;
+        $this->nextUnusedOutboundTopicAlias          = 1;
+        $this->outboundTopicAliasAllocationExhausted = false;
+        $this->inFlightPublishIds                    = [];
+        $this->inFlightPubRelIds                     = [];
     }
 }

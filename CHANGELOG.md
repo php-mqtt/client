@@ -34,6 +34,15 @@
   interfaces, and a raw `Transport` is used directly). `getEndpoint()` was added to both clients and built-in transports.
 - Added opt-in MQTT-over-WebSocket support through `EndpointScheme::WS` and `EndpointScheme::WSS`, including path (default `/`),
   optional validated HTTP Upgrade headers, fragmented binary messages and WebSocket control-frame handling.
+- Added opt-in automatic outbound topic-alias compression through the immutable `OutboundTopicAliasPolicy`
+  value object and the optional `Mqtt5ConnectionOptions::$outboundTopicAliasPolicy`. When enabled, the MQTT 5 client
+  establishes aliases for outbound topics and sends alias-only PUBLISH packets for repeated publishes on the same
+  connection, bounded by the smaller of the policy's `maximumAliases` and the broker's CONNACK `topicAliasMaximum`.
+  Automatic aliases are reused in least-recently-used order, existing user-supplied `PublishOptions::$topicAlias`
+  mappings are never evicted, queued and reconnect-replayed publishes store full topics so mappings are re-established
+  on the new connection, and publishes fall back to a full-topic packet without an alias when alias capacity is
+  exhausted or adding the alias would exceed the broker's Maximum Packet Size. Default behavior is unchanged unless
+  the policy is configured.
 - Added HTTP `CONNECT` proxy tunnel support through `ConnectionSettings::setProxy()` and `ProxySettings`, including optional Basic
   authentication, IPv4/IPv6 broker authorities, end-to-end TLS peer verification through the tunnel, and transparent support for
   MQTT over TCP/TLS and WebSocket transports. Proxy protocol and authentication failures use

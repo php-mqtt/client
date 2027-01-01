@@ -36,6 +36,7 @@ final class Mqtt5ConnectionOptions
         public readonly ?string $authenticationMethod = null,
         public readonly ?string $authenticationData = null,
         public readonly ?WillOptions $will = null,
+        public readonly ?OutboundTopicAliasPolicy $outboundTopicAliasPolicy = null,
     )
     {
         self::validateRange(field: 'session expiry interval', value: $this->sessionExpiryInterval, minimum: 0, maximum: 4_294_967_295);
@@ -77,7 +78,8 @@ final class Mqtt5ConnectionOptions
             userProperties: $this->userProperties,
             authenticationMethod: $this->authenticationMethod,
             authenticationData: $this->authenticationData,
-            will: $this->will
+            will: $this->will,
+            outboundTopicAliasPolicy: $this->outboundTopicAliasPolicy
         );
     }
 
@@ -101,7 +103,8 @@ final class Mqtt5ConnectionOptions
             userProperties: $this->userProperties,
             authenticationMethod: $this->authenticationMethod,
             authenticationData: $this->authenticationData,
-            will: $this->will
+            will: $this->will,
+            outboundTopicAliasPolicy: $this->outboundTopicAliasPolicy
         );
     }
 }
