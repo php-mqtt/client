@@ -149,7 +149,7 @@ class Mqtt3Client implements MqttClient
         try {
             $this->establishSocketConnection();
             $this->performConnectionHandshake($useCleanSession);
-        } catch (ConnectingToBrokerFailedException $e) {
+        } catch (\Throwable $e) {
             $this->closeSocket();
 
             throw $e;
@@ -182,60 +182,84 @@ class Mqtt3Client implements MqttClient
      */
     protected function performConnectionHandshake(bool $useCleanSession = false): void
     {
-        $settings = $this->runtime->getSettings();
+        $settings                    = $this->runtime->getSettings();
+        $connectionHandshakeDeadline = $this->monotonicSeconds() + $settings->getConnectTimeout();
+        $this->runtime->setBuffer('');
 
         try {
-            $connectionHandshakeStartedAt = $this->runtime->now();
-
             $data = $this->messageProcessor->buildConnectMessage($settings, $useCleanSession);
 
             $this->logger->debug('Sending connection handshake to broker.');
 
             $this->writeToSocket($data);
 
-            // Start by waiting for the first byte, then using polling logic to fetch all remaining
-            // data from the socket.
-            $buffer        = $this->readFromSocket(1);
-            $requiredBytes = -1;
-            while (true) {
-                if ($requiredBytes > 0) {
-                    $buffer .= $this->readFromSocket($requiredBytes);
-                } else {
-                    $buffer .= $this->readAllAvailableDataFromSocket();
+            $readExact = function (int $length) use ($connectionHandshakeDeadline): string {
+                $result = '';
+
+                while (strlen($result) < $length) {
+                    $chunk = $this->readDuringHandshake($length - strlen($result), $connectionHandshakeDeadline);
+                    if ($chunk === '') {
+                        if ($this->monotonicSeconds() >= $connectionHandshakeDeadline) {
+                            throw new ConnectingToBrokerFailedException(
+                                code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
+                                error: 'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
+                            );
+                        }
+
+                        throw new ConnectingToBrokerFailedException(
+                            code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                            error: 'A connection could not be established. Received a malformed connect acknowledgement.'
+                        );
+                    }
+
+                    $result .= $chunk;
                 }
 
-                $message = null;
-                $result  = $this->messageProcessor->tryFindMessageInBuffer($buffer, strlen($buffer), $message, $requiredBytes);
+                return $result;
+            };
 
-                // We only need to wait for the bytes we don't have in the buffer yet.
-                $requiredBytes = $requiredBytes - strlen($buffer);
-
-                if ($result === true) {
-                    /** @var string $message */
-
-                    // Remove the parsed data from the buffer.
-                    $buffer = substr($buffer, strlen($message));
-
-                    // Process the acknowledgement message.
-                    $this->messageProcessor->handleConnectAcknowledgement($message);
-                    $this->sessionPresent = $this->messageProcessor->getSessionPresentFlag($message);
-
-                    break;
-                }
-
-                // If no acknowledgement has been received from the broker within the configured connection timeout period,
-                // we abort the connection attempt and assume broker unavailability.
-                if ($this->runtime->now() - $settings->getConnectTimeout() > $connectionHandshakeStartedAt) {
-                    throw new ConnectingToBrokerFailedException(
-                        code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
-                        error: 'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
-                    );
-                }
+            // A valid MQTT 3 CONNACK is exactly four bytes: fixed header 0x20,
+            // remaining length 0x02, acknowledge flags and return code. Validate
+            // the header before reading the body and only read those four bytes so a
+            // broker-declared remaining length can never trigger a huge allocation.
+            $header = $readExact(1);
+            if ((ord($header[0]) >> 4) !== 2) {
+                throw new ConnectingToBrokerFailedException(
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    error: 'A connection could not be established. Expected connect acknowledgement; received a different response.'
+                );
             }
 
-            // We need to set the global buffer to the remaining data we might already have read.
-            $this->runtime->setBuffer($buffer);
+            if ($header[0] !== "\x20") {
+                throw new ConnectingToBrokerFailedException(
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    error: 'A connection could not be established. Received a connect acknowledgement with invalid fixed header flags.'
+                );
+            }
+
+            $remainingLength = $readExact(1);
+            if ($remainingLength !== "\x02") {
+                throw new ConnectingToBrokerFailedException(
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    error: 'A connection could not be established. Received a malformed connect acknowledgement.'
+                );
+            }
+
+            $body = $readExact(2);
+
+            $message = $header . $remainingLength . $body;
+
+            // Process the acknowledgement message.
+            $this->messageProcessor->handleConnectAcknowledgement($message);
+            $this->sessionPresent = $this->messageProcessor->getSessionPresentFlag($message);
         } catch (DataTransferException) {
+            if ($this->monotonicSeconds() >= $connectionHandshakeDeadline) {
+                throw new ConnectingToBrokerFailedException(
+                    code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
+                    error: 'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
+                );
+            }
+
             $this->logger->error('While connecting to the broker, a transfer error occurred.');
             throw new ConnectingToBrokerFailedException(
                 code: ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
@@ -1045,6 +1069,38 @@ class Mqtt3Client implements MqttClient
     protected function readFromSocket(int $limit = ClientRuntime::SOCKET_READ_BUFFER_SIZE, bool $withoutBlocking = false): string
     {
         return $this->runtime->readFromSocket($limit, $withoutBlocking);
+    }
+
+    /**
+     * Reads a byte range during the handshake without changing the protected readFromSocket() signature.
+     *
+     * @throws DataTransferException
+     */
+    private function readDuringHandshake(int $limit, float $deadline): string
+    {
+        $remaining = $deadline - $this->monotonicSeconds();
+        if ($remaining <= 0.0) {
+            throw new DataTransferException(
+                code: DataTransferException::EXCEPTION_RX_DATA,
+                error: 'Reading data from the socket timed out.'
+            );
+        }
+
+        $timeout = min($remaining, (float) $this->runtime->getSettings()->getSocketTimeout());
+
+        return $this->runtime->readFromSocket($limit, false, $timeout);
+    }
+
+    /**
+     * Returns a monotonic timestamp in seconds, falling back to wall-clock time on 32-bit PHP builds.
+     */
+    private function monotonicSeconds(): float
+    {
+        try {
+            return (float) $this->runtime->getClock()->monotonicNanoseconds() / 1_000_000_000;
+        } catch (\TypeError) {
+            return $this->runtime->getClock()->now();
+        }
     }
 
     /**

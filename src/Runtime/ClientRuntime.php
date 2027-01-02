@@ -87,6 +87,14 @@ class ClientRuntime
     }
 
     /**
+     * Returns the clock used by the runtime.
+     */
+    public function getClock(): Clock
+    {
+        return $this->clock;
+    }
+
+    /**
      * Sets the client instance used for hook invocation.
      */
     public function setClient(MqttClient $client): void
@@ -593,21 +601,34 @@ class ClientRuntime
      */
     public function readAllAvailableDataFromSocket(bool $withAutoReconnectIfConfigured = false): string
     {
-        $result = '';
+        $result = null;
+        $chunks = null;
 
         while (true) {
             $buffer = ($withAutoReconnectIfConfigured && $this->getSettings()->shouldReconnectAutomatically())
                 ? $this->readFromSocketWithAutoReconnect(self::SOCKET_READ_BUFFER_SIZE, true)
                 : $this->readFromSocket(self::SOCKET_READ_BUFFER_SIZE, true);
 
-            $result .= $buffer;
+            if ($result === null) {
+                $result = $buffer;
+            } else {
+                if ($chunks === null) {
+                    $chunks = [$result];
+                }
+
+                $chunks[] = $buffer;
+            }
 
             if (strlen($buffer) < self::SOCKET_READ_BUFFER_SIZE) {
                 break;
             }
         }
 
-        return $result;
+        if ($chunks !== null) {
+            return implode('', $chunks);
+        }
+
+        return $result ?? '';
     }
 
     /**

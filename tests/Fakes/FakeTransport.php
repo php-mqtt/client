@@ -24,9 +24,17 @@ class FakeTransport implements Transport
     public array $reads = [];
 
     /** @var int[] */
+    public array $readLimits = [];
+
+    /** @var array<int, float|null> */
+    public array $readTimeouts = [];
+
+    /** @var int[] */
     public array $connectAttempts = [];
 
     public int $failConnectAttempts = 0;
+
+    private string $pendingRead = '';
 
     public ?bool $readiness = null;
 
@@ -59,11 +67,21 @@ class FakeTransport implements Transport
 
     public function read(int $limit = 8192, bool $withoutBlocking = false, ?float $timeout = null): string
     {
-        if ($this->reads !== []) {
-            return substr(array_shift($this->reads), 0, $limit);
+        $this->readLimits[]   = $limit;
+        $this->readTimeouts[] = $timeout;
+
+        if ($this->pendingRead === '' && $this->reads !== []) {
+            $this->pendingRead = array_shift($this->reads);
         }
 
-        return '';
+        if ($this->pendingRead === '') {
+            return '';
+        }
+
+        $chunk            = substr($this->pendingRead, 0, $limit);
+        $this->pendingRead = substr($this->pendingRead, strlen($chunk));
+
+        return $chunk;
     }
 
     public function waitForReadable(int $microseconds): ?bool
