@@ -538,21 +538,34 @@ class ClientRuntime
      */
     public function readAllAvailableDataFromSocket(bool $withAutoReconnectIfConfigured = false): string
     {
-        $result = '';
+        $result = null;
+        $chunks = null;
 
         while (true) {
             $buffer = ($withAutoReconnectIfConfigured && $this->getSettings()->shouldReconnectAutomatically())
                 ? $this->readFromSocketWithAutoReconnect(self::SOCKET_READ_BUFFER_SIZE, true)
                 : $this->readFromSocket(self::SOCKET_READ_BUFFER_SIZE, true);
 
-            $result .= $buffer;
+            if ($result === null) {
+                $result = $buffer;
+            } else {
+                if ($chunks === null) {
+                    $chunks = [$result];
+                }
+
+                $chunks[] = $buffer;
+            }
 
             if (strlen($buffer) < self::SOCKET_READ_BUFFER_SIZE) {
                 break;
             }
         }
 
-        return $result;
+        if ($chunks !== null) {
+            return implode('', $chunks);
+        }
+
+        return $result ?? '';
     }
 
     /**

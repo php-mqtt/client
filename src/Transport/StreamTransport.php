@@ -28,6 +28,7 @@ use Psr\Log\LoggerInterface;
 class StreamTransport implements Transport
 {
     private const READ_FAILURE_MESSAGE     = 'Reading data from the socket failed. Has it been closed?';
+    private const READ_CHUNK_SIZE          = 8192;
     private const PROXY_RESPONSE_MAX_BYTES = 16_384;
 
     /** @var resource|null */
@@ -614,7 +615,8 @@ class StreamTransport implements Transport
         }
 
         if ($withoutBlocking) {
-            $result = fread($this->socket, $limit);
+            $readLength = $limit > self::READ_CHUNK_SIZE ? self::READ_CHUNK_SIZE : $limit;
+            $result     = fread($this->socket, $readLength);
 
             if ($result === false) {
                 $this->logger->error('Reading data from the socket of the broker failed.');
@@ -628,11 +630,13 @@ class StreamTransport implements Transport
         }
 
         $result        = '';
+        $chunks        = null;
+        $receivedBytes = 0;
         $socketTimeout = $timeout ?? ($this->settings !== null ? $this->settings->getSocketTimeout() : 5);
         $deadline      = $this->clock->monotonicNanoseconds() + (int) max(0.0, $socketTimeout * 1_000_000_000);
 
-        while (feof($this->socket) === false && strlen($result) < $limit) {
-            $remainingBytes = $limit - strlen($result);
+        while (feof($this->socket) === false && $receivedBytes < $limit) {
+            $remainingBytes = $limit - $receivedBytes;
             $remainingNanos = $deadline - $this->clock->monotonicNanoseconds();
 
             if ($remainingNanos <= 0) {
@@ -661,6 +665,10 @@ class StreamTransport implements Transport
                 continue;
             }
 
+            if ($remainingBytes > self::READ_CHUNK_SIZE) {
+                $remainingBytes = self::READ_CHUNK_SIZE;
+            }
+
             $receivedData = @fread($this->socket, $remainingBytes);
             if ($receivedData === false) {
                 $this->logger->error('Reading data from the socket of the broker failed.');
@@ -670,11 +678,30 @@ class StreamTransport implements Transport
                 );
             }
 
-            if ($receivedData === '' && feof($this->socket)) {
-                break;
+            $receivedLength = strlen($receivedData);
+            if ($receivedLength === 0) {
+                if (feof($this->socket)) {
+                    break;
+                }
+
+                continue;
             }
 
-            $result .= $receivedData;
+            if ($receivedBytes === 0) {
+                $result = $receivedData;
+            } else {
+                if ($chunks === null) {
+                    $chunks = [$result];
+                }
+
+                $chunks[] = $receivedData;
+            }
+
+            $receivedBytes += $receivedLength;
+        }
+
+        if ($chunks !== null) {
+            return implode('', $chunks);
         }
 
         return $result;
