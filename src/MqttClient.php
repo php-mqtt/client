@@ -43,9 +43,11 @@ class MqttClient implements ClientContract
     public const QOS_AT_LEAST_ONCE       = 1;
     public const QOS_EXACTLY_ONCE        = 2;
     public const SOCKET_READ_BUFFER_SIZE = 8192;
+    private const SOCKET_READ_CHUNK_SIZE = 8192;
     private string $clientId;
     private ConnectionSettings $settings;
     private string $buffer                    = '';
+    private ?float $handshakeReadDeadline     = null;
     private ?bool $sessionPresent             = null;
     private bool $connected                   = false;
     private ?float $lastPingAt                = null;
@@ -141,7 +143,7 @@ class MqttClient implements ClientContract
         try {
             $this->establishSocketConnection();
             $this->performConnectionHandshake($useCleanSession);
-        } catch (ConnectingToBrokerFailedException $e) {
+        } catch (\Throwable $e) {
             $this->closeSocket();
 
             throw $e;
@@ -365,63 +367,72 @@ class MqttClient implements ClientContract
      */
     protected function performConnectionHandshake(bool $useCleanSession = false): void
     {
-        try {
-            $connectionHandshakeStartedAt = microtime(true);
+        $connectionHandshakeDeadline = (float) hrtime(true) / 1_000_000_000 + $this->settings->getConnectTimeout();
+        $this->handshakeReadDeadline = $connectionHandshakeDeadline;
+        $this->buffer                = '';
 
+        try {
             $data = $this->messageProcessor->buildConnectMessage($this->settings, $useCleanSession);
 
             $this->logger->debug('Sending connection handshake to broker.');
 
             $this->writeToSocket($data);
 
-            // Start by waiting for the first byte, then using polling logic to fetch all remaining
-            // data from the socket.
-            $buffer        = $this->readFromSocket(1);
-            $requiredBytes = -1;
-            while (true) {
-                if ($requiredBytes > 0) {
-                    $buffer .= $this->readFromSocket($requiredBytes);
-                } else {
-                    $buffer .= $this->readAllAvailableDataFromSocket();
-                }
-
-                $message = null;
-                $result  = $this->messageProcessor->tryFindMessageInBuffer($buffer, strlen($buffer), $message, $requiredBytes);
-
-                // We only need to wait for the bytes we don't have in the buffer yet.
-                $requiredBytes = $requiredBytes - strlen($buffer);
-
-                if ($result === true) {
-                    /** @var string $message */
-
-                    // Remove the parsed data from the buffer.
-                    $buffer = substr($buffer, strlen($message));
-
-                    // Process the acknowledgement message.
-                    $this->messageProcessor->handleConnectAcknowledgement($message);
-                    $this->sessionPresent = $this->messageProcessor->getSessionPresentFlag($message);
-
-                    break;
-                }
-
-                // If no acknowledgement has been received from the broker within the configured connection timeout period,
-                // we abort the connection attempt and assume broker unavailability.
-                if (microtime(true) - $this->settings->getConnectTimeout() > $connectionHandshakeStartedAt) {
-                    throw new ConnectingToBrokerFailedException(
-                        ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
-                        'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
-                    );
-                }
+            // A valid MQTT 3 CONNACK is exactly four bytes: fixed header 0x20,
+            // remaining length 0x02, acknowledge flags and return code. Validate
+            // the header before reading the body and only read those four bytes so a
+            // broker-declared remaining length can never trigger a huge allocation.
+            $header = $this->readFromSocket(1);
+            if ($header === '' || (ord($header[0]) >> 4) !== 2) {
+                throw new ConnectingToBrokerFailedException(
+                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    'A connection could not be established. Expected connect acknowledgement; received a different response.'
+                );
             }
 
-            // We need to set the global buffer to the remaining data we might already have read.
-            $this->buffer = $buffer;
+            if ($header[0] !== "\x20") {
+                throw new ConnectingToBrokerFailedException(
+                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    'A connection could not be established. Received a connect acknowledgement with invalid fixed header flags.'
+                );
+            }
+
+            $remainingLength = $this->readFromSocket(1);
+            if ($remainingLength !== "\x02") {
+                throw new ConnectingToBrokerFailedException(
+                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    'A connection could not be established. Received a malformed connect acknowledgement.'
+                );
+            }
+
+            $body = $this->readFromSocket(2);
+            if (strlen($body) !== 2) {
+                throw new ConnectingToBrokerFailedException(
+                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
+                    'A connection could not be established. Received a malformed connect acknowledgement.'
+                );
+            }
+
+            $message = $header . $remainingLength . $body;
+
+            // Process the acknowledgement message.
+            $this->messageProcessor->handleConnectAcknowledgement($message);
+            $this->sessionPresent = $this->messageProcessor->getSessionPresentFlag($message);
         } catch (DataTransferException) {
+            if ((float) hrtime(true) / 1_000_000_000 >= $connectionHandshakeDeadline) {
+                throw new ConnectingToBrokerFailedException(
+                    ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_BROKER_UNAVAILABLE,
+                    'The broker did not acknowledge the connection attempt within the configured connection timeout period.'
+                );
+            }
+
             $this->logger->error('While connecting to the broker, a transfer error occurred.');
             throw new ConnectingToBrokerFailedException(
                 ConnectingToBrokerFailedException::EXCEPTION_CONNECTION_FAILED,
                 'A connection could not be established due to data transfer issues.'
             );
+        } finally {
+            $this->handshakeReadDeadline = null;
         }
     }
 
@@ -1355,7 +1366,8 @@ class MqttClient implements ClientContract
         }
 
         if ($withoutBlocking) {
-            $result = fread($this->socket, $limit);
+            $readLength = $limit > self::SOCKET_READ_CHUNK_SIZE ? self::SOCKET_READ_CHUNK_SIZE : $limit;
+            $result     = fread($this->socket, $readLength);
 
             if ($result === false) {
                 $this->logger->error('Reading data from the socket of the broker failed.');
@@ -1372,13 +1384,25 @@ class MqttClient implements ClientContract
             return $result;
         }
 
-        $result    = '';
-        $remaining = $limit;
+        $result        = '';
+        $chunks        = null;
+        $receivedBytes = 0;
+        $remaining     = $limit;
+        $deadline      = $withoutBlocking ? null : $this->handshakeReadDeadline;
 
         $this->logger->debug('Waiting for {bytes} bytes of data.', ['bytes' => $remaining]);
 
         while (feof($this->socket) === false && $remaining > 0) {
-            $receivedData = fread($this->socket, $remaining);
+            if ($deadline !== null && ((float) hrtime(true) / 1_000_000_000) >= $deadline) {
+                $this->logger->error('Reading data from the socket of the broker timed out.');
+                throw new DataTransferException(
+                    DataTransferException::EXCEPTION_RX_DATA,
+                    'Reading data from the socket timed out.'
+                );
+            }
+
+            $readLength   = $remaining > self::SOCKET_READ_CHUNK_SIZE ? self::SOCKET_READ_CHUNK_SIZE : $remaining;
+            $receivedData = fread($this->socket, $readLength);
             if ($receivedData === false) {
                 $this->logger->error('Reading data from the socket of the broker failed.');
                 throw new DataTransferException(
@@ -1386,11 +1410,41 @@ class MqttClient implements ClientContract
                     'Reading data from the socket failed. Has it been closed?'
                 );
             }
-            $result   .= $receivedData;
-            $remaining = $limit - strlen($result);
+
+            $receivedLength = strlen($receivedData);
+            if ($receivedLength === 0) {
+                if ($deadline !== null) {
+                    $remainingTime = $deadline - (float) hrtime(true) / 1_000_000_000;
+                    if ($remainingTime <= 0.0) {
+                        continue;
+                    }
+
+                    $sleepMicroseconds = (int) min(1_000, max(1, floor($remainingTime * 1_000_000)));
+                    usleep($sleepMicroseconds);
+                }
+
+                continue;
+            }
+
+            if ($receivedBytes === 0) {
+                $result = $receivedData;
+            } else {
+                if ($chunks === null) {
+                    $chunks = [$result];
+                }
+
+                $chunks[] = $receivedData;
+            }
+
+            $receivedBytes += $receivedLength;
+            $remaining      = $limit - $receivedBytes;
         }
 
-        $this->bytesReceived += strlen($result);
+        if ($chunks !== null) {
+            $result = implode('', $chunks);
+        }
+
+        $this->bytesReceived += $receivedBytes;
 
         $this->logger->debug('Read data from the socket: {data}', ['data' => $result]);
 
@@ -1406,21 +1460,34 @@ class MqttClient implements ClientContract
      */
     protected function readAllAvailableDataFromSocket(bool $withAutoReconnectIfConfigured = false): string
     {
-        $result = '';
+        $result = null;
+        $chunks = null;
 
         while (true) {
             $buffer = ($withAutoReconnectIfConfigured && $this->settings->shouldReconnectAutomatically())
                 ? $this->readFromSocketWithAutoReconnect(self::SOCKET_READ_BUFFER_SIZE, true)
                 : $this->readFromSocket(self::SOCKET_READ_BUFFER_SIZE, true);
 
-            $result .= $buffer;
+            if ($result === null) {
+                $result = $buffer;
+            } else {
+                if ($chunks === null) {
+                    $chunks = [$result];
+                }
+
+                $chunks[] = $buffer;
+            }
 
             if (strlen($buffer) < self::SOCKET_READ_BUFFER_SIZE) {
                 break;
             }
         }
 
-        return $result;
+        if ($chunks !== null) {
+            return implode('', $chunks);
+        }
+
+        return $result ?? '';
     }
 
     /**
